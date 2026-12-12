@@ -34,7 +34,7 @@ export async function downloadResource(record: ResourceRecord, transport?: Downl
     const next = { ...record, content, etag: chunk.etag ?? record.etag, downloaded: Math.min(record.bytes, downloaded), updatedAt: Date.now() };
     if (next.downloaded < record.bytes) return { record: { ...next, state: 'paused' }, bytes: chunk.bytes };
     const digest = createHash('sha256').update(next.content ?? chunk.bytes).digest('hex');
-    if (digest !== record.sha256 && !etagChanged) return { record: { ...next, state: 'failed', error: 'checksum-mismatch' } };
+    if (digest !== record.sha256) return { record: { ...next, state: 'failed', error: 'checksum-mismatch' } };
     return { record: { ...next, state: 'verified' }, bytes: chunk.bytes };
   } catch (error) {
     return { record: { ...record, state: 'failed', error: 'download-failed', updatedAt: Date.now() } };
