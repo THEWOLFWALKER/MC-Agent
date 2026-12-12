@@ -12,5 +12,7 @@ describe('offline automatic knowledge recall', () => {
     controller.abort();
     const canceled = await coordinator.recall({ reason: 'skill', query: 'pickaxe', budget: 64, signal: controller.signal });
     expect('skipped' in canceled && canceled.skipped).toBe('canceled');
+    const retry = await coordinator.recall({ reason: 'skill', query: 'pickaxe', budget: 64, signal: new AbortController().signal });
+    expect('context' in retry).toBe(true);
   });
 });

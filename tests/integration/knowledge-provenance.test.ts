@@ -21,5 +21,6 @@ describe('offline knowledge provenance and lexical retrieval', () => {
     const result = source.search({ query: 'iron' });
     expect(result.items[0]?.source).toBe('self-authored');
     expect(source.semanticSummary().configured).toBe(false);
+    expect(() => source.search({ query: 'iron', cursor: 'k1.invalid' })).toThrow('knowledge/invalid-cursor');
   });
 });

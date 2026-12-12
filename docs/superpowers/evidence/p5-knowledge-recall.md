@@ -1,6 +1,6 @@
 # P5 离线知识检索与自动联想证据
 
-- 状态：`done-limited`
+- 状态：`done-limited`（仅 canonical KnowledgeSource/context 适配与离线 recall 协调器；P5.2 importer/FTS5 与生产自动触发仍 `not-done`）
 - 运行环境：Node 22.23.4 / ABI 127；仅本地 synthetic/loopback 数据，无 Wiki、embedding 网络或真实 Minecraft。
 - 新增 `KnowledgeDocumentIndex`：许可 allowlist、owner/license/sourceVersion/SHA 元数据、词法 search/read/quote、分页 cursor 与字节预算、引用证据等级；未知/未授权来源 fail-closed。
 - 新增 `RecallCoordinator`：观察/目标/技能 reason，query/budget 透传；跨 reason 同 query 去重；AbortSignal 取消安全；默认 lexical，不发送正文到 embedding。

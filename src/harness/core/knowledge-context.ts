@@ -72,8 +72,9 @@ export function assembleKnowledgeContext(options: KnowledgeContextOptions): Know
       ...(item.evidence !== undefined ? [`evidence=${item.evidence}`] : []),
     ].join('; ');
     const block = `[${item.citationId}] ${item.title} (${labels})\n${item.snippet}`;
-    const blockBytes = bytes(block) + 1;
-    const blockTokens = tokens(block) + 1;
+    const separator = blocks.length > 0 ? '\n\n' : '\n';
+    const blockBytes = bytes(separator) + bytes(block);
+    const blockTokens = tokens(separator) + tokens(block);
     if (usedBytes + blockBytes > maxBytes || usedTokens + blockTokens > maxTokens) {
       dropped++;
       continue;
