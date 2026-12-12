@@ -1,5 +1,15 @@
 # 当前进度与验证（唯一当前状态文件）
 
+## 2026-12-12：MC Agent 平台暂停点
+
+- **暂停开发**：按用户指令停止新功能、修复、提交和推送；保留现有工作树 WIP，不清理、不回退、不暂存用户改动。
+- **最新 MC Agent 提交链**：`0ed2708`（P5 bounded knowledge recall 收口）← `39df181`；`48f8524`（P7 launcher/auth/window 收口）← `8047676` ← `8d101fa` ← `d9252c2`；GUI/CUA 离线切片为 `ae8d128` / `c96179d`。
+- **P5 状态：done-limited**。canonical KnowledgeSource/context、预算、授权复检、取消/重试去重已有 Node22 定向 2 文件 3/3 与 typecheck；明确未完成：SQLite FTS5/importer、runtime 主循环自动接线、真实 Wiki/embedding/network。审查记录见 `docs/superpowers/reviews/2026-12-12-p5-acceptance.md`。
+- **P7 状态：done-limited**。资源 ETag/断点/SHA gate、多源 fallback、AuthCoordinator secretRef 边界、protocol-bot 与 client-window 生命周期、窗口 stop/preempt 语义已有 Node22 定向 3 文件 6/6 与 typecheck；明确未完成/外部阻塞：测速排序、持久真实源站、offline allowlist 实认证、真实 Microsoft/AuthMe、Windows 进程/窗口。审查记录见 `docs/superpowers/reviews/2026-12-12-p7-acceptance.md`。
+- **P6 状态：done-limited**。GUI/CUA 离线切片联合验收通过；GUI Playwright 2/2、CUA 7/7、Node22 typecheck/Web build 证据保留。真实游戏身体、认证、Windows CUA、截图/输入仍 `blocked-external` / `not-done`。
+- **工作树保护**：当前存在与 MC Agent 无关的 Harness/Windows WIP（含 `src/harness/core/runtime.ts` 等修改）及未跟踪证据/研究/打包文件；暂停期间不得 reset、clean、stash、覆盖或把这些 WIP 混入提交。
+- **暂停前核验**：`git diff --check HEAD` exit 0；最新提交作者/提交者均为 `THEWOLFWALKER <3622976831@qq.com>`。工作树统计约 70k 行，提交树统计随未跟踪 WIP 口径变化；恢复时先重新统计并读取本节。
+
 - **done-limited** · B2 私有 job 暂存：锁内复制绑定的 B1 代，单进程内有界读写，完成时仅返回绑定原代的待验证差异元数据；原树和后继代不变。异常 authority 固定码脱敏，撤销/到期/关闭拒绝迟到结果，重绑定不清理替换目录。独立 Node22 隔离树 typecheck/build、35/35，另跑精确配额、排队写、关闭竞态及清理身份对照。无提权、项目启动或发布；通用 worker、G1/G2/G3 和 C 发布闸仍 `not-done`。[合同与复审](docs/harness/b2-job-stage.md)
 
 - **done-limited** · MC 采石跨目标验收：脚本经正式模型工具采集、记录已验证锚点并离开；新 runtime、目标及 body epoch 下用同一 SQLite 锚点实际返回，封堵则不确认。独立 Node22 隔离树三文件 9/9，撤销封堵的负对照按预期失败。仅锚点/执行效果记录持久化，世界、位姿和库存由夹具重建；不验证真实模型、游戏连续运行或 Windows。[验收说明](docs/minecraft/mc-quarry-cross-goal-acceptance.md)
