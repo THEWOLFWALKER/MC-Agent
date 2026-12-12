@@ -8,10 +8,15 @@ export type DownloadResult = { record: ResourceRecord; bytes?: Uint8Array };
 
 export async function downloadResource(record: ResourceRecord, transport?: DownloadTransport, signal = new AbortController().signal): Promise<DownloadResult> {
   const now = Date.now();
+  const range = nextRange(record);
+  if (!range && !record.content) return { record: { ...record, state: 'failed', error: 'content-missing', updatedAt: now } };
   if (!transport) return { record: { ...record, state: 'blocked-external', error: 'transport-unavailable', updatedAt: now } };
   if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: now } };
-  const range = nextRange(record);
-  if (!range) return { record: { ...record, state: 'verified', updatedAt: now } };
+  if (!range) {
+    if (!record.content) return { record: { ...record, state: 'failed', error: 'content-missing', updatedAt: now } };
+    const digest = createHash('sha256').update(record.content).digest('hex');
+    return { record: { ...record, state: digest === record.sha256 ? 'verified' : 'failed', error: digest === record.sha256 ? undefined : 'checksum-mismatch', updatedAt: now } };
+  }
   try {
     const chunk = await transport({ url: record.url, ...range, etag: record.etag, signal });
     if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: Date.now() } };
@@ -24,6 +29,6 @@ export async function downloadResource(record: ResourceRecord, transport?: Downl
     if (digest !== record.sha256 && !etagChanged) return { record: { ...next, state: 'failed', error: 'checksum-mismatch' } };
     return { record: { ...next, state: 'verified' }, bytes: chunk.bytes };
   } catch (error) {
-    return { record: { ...record, state: 'failed', error: error instanceof Error ? error.message : 'download-failed', updatedAt: Date.now() } };
+    return { record: { ...record, state: 'failed', error: 'download-failed', updatedAt: Date.now() } };
   }
 }

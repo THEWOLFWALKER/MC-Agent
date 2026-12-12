@@ -25,5 +25,5 @@ export class BodyLifecycleController {
     }
     return this.status();
   }
-  async stop(): Promise<BodyLifecycle> { this.current = { kind: this.current.kind, state: 'stopping' }; await this.session.stop(); this.current = { kind: this.current.kind, state: 'offline' }; return this.status(); }
+  async stop(): Promise<BodyLifecycle> { this.current = { kind: this.current.kind, state: 'stopping' }; if (this.current.kind === 'client-window') this.cua.preempt('lifecycle-stop'); await this.session.stop(); this.current = { kind: this.current.kind, state: 'offline' }; return this.status(); }
 }

@@ -10,5 +10,6 @@ describe('offline body lifecycle', () => {
     expect((await c.start()).state).toBe('ready'); expect(starts).toBe(1);
     const w = new BodyLifecycleController(s, new CuaOwner(), 'client-window');
     expect((await w.start()).state).toBe('blocked-external'); expect(starts).toBe(1);
+    await c.stop(); expect(c.status().state).toBe('offline');
   });
 });

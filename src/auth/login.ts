@@ -1,4 +1,4 @@
-import type { SecretRef } from '../autonomous/session.js';
+import { AuthCoordinator, type AuthTemplate, type SecretRef } from '../autonomous/session.js';
 import type { CuaStatus } from '../cua/owner.js';
 
 export type LoginMode = 'microsoft' | 'offline' | 'authme';
@@ -12,4 +12,6 @@ export function loginStatus(mode: LoginMode, secret?: SecretRef, cua?: CuaStatus
   if (cua?.state === 'available') return { mode, state: 'ready', reason: 'existing-client-window' };
   return { mode, state: 'unconfigured', reason: 'secret-ref-required' };
 }
+export function createLoginCoordinator(templates: readonly AuthTemplate[] = []): AuthCoordinator { return new AuthCoordinator(templates); }
+export function observeLoginPrompt(coordinator: AuthCoordinator, prompt: string, secret?: SecretRef) { return coordinator.observe(prompt, secret); }
 export function revokeLogin(status: LoginStatus): LoginStatus { return { mode: status.mode, state: 'revoked', reason: 'credential-revoked' }; }
