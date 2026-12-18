@@ -114,6 +114,13 @@ export class ActionGateway {
         const execution = this.store.getExecutionById(effect.executionId);
         if (!execution || !['running', 'verifying'].includes(execution.status)) return { status: 'invalid', reason: 'execution-not-live', effect };
         if (!effect.context || bodyContextKey(effect.context) !== bodyContextKey(this.context())) return { status: 'invalid', reason: 'effect-context-stale', effect };
+        const observation = evidence && typeof evidence === 'object' ? (evidence as Record<string, unknown>).observation : undefined;
+        if (observation && typeof observation === 'object') {
+          const record = observation as Record<string, unknown>;
+          if (record.gap === true || record.freshness === 'unknown' || record.freshness === 'stale') {
+            return { status: 'invalid', reason: 'effect-observation-untrusted', effect };
+          }
+        }
       }
     }
     const result = this.coordinator.settle(effectId, outcome, evidence, options);

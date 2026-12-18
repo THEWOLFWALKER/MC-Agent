@@ -284,6 +284,44 @@ describe('S04 ActionGateway is the single effect write path', () => {
 });
 
 describe('S04 ActionGateway settlement semantics', () => {
+  it('rejects a confirmed receipt when observation evidence has a gap', () => {
+    const store = new SQLiteStore(':memory:');
+    store.saveExecution({ executionId: 'exec-gap', proposalId: 'p-gap', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: 'running' });
+    const gateway = new ActionGateway(store, () => context);
+    gateway.prepareEffect({ effectId: 'e-gap', executionId: 'exec-gap', intent: { kind: 'dig' }, logicalActionId: 'action-gap', actionOrdinal: 0 });
+    gateway.markDispatched('e-gap', { barrier: 'pre-dispatch' });
+    const settled = gateway.settleEffect('e-gap', 'confirmed', { observation: { gap: true, freshness: 'unknown' } });
+    expect(settled).toMatchObject({ status: 'invalid', reason: 'effect-observation-untrusted' });
+    expect(gateway.status('e-gap')).toBe('may-have-dispatched');
+  });
+
+  it('rejects late receipts after cancellation or timeout without changing the durable status', () => {
+    for (const executionStatus of ['canceled', 'failed'] as const) {
+      const store = new SQLiteStore(':memory:');
+      store.saveExecution({ executionId: `exec-${executionStatus}`, proposalId: 'p', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: executionStatus });
+      const gateway = new ActionGateway(store, () => context);
+      gateway.prepareEffect({ effectId: `e-${executionStatus}`, executionId: `exec-${executionStatus}`, intent: { kind: 'dig' }, logicalActionId: `action-${executionStatus}`, actionOrdinal: 0 });
+      gateway.markDispatched(`e-${executionStatus}`, { barrier: 'pre-dispatch' });
+      const settled = gateway.settleEffect(`e-${executionStatus}`, 'confirmed', { receipt: 'late' });
+      expect(settled).toMatchObject({ status: 'invalid', reason: 'execution-not-live' });
+      expect(gateway.status(`e-${executionStatus}`)).toBe('may-have-dispatched');
+      store.close();
+    }
+  });
+
+  it('rejects a confirmed receipt from a different body epoch even when the execution is live', () => {
+    const store = new SQLiteStore(':memory:');
+    store.saveExecution({ executionId: 'exec-epoch', proposalId: 'p', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: 'running' });
+    let currentContext = context;
+    const gateway = new ActionGateway(store, () => currentContext);
+    gateway.prepareEffect({ effectId: 'e-epoch', executionId: 'exec-epoch', intent: { kind: 'dig' }, logicalActionId: 'action-epoch', actionOrdinal: 0 });
+    gateway.markDispatched('e-epoch', { barrier: 'pre-dispatch' });
+    currentContext = { ...context, bodyEpoch: 'new-epoch' };
+    const settled = gateway.settleEffect('e-epoch', 'confirmed', { receipt: 'old-body' });
+    expect(settled).toMatchObject({ status: 'invalid', reason: 'effect-context-stale' });
+    expect(gateway.status('e-epoch')).toBe('may-have-dispatched');
+  });
+
   it('never reports a prepared-but-unsettled effect as confirmed', () => {
     const store = new SQLiteStore(':memory:');
     store.saveExecution({ executionId: 'exec-1', proposalId: 'p-1', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: 'running' });
