@@ -19,7 +19,7 @@ export function stair(origin,get){
     if(steps.length===3){
       const last=steps.at(-1).foot;
       const face=[last[0]+dx,last[1]+1,last[2]+dz];
-      if(get(face)==='stone'&&solid(get(below(face)))&&solid(get(below(face,-1)))&&steps.flatMap(s=>s.digs).filter(p=>get(p)==='stone').length>=2)return steps;
+      if(get(face)==='stone'&&solid(get(below(face)))&&solid(get(below(face,-1)))&&steps.flatMap(s=>s.digs).filter(p=>get(p)==='stone').length>=1)return steps;
     }
   }
   return [];

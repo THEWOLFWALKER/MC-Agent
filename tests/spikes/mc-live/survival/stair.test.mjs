@@ -9,6 +9,9 @@ it('chooses only supported one-step descents and leaves at least two intact supp
   expect(p.map(i=>i.foot[1])).toEqual([96,95,94]);
   for(const step of p){expect(get(step.support)).toMatch(/^(dirt|stone)$/);expect(step.digs.every(a=>a[1]>=step.foot[1])).toBe(true);}
   for(const name of ['water','sand','gravel','lava','air',null])expect(stair([-3,97,11],a=>a[1]===94?name:get(a))).toEqual([]);
+  const dug=p.flatMap(s=>s.digs).slice(0,-1).map(String);
+  const resumed=stair([-3,97,11],a=>dug.includes(String(a))||get(a)==='leaf_litter'?'air':get(a));
+  expect(resumed.flatMap(s=>s.digs)).toEqual([[-6,94,11]]);
 });
 it('coasts early downhill and rejects sidesteps, unsafe drops and sudden speed',()=>{
   const a={distance:.8,advance:.14,h:-.2,ground:false,side:.02,rise:-1,ticks:7};

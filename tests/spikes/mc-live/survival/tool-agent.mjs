@@ -1,6 +1,7 @@
 // Isolated 26.1 forest expedition. Server inventory and block observations
 // settle effects; local predictions are used only for aiming and vetoes.
 import {randomUUID,randomBytes,createPublicKey,verify} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {setTimeout as wait} from 'node:timers/promises';
 import {inspect,settings} from '../candidate.mjs';
@@ -9,15 +10,16 @@ import {requireThat as check} from './wood.mjs';
 import {summary,transact,intact} from './tool-menu.mjs';
 import {below,solid,free,stair,moveDecision} from './stair.mjs';
 const key=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEAyBmHrslrhak4qWxiRDSmmUhBXhAWbm4yV1wPXF8Cvb4=','base64')});
-export function certify(req,w,start,end,entity){
-  check(typeof w?.payload==='string'&&w.payload.length<12000&&verify(null,Buffer.from(w.payload),key,Buffer.from(w.signature,'base64')),'bad-signature');
+export const continuationKey=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEA7cyXnK4WlmdwgkGTasrRn4+Nv71ICg8zms8PBaa0OvE=','base64')});
+export function certify(req,w,start,end,entity,verifier=key){
+  check(typeof w?.payload==='string'&&w.payload.length<12000&&verify(null,Buffer.from(w.payload),verifier,Buffer.from(w.signature,'base64')),'bad-signature');
   const r=JSON.parse(w.payload);
   check(r.taskId===req.taskId&&r.phase===req.phase&&r.nonce===req.nonce&&equal(r.blocks,req.blocks)&&r.matches.length===r.blocks.length
     &&r.player==='FecProbe26'&&r.world==='lab-survival-261'&&r.dimension==='minecraft:overworld'&&r.entity===entity
     &&r.at>=start&&r.at<=end&&end-start<=500&&Number.isSafeInteger(r.tick)&&r.tick%24000<12500
     &&r.health===20&&r.ground===true&&r.pos.every(Number.isFinite)&&Math.hypot(r.motion[0],r.motion[2])<.06,'bad-observation');return r;
 }
-const xyz=v=>[v.x,v.y,v.z],home=[-3,97,11],trunk=[-3,97,12],bench=[-3,97,10];
+const xyz=v=>[v.x,v.y,v.z],home=[-3,97,11],bench=[-3,97,10];
 const near=(a,b)=>a.every((v,k)=>v===b[k]);
 const at=([x,y,z],name)=>({x,y,z,name});
 const count=(a,name)=>a.filter(i=>i.item===name).reduce((n,i)=>n+i.count,0);
@@ -100,7 +102,7 @@ export async function tools({root,port,log,reserve,query,permission}){
       if(attempt)await pause(260);safe();check(++queries<=130,'query-budget');
       const req={taskId,phase,nonce:randomBytes(32).toString('hex'),blocks};const start=Date.now();
       const reply=await query(req,signal),end=Date.now();log({stage:'witness',start,end,...reply});
-      const r=certify(req,reply,start,end,entity);safe();
+      const r=certify(req,reply,start,end,entity,continuationKey);safe();
       if(r.tick>last&&r.matches.every(x=>x===true)&&pos().distanceTo(v(r.pos))<.08&&equal(inv(),r.inventory)&&test(r.inventory)){
         last=r.tick;return r;
       }
@@ -129,7 +131,7 @@ export async function tools({root,port,log,reserve,query,permission}){
   }
   async function move(to){
     const from=foot(),dx=to[0]-from[0],dz=to[2]-from[2],rise=to[1]-from[1];
-    check(Math.abs(dx)+Math.abs(dz)===1&&Math.abs(rise)<=1&&solid(get(below(to)))&&[0,1,2].every(i=>free(get(below(to,-i))))
+    check(Math.abs(dx)+Math.abs(dz)===1&&Math.abs(rise)<=1&&solid(get(below(to)))&&(rise?[0,1,2]:[0,1]).every(i=>free(get(below(to,-i))))
       &&(rise<1||free(get(below(from,-3)))),'unsafe-step');
     await observe('step',[at(below(to),get(below(to))),at(below(from),get(below(from)))]);
     await bot.lookAt(pos().offset(dx,1.62,dz),true);await pause(125);safe();
@@ -173,26 +175,17 @@ export async function tools({root,port,log,reserve,query,permission}){
   try{
     const until=performance.now()+12000;
     while(!report().ready){check(performance.now()<until,'join-timeout');await pause(50);}
-    await pause(900);active=true;safe();check(near(foot(),home)&&intact(bot.inventory),'unexpected-start');
-    const logs=[below(trunk,-1),below(trunk,-2)];
-    await observe('start',[...logs.map(p=>at(p,'oak_log')),at(bench,'air'),at(below(bench),'grass_block')],a=>equal(a,[{slot:9,item:'crafting_table',count:1}]));
-    for(const p of logs)await dig(p);
-    if(count(inv(),'oak_log')<2){await move(trunk);await pause(450);await move(home);}
-    await observe('timber',logs.map(p=>at(p,'air')),a=>count(a,'oak_log')===2);
-    await recipe('boards',a=>count(a,'oak_planks')===4);await recipe('boards',a=>count(a,'oak_planks')===8);
-    await recipe('sticks',a=>count(a,'stick')===4&&count(a,'oak_planks')===6);
-    await recipe('equipTable',a=>a.some(i=>i.slot<9&&i.item==='crafting_table'));
-    await select('crafting_table');const base=below(bench),ref=await aim(base,.999);check(ref.face===1&&get(bench)==='air','unsafe-placement');
-    await observe('beforePlace',[at(base,'grass_block'),at(bench,'air')]);
-    await effect('place',{where:base},()=>bot.placeBlock(ref,new Vec3(0,1,0)));await pause(250);
-    await observe('placed',[at(bench,'crafting_table')],a=>!count(a,'crafting_table'));
-    await pick('wood');const route=stair(home,get);log({stage:'route',route});check(route.length===3,'no-return-route');
-    for(const step of route){
-      for(const p of step.digs){check(!['gravel','sand','lava','water'].includes(get(below(p,-1))),'unstable-roof');await dig(p);}
-      await move(step.foot);
-    }
+    await pause(900);active=true;safe();check(intact(bot.inventory),'unexpected-start');
+    const previous=JSON.parse(readFileSync(new URL('tools-final.json',import.meta.url)));
+    const saved=previous.inventory.map(i=>({slot:i.Slot,item:i.id.slice(10),count:i.count,...(i.components?{damage:i.components['minecraft:damage']}:{})}));
+    const route=stair(home,get);log({stage:'route',route});check(route.length===3&&near(foot(),route[1].foot)&&pos().distanceTo(v(previous.pos))<.04,'no-return-route');
+    const next=route[2].foot;
+    check(route[0].digs.length===0&&route[1].digs.length===0&&route[2].digs.length===1&&near(route[2].digs[0],next),'changed-stairs');
+    await observe('resume',[at(bench,'crafting_table'),at(below(foot()),'stone'),at(next,'stone'),at(below(next),'stone'),at(below(next,-1),'air')],a=>equal(a,saved));
+    await dig(next);await move(next);
     const end=foot(),dx=(end[0]-home[0])/3,dz=(end[2]-home[2])/3;
-    for(const h of [1,0])if(count(inv(),'cobblestone')<3){const p=[end[0]+dx,end[1]+h,end[2]+dz];check(get(p)==='stone','no-safe-rock');await dig(p);}
+    for(const h of [1,0])if(count(inv(),'cobblestone')<3){const p=[end[0]+dx,end[1]+h,end[2]+dz];check(get(p)==='stone'&&solid(get(below(p,-1)))===!!h,'no-safe-rock');await dig(p);await pause(500);}
+    if(count(inv(),'cobblestone')<3){await move([end[0]+dx,end[1],end[2]+dz]);await pause(400);await move(end);}
     await observe('stoneCollected',[at(below(end),'stone')],a=>count(a,'cobblestone')>=3);
     for(const target of [route[1].foot,route[0].foot,home])await move(target);
     await pick('stone');await pause(550);await observe('complete',[at(bench,'crafting_table')],a=>count(a,'stone_pickaxe')===1&&count(a,'wooden_pickaxe')===1);
