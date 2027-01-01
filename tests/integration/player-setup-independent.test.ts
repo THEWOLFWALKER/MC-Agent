@@ -59,6 +59,22 @@ function denied(r:{statusCode:number;body:string;headers:Record<string,unknown>}
   for(const value of [privateValue,code,childCode,selection.username])expect(r.body).not.toContain(value);
 }
 
+it('closes every setup connection and rejects a spent ticket on a fresh one',async()=>{
+  const { server, base, start } = await open();
+  const sockets=new Set();server.server.on('request',request=>sockets.add(request.socket));
+  let session='';
+  async function post(op:string,body:unknown,status=200) {
+    const res=await fetch(`${base.origin}/setup/v1/${op}`,{method:'POST',redirect:'error',body:JSON.stringify(body),
+      headers:{...base,...(session && {'x-setup-session':session})}});
+    const data=await res.json();expect(res.status).toBe(status);expect(res.headers.get('connection')).toBe('close');return data;
+  }
+  session=(await post('pair',{code})).session;
+  await post('status',{});
+  const {ticket}=(await post('preview',selection)).preview;
+  await post('start',{ticket});await post('start',{ticket},409);
+  expect(sockets.size).toBe(5);expect(start).toHaveBeenCalledTimes(1);
+});
+
 it('exposes only wizard assets, never the control client, cookies, pairing material or another local origin',async()=>{
   const f=await open();
   const page=await f.server.inject({url:'/',headers:{host:f.base.host}});

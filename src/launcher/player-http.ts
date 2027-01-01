@@ -26,6 +26,9 @@ export async function createSetupHttp({ controller, code, webRoot }: { controlle
   if (!/^[a-f0-9]{40}$/.test(code)) throw Error('setup-code');
   const ui = assets(webRoot);
   const app = Fastify({ bodyLimit: 2048, logger: false, requestTimeout: 10000, forceCloseConnections: true });
+  // Keep a one-time start off an already used HTTP/1 connection. Ticket
+  // consumption remains mandatory even if a caller sends another request.
+  app.server.maxRequestsPerSocket = 1;
   // The only client emits JSON.stringify on a flat ASCII object. Require its exact wire form:
   // never authorize a request after the parser silently collapsed duplicate or aliased keys.
   app.removeContentTypeParser('application/json');

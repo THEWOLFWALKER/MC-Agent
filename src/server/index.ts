@@ -155,6 +155,9 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
   const player = options.playerReadonly === undefined ? undefined : admitPlayerReadonly(runtime, options);
   if (player) options = { ...options, webRoot: player.root };
   const app = Fastify({ logger: false, bodyLimit: options.maxBodyBytes ?? 1024 * 1024, exposeHeadRoutes: false });
+  // Headless clients can replay a POST on a reused HTTP/1 connection that
+  // closes before response headers. Keep the durable spend fences regardless.
+  if (managed || commission || player || inventory) app.server.maxRequestsPerSocket = 1;
   void app.register(fastifyCookie);
   const now = options.now ?? (() => Date.now());
   const pairing: PairingState | undefined = options.pairing ? {
