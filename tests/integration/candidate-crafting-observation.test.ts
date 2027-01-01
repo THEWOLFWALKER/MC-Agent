@@ -17,7 +17,9 @@ vi.mock('node:module', async original => {
       if (name === 'mineflayer') return { createBot: fixture.create };
       if (name !== 'minecraft-data') throw Error('unexpected-package');
       return () => ({ version:{ version:775, dataVersion:4786 }, entitiesByName:{ item:{ id:71, metadataKeys:{ 8:'item' } } },
-        blocksByName:{ air:{ defaultState:0 } }, items:{ 5:{ name:'oak_planks' }, 8:{ name:'stick' }, 9:{ name:'crafting_table' } } });
+        blocksByName:{ air:{ defaultState:0 } }, items:{ 5:{ name:'oak_planks' }, 8:{ name:'stick' }, 9:{ name:'crafting_table' },
+          17:{ name:'stone_pickaxe' }, 18:{ name:'wooden_pickaxe' }, 19:{ name:'dirt' },
+          20:{ name:'leaf_litter' }, 21:{ name:'cobblestone' }, 22:{ name:'torch' } } });
     }, { resolve: (name: string) => `${fixture.root}/node_modules/${name}/index.js` });
   } };
 });
@@ -140,5 +142,23 @@ it('does not disclose raw stack metadata or authorize a skill when components ar
   expect(JSON.stringify(response)).not.toContain('private-label');
   const discovery = await runtime!.router.invoke({ id:'skills', name:'find_skills', arguments:'{}' });
   expect(discovery.ok).toBe(true); expect(JSON.stringify(discovery)).not.toContain('craft_inventory');
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('projects a reconstructed 89-item mix without trusting tool components as ingredients', async () => {
+  // Synthetic 775 shape from a redacted server-side inventory, NOT a captured inbound packet.
+  const { packet, observe, write } = await open();
+  const items: unknown[] = Array.from({ length:46 }, () => ({ itemCount:0 }));
+  for (const [slot,id,count,damage] of [[36,18,1,3],[39,17,1,79],[40,17,1,0],[9,19,9],[10,20,1],
+    [11,21,64],[12,21,3],[13,22,2],[14,5,2],[15,8,5]]) {
+    const components = damage ? [{ type:'damage', data:damage }] : [];
+    items[slot] = { ...stack(id), itemCount:count, addedComponentCount:components.length, components };
+  }
+  packet('window_items',{ ...baseline, stateId:2, items });
+  expect(await observe()).toMatchObject({ result:{ result:{ count:89, crafting:{ status:'unknown', reason:'recipe-book-unknown', bookStatus:'not-received' } } } });
+  packet('recipe_book_add',book);
+  const answer = await observe();
+  expect(answer).toMatchObject({ result:{ result:{ count:89, crafting:{ status:'observed', bookStatus:'accepted', recipes:['stick'] } } } });
+  expect(JSON.stringify(answer)).not.toMatch(/damage|component|data":79/);
   expect(write).not.toHaveBeenCalled();
 });

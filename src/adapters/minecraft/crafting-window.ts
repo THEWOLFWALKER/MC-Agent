@@ -17,8 +17,14 @@ const nonempty = z.object({ itemId: id, itemCount: z.number().int().min(1).max(6
   addedComponentCount: z.literal(0), removedComponentCount: z.literal(0),
   components: z.tuple([]), removeComponents: z.tuple([]) }).strict();
 const slot = z.union([z.object({ itemCount: z.literal(0) }).strict(), nonempty]);
-const full = z.object({ windowId: z.literal(0), stateId, items: z.array(slot).length(46), carriedItem: slot }).strict();
-const delta = z.object({ windowId: z.literal(0), stateId, slot: z.number().int().min(0).max(45), item: slot }).strict();
+// Locked 26.1 items.json: only the two verified non-material tools. This is
+// not a general component decoder. Keep cursor and output templates unchanged.
+const toolLife = new Map([['wooden_pickaxe', 59], ['stone_pickaxe', 131]]);
+const wornTool = nonempty.extend({ itemCount: z.literal(1), addedComponentCount: z.literal(1),
+  components: z.tuple([z.object({ type: z.literal('damage'), data: id }).strict()]) });
+const inventorySlot = z.union([slot, wornTool]);
+const full = z.object({ windowId: z.literal(0), stateId, items: z.array(inventorySlot).length(46), carriedItem: slot }).strict();
+const delta = z.object({ windowId: z.literal(0), stateId, slot: z.number().int().min(0).max(45), item: inventorySlot }).strict();
 const direct = z.object({ type: z.literal('item'), data: id });
 const template = z.object({ type: z.literal('item_stack'), data: nonempty });
 const key = z.string().max(256).regex(/^[a-z0-9_.-]+:[a-z0-9_./-]+$/);
@@ -47,6 +53,9 @@ export class CraftingWindow {
   #reason = 'missing-window-items';
   #tags = new Map<string, number[]>();
   #bookReason = 'recipe-book-unknown';
+  // Disposition of the last replace packet, not proof the book is still fresh.
+  #bookStatus: 'not-received' | 'rejected' | 'accepted' = 'not-received';
+  #rejection?: 'slot-policy' | 'slot-shape' | 'cursor-shape' | 'packet-shape';
   #offers?: Map<number, Offer | undefined>;
   constructor(private readonly name: (id: number) => string | undefined) {}
 
@@ -55,8 +64,14 @@ export class CraftingWindow {
     if (item === 'air') throw Error('invalid-item');
     return item;
   }
-  #stack(raw: z.infer<typeof slot>): CraftStack | null {
-    return 'itemId' in raw ? Object.freeze({ item: this.#item(raw.itemId), count: raw.itemCount }) : null;
+  #stack(raw: z.infer<typeof inventorySlot>, index = -1): CraftStack | null {
+    if (!('itemId' in raw)) return null;
+    const item = this.#item(raw.itemId);
+    if (raw.addedComponentCount === 1) {
+      const limit = toolLife.get(item);
+      if (index < 9 || index > 44 || !limit || raw.components[0].data >= limit) throw Error('slot-policy');
+    }
+    return Object.freeze({ item, count: raw.itemCount });
   }
   #invalidate(reason: string) {
     this.#generation++;
@@ -113,6 +128,7 @@ export class CraftingWindow {
       this.#offers = prior;
       return;
     }
+    if (z.object({ replace: z.literal(true) }).safeParse(packet).success) this.#bookStatus = 'rejected';
     const { replace, entries } = book.parse(packet);
     const next = replace ? new Map<number, Offer | undefined>() : prior;
     if (!next) { this.#bookReason = 'recipe-book-partial'; return; }
@@ -122,13 +138,14 @@ export class CraftingWindow {
       next.set(recipe.displayId, this.#offer(recipe));
     }
     this.#offers = next;
+    if (replace) this.#bookStatus = 'accepted';
   }
 
   accept(name: string, packet: unknown): void {
     try {
       switch (name) {
         case 'login': case 'respawn': case 'start_configuration': case 'transfer': case 'end': case 'kick_disconnect':
-          this.#bookReason = 'recipe-book-unknown';
+          this.#bookReason = 'recipe-book-unknown'; this.#bookStatus = 'not-received';
           this.#tags.clear(); this.#offers = undefined; this.#menu = undefined; this.#state = -1;
           return this.#invalidate('session-reset');
         case 'declare_recipes':
@@ -169,17 +186,23 @@ export class CraftingWindow {
         if (previous >= 0 && p.stateId !== previous + 1) this.#generation++;
         const cursor = this.#stack(p.carriedItem);
         if (cursor) { this.#invalidate('occupied-cursor'); this.#cursor = cursor; return; }
-        this.#slots = Object.freeze(p.items.map(raw => this.#stack(raw)));
+        this.#slots = Object.freeze(p.items.map((raw, i) => this.#stack(raw, i)));
         this.#cursor = null;
       } else {
         if (!this.#slots || p.stateId !== previous + 1) return this.#invalidate('missing-window-delta');
         const slots = this.#slots.slice();
-        slots[p.slot] = this.#stack(p.item);
+        slots[p.slot] = this.#stack(p.item, p.slot);
         this.#slots = Object.freeze(slots);
       }
-    } catch {
+    } catch (error) {
       if (name === 'tags' || name === 'recipe_book_add' || name === 'recipe_book_remove') this.#offers = undefined;
-      else this.#invalidate('invalid-packet');
+      else {
+        const field = error instanceof z.ZodError ? error.issues[0]?.path[0] : undefined;
+        this.#rejection = field === 'carriedItem' || field === 'contents' ? 'cursor-shape'
+          : field === 'item' || field === 'items' ? 'slot-shape'
+          : error instanceof z.ZodError ? 'packet-shape' : 'slot-policy';
+        this.#invalidate('invalid-packet');
+      }
     }
   }
 
@@ -187,12 +210,13 @@ export class CraftingWindow {
   summary() {
     const view = this.read();
     const { slots, cursor } = view.status === 'observed' ? view.inventory : view;
-    const fields = { stateId: view.stateId, cursor, ...(slots ? {
+    const fields = { bookStatus: this.#bookStatus, stateId: view.stateId, cursor, ...(slots ? {
       workspace: 'inventory-2x2', result: slots[0], grid: Object.freeze(slots.slice(1, 5)),
     } : {}) };
     return view.status === 'observed'
       ? Object.freeze({ ...fields, status: view.status, recipes: view.inventory.recipes })
-      : Object.freeze({ ...fields, status: view.status, reason: view.reason });
+      : Object.freeze({ ...fields, status: view.status, reason: view.reason,
+        ...(view.reason === 'invalid-packet' ? { rejection: this.#rejection } : {}) });
   }
 
   read(): CraftingWindowView {
@@ -204,8 +228,10 @@ export class CraftingWindow {
     const offers = [...this.#offers.values()].filter((o): o is Offer => !!o);
     const recipes: string[] = [];
     const targets = [...new Set(offers.map(o => o.target))];
+    // Passive tool facts remain in the observed slots but cannot contribute
+    // to the material intersection, even if a display names a tool as input.
+    const stock = { slots: slots.map(s => s && toolLife.has(s.item) ? null : s), recipes: targets };
     for (const target of targets) {
-      const stock = { slots, recipes: targets };
       const result = resolveCraft({ target }, stock);
       // CraftInventory carries output names, not input restrictions. Expose an
       // output only when every material the skill could select is witnessed.

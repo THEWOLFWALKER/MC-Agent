@@ -4,7 +4,8 @@ import * as windowModule from '../../src/adapters/minecraft/crafting-window.js';
 // Decoded protocol 775 shapes. Recipe book examples are offline fixtures, NOT a
 // claim that an archive, an unlocked client, or the server supplied this book.
 const ids = new Map([[36,'oak_planks'], [134,'oak_log'], [333,'crafting_table'], [947,'stick'],
-  [752,'oak_button'], [768,'oak_pressure_plate'], [10100,'birch_planks'], [10101,'birch_log']]);
+  [752,'oak_button'], [768,'oak_pressure_plate'], [10100,'birch_planks'], [10101,'birch_log'],
+  [914,'wooden_pickaxe'],[924,'stone_pickaxe'],[981,'diamond_pickaxe']]);
 const empty = () => ({ itemCount: 0 });
 const stack = (itemId: number, itemCount = 1) => ({ itemCount, itemId, addedComponentCount: 0,
   removedComponentCount: 0, components: [], removeComponents: [] });
@@ -198,4 +199,41 @@ it('a malformed book does not erase the separate player-window facts', () => {
   w.accept('recipe_book_remove', { recipeIds: [null] });
   expect(w.read()).toMatchObject({ status:'unknown', stateId:1, cursor:null, slots:expect.any(Array) });
   w.accept('recipe_book_add', book(entry())); expect(observed(w).recipes).toEqual(['stick']);
+});
+
+const worn = (itemId = 924, data = 79) => ({ ...stack(itemId), addedComponentCount:1, components:[{ type:'damage', data }] });
+describe('passive component exception', () => {
+  it.each([[9,914,3],[36,914,58],[39,924,79],[44,924,130]])('accepts one intact tool at storage slot %i, never as a material', (slot, id, damage) => {
+    const w = ready();
+    w.accept('set_slot', update(2,slot,worn(id,damage)));
+    const summary = w.summary();
+    expect(summary).toMatchObject({ bookStatus:'accepted', stateId:2, ...(slot === 36 ? { status:'unknown' } : { status:'observed', recipes:['stick'] }) });
+    expect(JSON.stringify(summary)).not.toMatch(/damage|pickaxe|components/);
+    w.accept('recipe_book_add', book(entry(10,947,4,1,2,id)));
+    expect(w.read().status).toBe('unknown');
+  });
+  it.each([0,1,4,5,8,45])('disallows tool exception outside storage at slot %i', slot => {
+    const w = ready(); w.accept('set_slot',update(2,slot,worn()));
+    expect(w.summary()).toMatchObject({ status:'unknown', reason:'invalid-packet', rejection:'slot-policy' });
+  });
+  it.each([worn(36),worn(134),worn(981),worn(914,59),worn(924,131),worn(924,-1),worn(914,0.5),
+    { ...worn(), itemCount:2 }, { ...worn(), removedComponentCount:1, removeComponents:[{ type:'damage' }] },
+    { ...worn(), addedComponentCount:2, components:[...worn().components,...worn().components] },
+    { ...worn(), components:[{ type:'untrusted-key', data:'private-label' }] },
+    { ...worn(), components:[{ type:'damage', data:3, extra:'private-label' }] }])('rejects unauthorized component %# without leaking values', raw => {
+    const w = ready(); const p = full(2); p.items[12] = raw; w.accept('window_items',p);
+    expect(w.summary()).toMatchObject({ status:'unknown', reason:'invalid-packet', bookStatus:'accepted', rejection:expect.stringMatching(/^slot-(policy|shape)$/) });
+    expect(JSON.stringify(w.summary())).not.toMatch(/private-label|untrusted-key|damage|pickaxe|components/);
+  });
+  it('keeps cursor and recipe result schemas strict, distinguishes rejected and missing replacement', () => {
+    const w = create(); w.accept('window_items',{ ...full(), carriedItem:worn() });
+    expect(w.summary()).toMatchObject({ rejection:'cursor-shape', bookStatus:'not-received' });
+    w.accept('window_items',full(2)); w.accept('recipe_book_add',{ replace:true, entries:[null] });
+    expect(w.summary()).toMatchObject({ bookStatus:'rejected', reason:'recipe-book-invalid' });
+    const offer = entry(); Object.assign(offer.recipe.display.data.result,{ data:worn() });
+    w.accept('recipe_book_add',book(offer)); expect(w.summary()).toMatchObject({ bookStatus:'rejected' });
+    w.accept('recipe_book_add',book(entry())); expect(w.summary()).toMatchObject({ bookStatus:'accepted' });
+    w.accept('tags',{}); expect(w.summary()).toMatchObject({ status:'unknown', reason:'recipe-book-needs-refresh', bookStatus:'accepted' });
+    w.accept('end',{}); expect(w.summary()).toMatchObject({ bookStatus:'not-received' });
+  });
 });
