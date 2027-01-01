@@ -154,6 +154,12 @@ export function auditMetrics(log,journal,metrics,round){
   }
   assert.equal(actions,observations.length);
   const result=summarize(rows,start.clockHz);
-  if(round!==1){assert.equal(reader.remaining(),0);assert.equal(rows.length,start.limit+1);assert.deepEqual(metrics.at(-1),{type:'summary',count:probes,...result});}
+  if(round!==1)assert.equal(reader.remaining(),0);
+  if(round===2){assert.equal(rows.length,start.limit+1);assert.deepEqual(metrics.at(-1),{type:'summary',count:probes,...result});}
+  if(round===3){
+    assert.equal(actions,15);assert.equal(probes,1206);assert.equal(tick,150690);
+    assert.equal(rows.length,316);assert.equal(start.limit,600);assert.ok(!result.full);
+    assert.equal(metrics.filter(r=>r.type==='summary').length,0);
+  }
   return result;
 }

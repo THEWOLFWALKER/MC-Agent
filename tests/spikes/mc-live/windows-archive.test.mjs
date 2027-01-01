@@ -43,3 +43,9 @@ it('verifies every second-window signature, command response, frame age and reco
   const badAge=structuredClone(metrics);badAge.find(r=>r.phase==='dig' && r.processes).age=0;
   expect(()=>auditMetrics(agent,server,badAge,2)).toThrow();
 });
+it('recomputes the interrupted third observation without inventing a closing summary',()=>{
+  const {agent,server,metrics}=archive('resource3');
+  expect(auditMetrics(agent,server,metrics,3)).toMatchObject({full:false,peakRss:324792320,stale:3});
+  expect(metrics.at(-1)).toMatchObject({type:'sample',tick:150690,serial:1221});
+  expect(readFileSync(new URL('./resource3-exit.txt',import.meta.url),'utf8')).toContain('Error: interference');
+});
