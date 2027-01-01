@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as provider from '../../src/providers/model-readonly.js';
 
-// Fixed outcomes measured against the pre-instrumentation provider. No real transport.
+// Original 23 outcomes measured before instrumentation; indexed controls specify current strict boundaries. No real transport.
 const model = 'deepseek-v4.1-flash-1214';
 const call = { id: 'id', type: 'function', function: { name: 'propose_dirt_gain', arguments: '{}' } };
 const message = { role: 'assistant', content: null, tool_calls: [call] };
@@ -12,7 +12,21 @@ const choice = { finish_reason: 'tool_calls', message };
 const wire = (msg: object = {}, changes: object = {}, extra: object = {}) => JSON.stringify({
   model, choices: [{ ...choice, ...changes, message: { ...message, ...msg } }], ...extra,
 });
+// Synthetic raw responses, not SDK-normalized objects or evidence about a gateway.
+// Keep the outer choice index at zero except in the explicit control.
+const indexed = (tool: object, reasoning: null | string, outer = 0, override: object = {}) =>
+  wire({ content: '', reasoning_content: reasoning, tool_calls: [{ ...call, ...tool }], ...override }, { index: outer });
 const cases = [
+  ['tool index absent / reasoning null', indexed({}, null), 'proposed'],
+  ['tool index absent / reasoning empty', indexed({}, ''), 'choice'],
+  ['tool index zero / reasoning null', indexed({ index: 0 }, null), 'envelope'],
+  ['tool index zero / reasoning empty', indexed({ index: 0 }, ''), 'envelope'],
+  ['tool index one', indexed({ index: 1 }, null), 'envelope'],
+  ['tool index null', indexed({ index: null }, null), 'envelope'],
+  ['other tool metadata', indexed({ unknown: 0 }, null), 'envelope'],
+  ['additional tool', indexed({}, null, 0, { tool_calls: [call, { ...call, id: 'second' }] }), 'envelope'],
+  ['choice index one only', indexed({}, null, 1), 'choice'],
+  ['text next to a valid tool', indexed({}, null, 0, { content: 'PRIVATE' }), 'semantic'],
   ['valid', wire(), 'proposed'],
   ['null reasoning', wire({ reasoning_content: null, content: '' }), 'proposed'],
   ['text only', wire({ content: 'DECLINE', tool_calls: [] }, { finish_reason: 'stop' }), 'declined'],
