@@ -8,6 +8,12 @@
 
 事后离线检查发现独立兼容性问题：历史锁内 `minecraft-data` 的 Java 26.1 `packet_difficulty.difficulty` 将数值 2 映射为字符串 `normal`；`mineflayer/lib/plugins/game.js:134–135` 再将此字段用作数组下标，`difficultyNames['normal']` 为 `undefined`。此冲突可使旧版等待条件一直不满足，但未留存此场原始难度包，不能反推现场所有失败项。
 
+## 第二次实测：就绪前遇到无载荷包，未采集
+
+`dda487adbfbe85bcfa8275a8a1eeb6f4f7de79bd` 改为使用实际 `play/difficulty` 枚举，缺失或冲突则拒绝。该提交独立归档、实际复制依赖、Node 22.23.4、类型检查及构建通过，全量离线 158 文件、1519 项通过、14 跳过；未覆盖入站回调读取别的无载荷包。
+
+空服在夜间暂停，核实零玩家、零活动连接后获准重启原单元一次，未调时、传送或改配置。[独立服务日志](../../../tests/spikes/mc-live/agent-20270101-packet.server.txt) 呈现同世界、存档记录及自然日照 14574 → 14844 → 16795 → 290，11:47:13 实体 97 入服并在同秒断开。[客户端现场输出](../../../tests/spikes/mc-live/agent-20270101-packet.ndjson) 只有构建摘要，标准错误 `TypeError: Cannot read properties of undefined (reading 'difficulty')`，该版本 `agent-field.mjs:38:41`；未记录包名，不推断具体包种类。仅有加入预约，无挖掘预约，未进入技能或账本，无 `closed` 行，以服务端退出记录及转发释放核实终止。后续改为先判阶段及包名，再读取可选载荷；若真正难度包为空则永久拒绝。
+
 ## 范围
 
 本切片只验证受控 `start_skill(gather_blocks, count=1)`，而不是模型规划。材料和唯一相邻同高目标由 [选面逻辑](../../../tests/spikes/mc-live/face.mjs) 从当前客户端方块、承重、可见邻域和已持有堆栈选择，不接受固定坐标、服务端作弊、预置测试台或传送。限空背包或热栏首格唯一同种堆栈，材料白名单为红沙/泥土；无合格面就退出，不搜索远处、不挖脚下或头顶。**本切片没有行走能力**，不将之前[人工选择路线的两次实测](p2-vanilla-live.md) 计作新调用链结果。
