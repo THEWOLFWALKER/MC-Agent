@@ -12,7 +12,8 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   const config: Record<string,unknown>={profile,pairing:true,playerInventory:true};
   if(managed){delete config.playerInventory;config.setupManaged=true;config[managed]={provider:'openai',endpointHost:'laneai.dev',model:'deepseek-v4.1-flash-1214'};}
   const api:Record<string,unknown>={config,provider,capabilities:{profile,provider,inputsEnabled:false,skills:[]},status,goals:[],places:[],executions:[],'effects?limit=100':{items:[]}};
-  const calls:string[]=[];let paired=false;
+  const calls:string[]=[],background:string[]=[];let paired=false;
+  const unavailable = new Set<string>();
   const sample={items:[{item:'dirt',count:2}]};
   await page.addInitScript(()=>{window.EventSource=class extends EventTarget {
     constructor(){super();setTimeout(()=>this.dispatchEvent(new Event('init')),5);this.addEventListener('init',()=>this.onopen?.());}
@@ -28,17 +29,52 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
     }
     if(/^\/assets\/[\w-]+\.(css|js)$/.test(path))return route.fulfill({contentType:path.endsWith('.js')?'text/javascript':'text/css',body:readFileSync(resolve('dist/web'+path))});
     if(path==='/favicon.ico')return route.fulfill({status:204});
+    if (r.method()==='GET' && !url.searchParams.has('view')) background.push(path.slice(8));
     if(r.method()!=='GET'||path.includes('view=')||!Object.hasOwn(api,path.slice(8)))calls.push(path);
     if(path==='/api/v1/pair'){paired=true;return route.fulfill({json:{csrfToken:'dummy'}});}
     if(!paired)return route.fulfill({status:401,json:{}});
+    if (unavailable.has(path.slice(8))) return route.fulfill({status:503,json:{}});
     if(managed && path==='/api/v1/player-commission' && r.method()==='GET')return route.fulfill({json:{state:'ready'}});
     if(path==='/api/v1/status?view=inventory')return route.fulfill({json:{...status,inventoryView:{state:'complete',scope:'player-5-45',revision:status.observation.revision,items:sample.items}}});
     if(Object.hasOwn(api,path.slice(8)))return route.fulfill({json:api[path.slice(8)]});
     return route.abort();
   });
   await page.goto(origin);await page.getByRole('dialog').waitFor();
-  return {config,status,calls,sample,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
+  return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
+const consoleOnly=['goals','places','effects?limit=100','executions'];
+test('dedicated inventory can open without the four console history routes',async({page})=>{
+  const f=await fixture(page);
+  for(const url of consoleOnly) f.unavailable.add(url);
+  await f.pair();
+  const button=page.getByRole('button',{name:'View inventory'});
+  await expect(button).toBeEnabled({timeout:3000});
+  await button.click();await expect(page.locator('.inventory li')).toContainText('dirt');
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  await expect(refresh).toBeEnabled();
+  const required=['capabilities','config','provider','status'];
+  expect([...new Set(f.background)].sort()).toEqual(required);
+  const first=f.background.length;
+  const refreshed=required.map(name=>page.waitForResponse(r=>r.url()===`${origin}/api/v1/${name}` && r.ok()));
+  await refresh.click();await Promise.all(refreshed);await expect(refresh).toBeEnabled();
+  expect(f.background.slice(first).sort()).toEqual(required);
+  expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory']);
+});
+for(const url of ['status','capabilities','provider','config'])test(`dedicated inventory still blocks on missing ${url}`,async({page})=>{
+  const f=await fixture(page);await f.pair();
+  await page.getByRole('button',{name:'View inventory'}).click();
+  await expect(page.locator('.inventory li')).toContainText('dirt');
+  f.unavailable.add(url);
+  const failed=page.waitForResponse(r=>r.url()===`${origin}/api/v1/${url}` && r.status()===503);
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  await refresh.click();await failed;
+  await expect(page.getByRole('status')).toContainText('Inventory unavailable');
+  await expect(page.locator('.inventory li')).toHaveCount(0);
+  f.unavailable.clear();await refresh.click();
+  await expect(page.getByRole('button',{name:/^(View|Refresh) inventory$/})).toBeEnabled();
+  await expect(page.locator('.inventory li')).toHaveCount(0);
+  expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory']);
+});
 test('two bounded manual reads show additions and removals without inferring action or carrying across a body change',async({page})=>{
   const f=await fixture(page);await f.pair();
   const open=page.getByRole('button',{name:'View inventory'}),load=page.getByRole('button',{name:'Refresh inventory'});

@@ -205,8 +205,12 @@ export default function App() {
     const resync = inventoryResync.current;
     refreshingRef.current = true; setRefreshing(true);
     try {
-      const [nextStatus, nextGoals, nextExecutions, nextEffectsPage, nextPlaces, nextCapabilities, nextProvider, nextConfig] = await Promise.all([
-        api.status(), api.goals(), api.executions(), api.effects(undefined, 100), api.places(), api.capabilities(), api.provider(), api.config(),
+      // Dedicated inventory never renders the console history. Do not make a
+      // player's first read depend on it, or treat skipped data as empty.
+      const [nextStatus, history, nextCapabilities, nextProvider, nextConfig] = await Promise.all([
+        api.status(),
+        inventoryOnly.current ? undefined : Promise.all([api.goals(), api.executions(), api.effects(undefined, 100), api.places()]),
+        api.capabilities(), api.provider(), api.config(),
       ]);
       if (generation !== refreshGeneration.current) return;
       if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
@@ -220,8 +224,12 @@ export default function App() {
         inventoryResync.current = undefined;
         setInventoryBlocked(false);
       }
-      setLoaded({ goals: true, executions: true, effects: true, places: true });
-      setStatus(nextStatus); setGoals(nextGoals); setExecutions(nextExecutions); setEffects(nextEffectsPage.items); setPlaces(nextPlaces);
+      if (history) {
+        const [nextGoals, nextExecutions, nextEffectsPage, nextPlaces] = history;
+        setLoaded({ goals: true, executions: true, effects: true, places: true });
+        setGoals(nextGoals); setExecutions(nextExecutions); setEffects(nextEffectsPage.items); setPlaces(nextPlaces);
+      }
+      setStatus(nextStatus);
       setCapabilities(nextCapabilities); setProvider(nextProvider); setConfig(nextConfig);
       setReadError(undefined); setPairingRequired(false); setHttpReadReady(true); setLastUpdated(new Date().toLocaleTimeString());
     } catch (cause) {
