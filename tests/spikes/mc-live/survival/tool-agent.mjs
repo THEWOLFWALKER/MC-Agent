@@ -13,12 +13,13 @@ import {smelt} from './smelt.mjs';
 const key=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEAyBmHrslrhak4qWxiRDSmmUhBXhAWbm4yV1wPXF8Cvb4=','base64')});
 export const continuationKey=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEA7cyXnK4WlmdwgkGTasrRn4+Nv71ICg8zms8PBaa0OvE=','base64')});
 export const kilnKey=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEA4e/Mf7lGv722XVWjwWZ7dYBFV+9hd5CHIVzQg+8gK0M=','base64')});
+export const shaftKey=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEAZ4GOp/7M6wdV5gjWRtUbeTAdZTLwp6TDAy4pCD+rElA=','base64')});
 export function certify(req,w,start,end,entity,verifier=key){
   check(typeof w?.payload==='string'&&w.payload.length<12000&&verify(null,Buffer.from(w.payload),verifier,Buffer.from(w.signature,'base64')),'bad-signature');
   const r=JSON.parse(w.payload);
   check(r.taskId===req.taskId&&r.phase===req.phase&&r.nonce===req.nonce&&equal(r.blocks,req.blocks)&&r.matches.length===r.blocks.length
     &&r.player==='FecProbe26'&&r.world==='lab-survival-261'&&r.dimension==='minecraft:overworld'&&r.entity===entity
-    &&r.at>=start&&r.at<=end&&end-start<=(verifier===kilnKey?900:500)&&Number.isSafeInteger(r.tick)&&r.tick%24000<12500
+    &&r.at>=start&&r.at<=end&&end-start<=([kilnKey,shaftKey].includes(verifier)?900:500)&&Number.isSafeInteger(r.tick)&&r.tick%24000<12500
     &&r.health===20&&r.ground===true&&r.pos.every(Number.isFinite)&&Math.hypot(r.motion[0],r.motion[2])<.06,'bad-observation');return r;
 }
 const xyz=v=>[v.x,v.y,v.z],home=[-3,97,11],bench=[-3,97,10];
@@ -103,7 +104,7 @@ export async function tools({root,port,log,reserve,query,permission}){
       if(attempt)await pause(260);safe();check(++queries<=350,'query-budget');
       const req={taskId,phase,nonce:randomBytes(32).toString('hex'),blocks};const start=Date.now();
       const reply=await query(req,signal),end=Date.now();log({stage:'witness',start,end,...reply});
-      const r=certify(req,reply,start,end,entity,kilnKey);safe();check(Number.isInteger(r.food)&&r.food>=12&&r.food<=20,'low-food');
+      const r=certify(req,reply,start,end,entity,shaftKey);safe();check(Number.isInteger(r.food)&&r.food>=12&&r.food<=20,'low-food');
       if(r.tick>last&&r.matches.every(x=>x===true)&&pos().distanceTo(v(r.pos))<.08&&equal(inv(),r.inventory)&&test(r.inventory,r)){
         last=r.tick;return r;
       }
@@ -188,7 +189,7 @@ export async function tools({root,port,log,reserve,query,permission}){
     return observe('placed',[at(point,name)]);
   }
   async function kiln(id,k,n){
-    await effect('menu',{id,k,n},()=>load({bot,id,k,n,log,safe}));await pause(250);
+    await effect('menu',{id,k,quantity:n},()=>load({bot,id,k,n,log,safe}));await pause(250);
   }
   try{
     const until=performance.now()+12000;
