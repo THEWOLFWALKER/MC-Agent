@@ -4,6 +4,10 @@ import type { BodyAdapter, GatherResult, ObserveOptions, WorldObservation } from
 import { getAttachedBodyAdapter, isReal3DObservation, observationInventory, observationSupport, resolveTarget3D } from '../motor/contracts.js';
 import type { ActionPlannerOptions } from '../motor/action-graph.js';
 import type { BlockPos } from '../motor/types.js';
+import { Motor3D } from '../motor/primitives.js';
+import { minecraftBinding } from '../adapters/minecraft/candidate.js';
+import { expectedDrop, samePoint } from '../adapters/minecraft/harvest.js';
+import { approach, terrain, clearPath } from '../adapters/minecraft/step.js';
 import { MotionController, type ControlBudget, type MotorFactory, type NavigationResult as BodyControllerResult, type TargetRevision } from '../motor/controller.js';
 import type { BeginSkillEffect } from './skills.js';
 import { observationUsable, poseBlock, poseDistance, worldFromObservation } from '../motor/route.js';
@@ -253,6 +257,7 @@ export async function exploreBody(
 }
 
 export type GatherBodyResult = {
+  excursion?: { from: BlockPos; to: BlockPos; returned: boolean; position?: BlockPos; reason?: string };
   executionId: string;
   status: 'confirmed' | 'partial' | 'ambiguous' | 'failed' | 'canceled';
   reason?: string;
@@ -293,6 +298,54 @@ function advanced(before: string | undefined, after: string | undefined): boolea
  * successor are never `confirmed`.
  */
 export async function gatherBody(body: BodyAdapter, clock: Clock, block: string, options: GatherBodyOptions): Promise<GatherBodyResult> {
+  if (!body.reportsMotionDispatch || !body.peek || !body.findBlock || !options.beginEffect || !options.watch) return gatherAtStand(body,clock,block,options);
+  const first = body.peek();
+  const binding = minecraftBinding(first,body,body.context);
+  if (!binding || await body.findBlock(block)) return gatherAtStand(body,clock,block,options);
+  const from = poseBlock(first.pose), to = approach(from,block,terrain(first));
+  if (!to) return gatherAtStand(body,clock,block,options);
+  const excursion: NonNullable<GatherBodyResult['excursion']> = { from, to, returned:false };
+  const route = new AbortController();
+  const signal = options.signal ? AbortSignal.any([route.signal,options.signal]) : route.signal;
+  const motor = new Motor3D({ body, clock, context:body.context, ownerToken:options.ownerToken, leaseId:options.leaseId,
+    onDispatch:options.onDispatch, signal,
+    authorizeDispatch(frame) {
+      if (options.signal?.aborted || options.watch?.() || options.isPaused?.() || minecraftBinding(frame,body,body.context) !== binding
+        || !observationUsable(frame,{ maxAgeMs:500, now:clock.now(), body, context:body.context }).ok) throw Error('motion-revoked');
+    } }, { maxAge:3300 });
+  async function move(a: BlockPos,b: BlockPos) {
+    const frame = await body.observe({signal:options.signal});
+    if (!samePoint(poseBlock(frame.pose),a) || !clearPath(a,b,terrain(frame))) throw Error('no-safe-return');
+    const direction = { x:b.x-a.x, y:b.y-a.y, z:b.z-a.z };
+    const watch = setInterval(() => {
+      try { if (options.watch?.() || options.isPaused?.()) route.abort(); }
+      catch { route.abort(); }
+    },25);
+    const result = await (direction.y===1 ? motor.jumpShort(b,direction,frame) : motor.walk(b,direction,frame))
+      .finally(() => clearInterval(watch));
+    if (result.status !== 'accepted') throw Error(result.reason ?? 'step-rejected');
+    const landed = await body.observe({signal:options.signal});
+    if (minecraftBinding(landed,body,body.context) !== binding || !advanced(frame.revision,landed.revision)
+      || landed.lastCommandId !== result.receipt.commandId || !samePoint(poseBlock(landed.pose),b) || observationSupport(landed) !== 'supported') throw Error('step-unverified');
+    excursion.position = poseBlock(landed.pose);
+  }
+  let result: GatherBodyResult | undefined;
+  try {
+    await move(from,to);
+    const stand = await body.observe({signal:options.signal});
+    if (!clearPath(to,from,terrain(stand))) throw Error('return-obstructed');
+    result = await gatherAtStand(body,clock,block,options);
+    await move(to,from); excursion.returned = true;
+    return { ...result, excursion };
+  } catch (e) {
+    excursion.reason = e instanceof Error ? e.message : 'round-trip-interrupted';
+    try { excursion.position = poseBlock(body.peek().pose); } catch { delete excursion.position; }
+    return { executionId: result?.executionId ?? nextId('exec'), status: result?.status === 'confirmed' ? 'partial' : 'ambiguous',
+      observedFree: result?.observedFree ?? false, collected:result?.collected ?? 0, items:result?.items ?? [], excursion, reason:excursion.reason };
+  } finally { await motor.release(); }
+}
+
+async function gatherAtStand(body: BodyAdapter, clock: Clock, block: string, options: GatherBodyOptions): Promise<GatherBodyResult> {
   const executionId = nextId('exec');
   let target: BlockPos | undefined;
   let navigation: GatherBodyResult['navigation'];
@@ -468,8 +521,6 @@ function verifyGatherSuccessor(
   return { status: 'confirmed', collected, items, observedFree, evidence };
 }
 
-import { minecraftBinding } from '../adapters/minecraft/candidate.js';
-import { expectedDrop } from '../adapters/minecraft/harvest.js';
 function standingPosition(observation: WorldObservation, target: BlockPos): BlockPos | undefined {
   const world = worldFromObservation(observation);
   const origin = poseBlock(observation.pose);

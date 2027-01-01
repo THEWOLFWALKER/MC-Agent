@@ -6,6 +6,7 @@ import { RuntimeOwnershipLock } from '../../src/execution/ownership.js';
 import { createControlServer } from '../../src/server/index.js';
 import { DropEvidence, expectedDrop, selectTarget, aimDirection, adjacentExposure } from '../../src/adapters/minecraft/harvest.js';
 import { createRequire } from 'node:module';
+import { approach, coast } from '../../src/adapters/minecraft/step.js';
 import { parseProfileConfig } from '../../src/config/profile.js';
 import { createRuntime, createMinecraftRuntime } from '../../src/execution/factory.js';
 import { FakeClientBridge } from '../../src/bridge/fake/index.js';
@@ -86,6 +87,19 @@ it('excludes support and inaccessible diagonals before raycasting', () => {
   expect(adjacentExposure(pose, { x:1,y:1,z:1 }, () => false)).toBe(false);
   expect(adjacentExposure(pose, { x:1,y:1,z:1 }, p => p.z === 0)).toBe(true);
   expect(adjacentExposure(pose, { x:1,y:2,z:0 }, () => false)).toBe(true);
+});
+it('only approaches one reachable standing cell beside a visible target with a clear return', () => {
+  const pos = { x:0, y:5, z:0 }, ledge = { x:1,y:4,z:0 };
+  const cells = new Map<string,string>([['0,4,0','grass_block'],['1,3,0','dirt'],['1,5,-1','grass_block'],['1,6,-1','air']]);
+  for (const at of [pos,ledge]) for (let dy=0;dy<3;dy++) cells.set(`${at.x},${at.y+dy},0`,'air');
+  const find = () => approach(pos,'grass_block', cells);
+  expect(find()).toBeUndefined();
+  cells.set('1,7,0','air');expect(find()).toEqual(ledge);
+  cells.set('1,3,0','furnace'); expect(find()).toBeUndefined();
+  cells.set('1,3,0','dirt'); cells.delete('0,7,0'); expect(find()).toBeUndefined();
+  cells.set('0,7,0','air');cells.delete('1,5,-1');expect(find()).toBeUndefined();
+  expect(coast(1.01,0,0,1,1,true,12)).toBe('settled');
+  expect(() => coast(1.35,0.1,0,0,0,true,17)).toThrow();
 });
 it.runIf(process.env.MC_TEST_LOCK_ROOT)('casts a real eye vector with the operator-trusted locked Vec3 library', () => {
   const load = createRequire(join(process.env.MC_TEST_LOCK_ROOT!, 'node_modules/mineflayer/package.json'));

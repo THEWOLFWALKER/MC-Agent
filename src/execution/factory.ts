@@ -34,7 +34,7 @@ import { SessionSupervisor, type ClientLifecycleAdapter } from '../autonomous/se
 import type { ProviderMetadata } from '../control/dto.js';
 import { navigate } from '../skills/navigation.js';
 import type { MotorFactory } from '../motor/controller.js';
-import { approvedMinecraft, minecraftProfile, minecraftReady, minecraftBudget } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, minecraftProfile, minecraftReady, minecraftBudget, minecraftMoving } from '../adapters/minecraft/candidate.js';
 
 export type RuntimeProfile = 'simulated' | 'simulated-3d' | 'client-offline' | 'unsupported' | typeof minecraftProfile;
 export type RuntimeNavPort = { navigate: typeof navigate };
@@ -373,7 +373,9 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
     let recovering = false;
     const observationAvailable = () => !closing && (!candidate || minecraftReady(bridge)) && (options.observationReady?.() ?? true)
       && (!sessionSupervisor.managed || sessionSupervisor.state === 'ready');
-    const controlOpen = (): boolean => !recovering && observationAvailable() && (!sessionSupervisor.managed || session.state === 'running')
+    const controlOpen = (): boolean => !recovering && (observationAvailable()
+      || candidate && !closing && minecraftMoving(bridge) && (options.observationReady?.() ?? true)
+        && (!sessionSupervisor.managed || sessionSupervisor.state === 'ready')) && (!sessionSupervisor.managed || session.state === 'running')
       && (!bridgeService || bridgeService.status().admissionOpen)
       && (simulatedProfile || candidate && inputsEnabled && session.state === 'running' || gameBundle.assess(['protocol.decode', 'control.motion']).available);
     const arbiter = new InputArbiter(() => clock.now(), () => leaseContextEpoch(bridge.context));

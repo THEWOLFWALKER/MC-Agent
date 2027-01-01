@@ -13,6 +13,8 @@ import type { BodyAdapter, BodyPort, ObservedCell, WorldObservation } from '../.
 import type { Binding } from '../../motor/observation-authority.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
 import { DropEvidence, expectedDrop, samePoint, selectTarget, adjacentExposure, aimDirection } from './harvest.js';
+import { approach, clearPath, terrain, walkCell, footing } from './step.js';
+import type { BlockPos } from '../../motor/types.js';
 
 export const minecraftProfile = 'minecraft-26.1-candidate';
 export function requireCandidateSettings(config?: ProfileConfig) {
@@ -22,7 +24,8 @@ export function requireCandidateSettings(config?: ProfileConfig) {
     && Object.keys(config).every(k => ['candidate','profile','targetHost','targetPort','allowMinecraftUpstream','allowModelNetwork'].includes(k)), 'configuration');
   const { root, username, world, materials, maxDigs = 0 } = config.candidate;
   check(!maxDigs || materials?.length, 'materials-required');
-  return { root, username, world, maxDigs, materials: materials ?? [], port: config.targetPort };
+  return { root, username, world, maxDigs, materials: materials ?? [], port: config.targetPort,
+    ...(config.candidate.allowApproach ? { allowApproach: true } : {}) };
 }
 const lock = '48935d8e42101d977a0ce21d25d308df5f67af9817eaedaa1e7dff6ee3815164';
 // Only use operator-installed, trusted npm ci trees. A version lock is not a sandbox for arbitrary JavaScript.
@@ -44,7 +47,7 @@ function loadCandidate(root: string) {
   return { api: load('mineflayer'), data };
 }
 
-type Session = { body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; budget(block?: string): number };
+type Session = { body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
 const sessions = new WeakMap<object, Session>();
 const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList }>();
 export function approvedMinecraft(body?: object, adapter?: object) {
@@ -52,6 +55,7 @@ export function approvedMinecraft(body?: object, adapter?: object) {
   return !!s && (!adapter || s.body === body && s.adapter === adapter);
 }
 export const minecraftReady = (body: object) => sessions.get(body)?.ready() === true;
+export const minecraftMoving = (body: object) => sessions.get(body)?.moving() === true;
 export const minecraftBudget = (body: object, block?: string) => sessions.get(body)?.budget(block) ?? 0;
 export function minecraftBinding(frame: WorldObservation, body?: BodyPort, context?: BodyContext): Binding | undefined {
   const s = samples.get(frame)?.session;
@@ -128,10 +132,11 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       revision++; lastWire = clock.now();
     } catch { invalidate(); }
   });
-  const ready = () => !invalid && !ended && identified && spawned && positioned && entity !== undefined && bot.entity?.id === entity
+  const connected = () => !invalid && !ended && identified && spawned && positioned && entity !== undefined && bot.entity?.id === entity
     && bot.version === '26.1' && bot.protocolVersion === 775 && bot.game?.gameMode === 'survival' && bot.game.dimension === 'overworld'
-    && !bot.currentWindow && !!inventory.read() && bot.entity.onGround === true && !bot.entity.isInWater && !bot.entity.isInLava
+    && !bot.currentWindow && !!inventory.read() && !bot.entity.isInWater && !bot.entity.isInLava
     && bot.food >= 12 && bot.health === 20 && clock.now() - lastWire <= 2000 && worldRevision > 0;
+  const ready = () => connected() && bot.entity.onGround === true;
   async function shutdown() {
     invalidate(); if (ended) return;
     const end = once(bot, 'end', { signal: AbortSignal.timeout(2000) });
@@ -139,12 +144,12 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   }
   let current: WorldObservation | undefined;
   const offsets: number[][] = [];
-  for (let x=-3;x<=3;x++) for (let y=-2;y<=2;y++) for (let z=-3;z<=3;z++) {
+  for (let x=-3;x<=3;x++) for (let y=-2;y<=3;y++) for (let z=-3;z<=3;z++) {
     if (x*x+z*z <= 10 && (x || z || y >= -1)) offsets.push([x,y,z]);
   }
-  function sight(point: any) {
+  function sight(point: any, dy = 0.5) {
     const eye = bot.entity.position.offset(0,bot.entity.eyeHeight,0);
-    const delta = point.offset(0.5,0.5,0.5).minus(eye);
+    const delta = point.offset(0.5,dy,0.5).minus(eye);
     return bot.world.raycast(eye, aimDirection(delta), delta.norm()+0.01);
   }
   function sample(): WorldObservation {
@@ -156,7 +161,8 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       if (!raw) continue;
       const { x,y,z } = point, free = raw.name === 'air', solid = raw.boundingBox === 'block' && raw.shapes.length === 1 && raw.shapes[0].join(',') === '0,0,0,1,1,1';
       if (!solid && !free) continue;
-      const ray = sight(point);
+      let ray = sight(point);
+      if (solid && (!ray || !samePoint(ray.position,point))) ray = sight(point,0.99);
       if (free ? ray : !ray || !samePoint(ray.position, point)) continue;
       cells.set(`${x},${y},${z}`, Object.freeze({ pos: Object.freeze({ x,y,z }), block: raw.name, cell: free ? 'free' : 'blocked',
         shape: free ? 'air' : 'full_cube', revision: String(worldRevision) }));
@@ -171,18 +177,53 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     samples.set(frame, { session, slots }); return current = frame;
   }
   const deny = (): never => { throw Error('candidate-operation-unavailable'); };
-  function safe() {
-    if (!ready()) return false;
+  function safe(walking = false) {
+    if (!connected()) return false;
     const day = bot.time?.clocks?.overworld, pos = bot.entity.position, floor = pos.floored();
     return bot.time.doDaylightCycle && day?.rate > 0 && day.totalTicks % 24000 < 12500
-      && Math.abs(pos.x-floor.x-0.5) < 0.19 && Math.abs(pos.z-floor.z-0.5) < 0.19 && pos.y === floor.y
+      && (walking || ready() && Math.abs(pos.x-floor.x-0.5) < 0.19 && Math.abs(pos.z-floor.z-0.5) < 0.19 && pos.y === floor.y)
       && !Object.values<any>(bot.entities).some(e => e.id !== entity && e.position.distanceTo(pos) < 6);
   }
   function budget(block?: string) { return safe() && (!block || materials.has(block)) ? remaining : 0; }
+  const mobile = settings.allowApproach === true && remaining > 0;
+  let start: BlockPos | undefined, routeOwner: string | undefined, running: AbortController | undefined, routeUsed = false;
+  function openRoute(a: BlockPos, b: BlockPos) {
+    const base = bot.entity.position.floored();
+    return [a,b].every(p => {
+      const foot = base.offset(p.x-base.x,p.y-base.y,p.z-base.z);
+      const below = bot.blockAt(foot.offset(0,-1,0),false);
+      return footing(below?.name) && below.shapes.length === 1 && below.shapes[0].join(',') === '0,0,0,1,1,1'
+        && [0,1,2].every(y => bot.blockAt(foot.offset(0,y,0),false)?.name === 'air')
+        && (p.y === Math.max(a.y,b.y) || bot.blockAt(foot.offset(0,3,0),false)?.name === 'air');
+    });
+  }
+  const submit: BodyAdapter['submit'] = async (plan, dispatch) => {
+    check(mobile && !running && safe() && dispatch && plan.ownerToken && plan.leaseId && bodyContextKey(plan.context) === binding.context
+      && current && current.revision === plan.observationRef && plan.observationRef === String(revision) && plan.worldRevision === String(worldRevision)
+      && clock.now()-current.observedAt < 500 && (plan.intent.kind === 'walk' || plan.intent.kind === 'jump'), 'motion-gate');
+    const from = bot.entity.position.floored(), to = plan.intent.toward, cells = terrain(current), returning = !!start;
+    check(clearPath(from,to,cells) && openRoute(from,to), 'path-not-clear');
+    if (start) check(routeOwner === plan.ownerToken && samePoint(start,to),'return-only');
+    else check(!routeUsed && remaining && [...materials].some(material => {
+      const next = approach(from,material,cells); return next && samePoint(next,to);
+    }), 'route-not-approved');
+    const active = new AbortController(); running = active; routeOwner = plan.ownerToken;
+    const guard = () => check(!active.signal.aborted && clock.now() < plan.deadline && safe(true) && openRoute(from,to), 'route-revoked');
+    try {
+      guard(); dispatch(); routeUsed = true;
+      await walkCell(bot,plan,from,guard);
+      check(safe() && revision > Number(plan.observationRef),'motion-unsettled');
+      start = returning ? undefined : { x:from.x, y:from.y, z:from.z };
+      lastCommandId = plan.commandId;
+      return { accepted:true, commandId:plan.commandId, observedRevision:String(revision) };
+    } catch (error) { invalidate(); bot.clearControlStates(); bot.quit('motion-interrupted'); throw error; }
+    finally { running = undefined; }
+  };
   function choose(block: string, finishing = false) {
     if (finishing ? !safe() : !budget(block)) return;
     const frame = adapter.peek!(), pos = bot.entity.position, eye = pos.offset(0,bot.entity.eyeHeight,0), root = pos.floored();
-    const choices = [...frame.cells.values()].filter(c => c.block === block && adjacentExposure(root, c.pos, p => {
+    if (start && !openRoute(root, start)) return;
+    const choices = [...frame.cells.values()].filter(c => c.block === block && (!start || c.pos.x !== start.x || c.pos.z !== start.z) && adjacentExposure(root, c.pos, p => {
       const at = (dy: number) => frame.cells.get(`${p.x},${p.y+dy},${p.z}`);
       return at(0)?.cell === 'free' && at(1)?.cell === 'free' && at(-1)?.shape === 'full_cube';
     })).map(c => {
@@ -242,7 +283,9 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     capabilities: Object.freeze({ threeDimensional: true, walk: false, turn: false, stop: false, jump: 'none', jumpMaxRise: 0, stepUp: false, controlledDrop: false }),
     async observe(options?: { signal?: AbortSignal }) { options?.signal?.throwIfAborted(); return sample(); },
     peek() { return current && current.revision === String(revision) && clock.now() - current.observedAt < 400 && ready() ? current : sample(); },
-    submit: deny, release: async () => {}, ...(remaining ? harvest : {}) });
+    reportsMotionDispatch: mobile, submit: mobile ? submit : deny,
+    release: async (ownerToken: string) => { if (running && ownerToken === routeOwner) { running.abort(); bot.clearControlStates(); } },
+    ...(remaining ? harvest : {}) });
   const body: ClientBridgeCapabilities & { shutdown(): Promise<void> } = {
     context, size: 0, get position() { const { x,z } = sample().pose; return { x: Math.floor(x), y: Math.floor(z) }; },
     get inventory() { const slots = inventory.read(); check(ready() && slots, 'no-inventory'); return quantity(slots); },
@@ -250,7 +293,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       position: this.position, inventory: this.inventory, cells: {}, ui: 'gameplay', source: 'observed-server', fields: {}, freshness: 'current', gap }; },
     cell: () => 'unknown', walk: deny, place: deny, setUi: deny, shutdown,
   };
-  const session: Session = { body, adapter, binding, ready, budget };
+  const session: Session = { body, adapter, binding, ready, moving: () => !!running && !running.signal.aborted && connected(), budget };
   try {
     const limit = clock.now() + 12000;
     while (!ready()) { check(!invalid && clock.now() < limit, 'join-failed'); await delay(50); }

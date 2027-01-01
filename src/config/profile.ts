@@ -23,6 +23,7 @@ const ProfileConfigSchema = z.object({
   profile: z.enum(['simulated', 'simulated-3d', 'client-offline', 'minecraft-26.1-candidate']).optional(),
   candidate: z.object({ root: z.string().min(1), username: z.string().regex(/^[a-zA-Z0-9_]{3,16}$/),
     world: z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/), maxDigs: z.number().int().min(0).max(16).optional(),
+    allowApproach: z.boolean().optional(),
     materials: z.array(z.string().regex(/^[a-z0-9_]+$/)).min(1).max(32).optional() }).strict().optional(),
   /** Relay upstream target. Honored by `bridge --mode service`. */
   targetHost: z.string().min(1).optional(),

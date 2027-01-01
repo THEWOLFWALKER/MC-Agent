@@ -261,11 +261,13 @@ export function gatherBlocks(ctx: SkillContext, blockOrArgs: string | { block: s
 /** 3D gather delegates each dig to the production gather adapter, which navigates through Motor. */
 async function gatherBlocks3D(ctx: SkillContext, block: string, requested: number): Promise<SkillResult> {
   let gathered = 0;
+  const excursions: unknown[] = [];
   const items: string[] = [];
   for (let index = 0; index < requested; index++) {
     if (canceled(ctx)) return { ok: false, outcome: 'canceled', value: { gathered, requested } };
     const result = await gatherBlocksSkill(ctx, block);
-    const value = result.value as { collected?: unknown; items?: unknown } | undefined;
+    const value = result.value as { collected?: unknown; items?: unknown; excursion?: unknown } | undefined;
+    if (value?.excursion) excursions.push(value.excursion);
     if (result.outcome !== 'confirmed') {
       return {
         ok: false,
@@ -274,7 +276,8 @@ async function gatherBlocks3D(ctx: SkillContext, block: string, requested: numbe
         outcome: result.outcome === 'ambiguous' || result.outcome === 'canceled' ? result.outcome
           : gathered > 0 || result.outcome === 'partial' ? 'partial' : 'failed',
         reason: result.reason ?? 'gather-not-confirmed',
-        value: { gathered, requested, items, ...(value?.collected === undefined ? {} : { collected: value.collected }) },
+        value: { gathered, requested, items, ...(value?.collected === undefined ? {} : { collected: value.collected }),
+          ...(excursions.length ? { excursions, observedItems:value?.items } : {}) },
       };
     }
     // One confirmed block per loop iteration. A confirmed 3D gather must carry
@@ -283,7 +286,7 @@ async function gatherBlocks3D(ctx: SkillContext, block: string, requested: numbe
     gathered += 1;
     if (Array.isArray(value?.items)) items.push(...value.items.map(String));
   }
-  return { ok: true, outcome: 'confirmed', value: { gathered, requested, items } };
+  return { ok: true, outcome: 'confirmed', value: { gathered, requested, items, ...(excursions.length ? { excursions } : {}) } };
 }
 
 /** Explicitly legacy planar gather; only runs when no BodyAdapter is attached. */
