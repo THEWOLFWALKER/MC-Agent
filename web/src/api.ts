@@ -43,7 +43,8 @@ export type Capabilities = {
   inputsEnabled?: boolean;
   limitations?: string[];
 };
-export type Config = { provider?: Provider; profile?: string; pairing?: boolean; cliAccess?: string };
+export type Config = { provider?: Provider; profile?: string; pairing?: boolean; cliAccess?: string;
+  playerReadonly?: { provider: string; model: string; endpointHost: string } };
 export type EventRecord = { seq: string; eventId: string; kind: string; payload?: unknown; durable?: boolean };
 export type EventRead = { events: EventRecord[]; gap: boolean; next: string; scannedCursor: string; availableFrom: string };
 export type Snapshot = Omit<Status, 'executions'> & {
@@ -96,24 +97,27 @@ export function inventoryResynced(scope: string | undefined, status: Status, pro
   return !!scope && profile === inventoryProfile && inventoryScope(status.context) === scope && !!inventoryKey(status);
 }
 
-/** Read authority is independent of model and input selection. Across frames only
- * the player binding and total must match, not the constantly advancing revision. */
-export function inventoryKey(status?: Status): string | undefined {
-  const c = status?.context, frame = status?.observation, total = status?.inventory;
+function currentPlayer(status?: Status): string | undefined {
+  const c = status?.context, frame = status?.observation;
   if (c?.serverProfileId !== inventoryProfile || status?.state !== 'running' || status.session?.state !== 'running'
     || (status.session.clientState !== undefined && status.session.clientState !== 'ready')
     || status.paused !== false || status.stopping !== false || status.closed
     || frame?.source !== 'observed-server' || frame.freshness !== 'current' || frame.gap !== false || frame.error
     || frame.threeDimensional !== true || frame.mode !== '3d'
-    || typeof frame.revision !== 'string' || !frame.revision.trim() || frame.revision === 'unknown'
-    || typeof total !== 'number' || !Number.isInteger(total) || total < 0 || total > 41 * 64) return;
+    || typeof frame.revision !== 'string' || !frame.revision.trim() || frame.revision === 'unknown') return;
   const scope = inventoryScope(c);
   if (!scope) return;
   const body = status.body;
   if (body !== undefined && (!body || body.source !== frame.source || body.freshness !== frame.freshness || body.gap !== false
     || body.revision !== frame.revision || body.dimension !== c.dimension || body.mode !== '3d' || body.threeDimensional !== true
     || inventoryScope(body.context) !== scope)) return;
-  return `${scope}:${total}`;
+  return scope;
+}
+
+/** The local inventory view additionally checks the total across frames. */
+export function inventoryKey(status?: Status): string | undefined {
+  const scope = currentPlayer(status), total = status?.inventory;
+  if (scope && typeof total === 'number' && Number.isInteger(total) && total >= 0 && total <= 41 * 64) return `${scope}:${total}`;
 }
 
 export function inventoryItems(response: unknown, currentKey?: string): InventoryItem[] | undefined {
@@ -138,7 +142,46 @@ export function inventoryItems(response: unknown, currentKey?: string): Inventor
   return total === status.inventory && slots <= 41 ? items : undefined;
 }
 
+export const playerModel = 'deepseek-v4.1-flash-1214';
+export function hasPairToken(): boolean {
+  try {
+    return typeof csrfToken === 'string' && !!csrfToken.trim() && sessionStorage.getItem('furevercraft.csrf') === csrfToken;
+  } catch { return false; }
+}
+export const validQuestion = (value: string) => !!value.trim() && new TextEncoder().encode(value.trim()).length <= 1024;
+
+export function questionScope(status?: Status, caps?: Capabilities, provider?: Provider, config?: Config) {
+  const mode = config?.playerReadonly;
+  if (mode?.provider !== 'openai' || mode.model !== playerModel || mode.endpointHost !== 'laneai.dev'
+    || config?.pairing !== true || config.profile !== inventoryProfile || caps?.profile !== inventoryProfile
+    || caps.inputsEnabled !== false || status?.gameInput?.allowed || provider?.configured !== false
+    || provider.networkEnabled !== false || [provider, caps.provider, config.provider].some(p => p !== undefined &&
+      (p?.configured !== false || p.networkEnabled !== false || (p.transport !== undefined && p.transport !== 'unavailable')))) return;
+  return currentPlayer(status);
+}
+
+export type PlayerAnswer = { state: 'answered'; text: string; reads: ('inventory' | 'world')[]; requests: number };
+export function playerAnswer(value: unknown): PlayerAnswer | undefined {
+  const result = value as PlayerAnswer;
+  if (result?.state !== 'answered' || typeof result.text !== 'string' || !result.text.trim()
+    || new TextEncoder().encode(result.text).length > 2048 || !Array.isArray(result.reads)
+    || result.reads.length < 1 || result.reads.length > 2 || result.requests !== result.reads.length + 1
+    || result.reads.some(read => read !== 'inventory' && read !== 'world')) return;
+  return { state: 'answered', text: result.text, reads: result.reads, requests: result.requests };
+}
+
 export const api = {
+  askPlayer: async (question: string, source: Record<string, unknown>, signal: AbortSignal) => {
+    if (!hasPairToken() || !csrfToken || !validQuestion(question) || !inventoryScope(source) || signal.aborted) throw Error('not-ready');
+    const context = Object.fromEntries(inventoryFields.map(field => [field, source[field]]));
+    const response = await fetch('/api/v1/player-readonly', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+      body: JSON.stringify({ requestId: crypto.randomUUID(), question: question.trim(), allowDisclosure: true, context }),
+    });
+    if (response.status !== 200) throw new ApiError('question-refused', response.status, undefined);
+    return playerAnswer(await response.json());
+  },
   inventory: (signal: AbortSignal) => fetch('/api/v1/status?view=inventory', {
     credentials: 'same-origin', cache: 'no-store', signal,
   }).then(r => json<unknown>(r)),

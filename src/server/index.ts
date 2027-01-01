@@ -9,8 +9,11 @@ import { CommandRequestSchema } from '../control/dto.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { redact } from '../diagnostics/redaction.js';
 import { parseStreamCursor, streamCursor } from '../diagnostics/stream-cursor.js';
+import type { ReadonlyModelOptions } from '../providers/model-readonly.js';
+import { admitPlayerReadonly, registerPlayerReadonly } from './player-readonly.js';
 
 export type ControlServerOptions = {
+  playerReadonly?: ReadonlyModelOptions;
   host?: string;
   heartbeatMs?: number;
   pollMs?: number;
@@ -113,6 +116,8 @@ export function generatePairingCode(): string {
 export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlService, options: ControlServerOptions = {}): FastifyInstance {
   const runtime = 'control' in runtimeOrControl && 'store' in runtimeOrControl ? runtimeOrControl as RuntimeAssembly : undefined;
   const control = runtime?.control ?? runtimeOrControl as ControlService;
+  const player = options.playerReadonly === undefined ? undefined : admitPlayerReadonly(runtime, options);
+  if (player) options = { ...options, webRoot: player.root };
   const app = Fastify({ logger: false, bodyLimit: options.maxBodyBytes ?? 1024 * 1024, exposeHeadRoutes: false });
   void app.register(fastifyCookie);
   const now = options.now ?? (() => Date.now());
@@ -155,6 +160,10 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     return Boolean(auth && options.cliBearer && safeEqual(auth.replace(/^Bearer /, ''), options.cliBearer));
   };
   const hostOk = (request: FastifyRequest) => {
+    if (player) {
+      const match = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::([1-9]\d{0,4}))?$/i.exec(request.headers.host ?? '');
+      return Boolean(match && (!match[1] || Number(match[1]) <= 65535));
+    }
     const hostname = hostnameOf(request.headers.host);
     return Boolean(hostname && loopbackHosts.has(hostname));
   };
@@ -253,7 +262,20 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
   // The P21 doctor report is a read-only view over the same attached Runtime. It goes through
   // the same pairing/bearer/Origin policy as every other read and is redacted before transmission.
   app.get('/api/v1/doctor', async (request, reply) => { if (!authorizeRequest(request, reply)) return reply; return redact(control.diagnostics()); });
-  app.get('/api/v1/config', async (request, reply) => { if (!authorizeRequest(request, reply)) return reply; const { profile, serverProfileId, runtimeProfile } = control.capabilities(); return redact({ provider: control.provider(), profile, serverProfileId, runtimeProfile, pairing: Boolean(pairing), cliAccess: options.cliBearer ? 'configured' : 'not-configured' }); });
+  app.get('/api/v1/config', async (request, reply) => {
+    if (!authorizeRequest(request, reply)) return reply;
+    const { profile, serverProfileId, runtimeProfile } = control.capabilities();
+    return redact({ provider: control.provider(), profile, serverProfileId, runtimeProfile, pairing: Boolean(pairing),
+      cliAccess: options.cliBearer ? 'configured' : 'not-configured',
+      ...(player ? { playerReadonly: { provider: player.config.provider, model: player.config.model, endpointHost: new URL(player.config.baseUrl).hostname } } : {}) });
+  });
+  if (player) registerPlayerReadonly(app, player.runtime, player.config, request => {
+    if (!isLoopback(request) || !hostOk(request) || request.headers.authorization !== undefined
+      || request.headers.origin !== `http://${request.headers.host}`) return;
+    const session = sessionOf(request);
+    const csrf = request.headers['x-csrf-token'];
+    if (session && typeof csrf === 'string' && safeEqualHashes(hash(csrf), session.csrfHash)) return session;
+  }, now);
   app.get('/api/v1/events', async (request, reply) => {
     if (!authorizeRequest(request, reply)) return reply;
     const query = request.query as { cursor?: string; limit?: string; filter?: string };
@@ -295,6 +317,9 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     if (!parsed.success) {
       const requestId = !isConsult && typeof (request.body as { requestId?: unknown })?.requestId === 'string' ? (request.body as { requestId: string }).requestId : 'invalid';
       return reply.code(400).send({ requestId, command: 'invalid', state: 'rejected', code: 'invalid-command' });
+    }
+    if (player && !['pause', 'resume', 'stop', 'quit'].includes(parsed.data.command)) {
+      return reply.code(403).send({ state: 'rejected', code: 'player-readonly-command-disabled' });
     }
     try {
       const result = await control.command(parsed.data, isConsult || operator ? workspaceAuthorized : undefined);

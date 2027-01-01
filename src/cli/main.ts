@@ -15,7 +15,8 @@ import { connectMinecraft, minecraftProfile, requireCandidateSettings } from '..
 import { redact } from '../diagnostics/redaction.js';
 import { acceptStreamCursor, parseStreamCursor } from '../diagnostics/stream-cursor.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { validateDatabaseFilePath } from '../persistence/database-path.js';
+import { canonicalDatabaseFilePath, validateDatabaseFilePath } from '../persistence/database-path.js';
+import { playerWebRoot } from '../server/player-readonly.js';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Server } from 'node:http';
@@ -34,7 +35,7 @@ import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import { readWorkspaceNote } from './workspace-note-input.js';
 import { randomUUID } from 'node:crypto';
 import { WorkspaceConsultIdPrefix, WorkspaceConsultIdSchema } from '../control/dto.js';
-import { validateReadonlyModelOptions, probeReadonlyProvider, redactReadonlyFailure, runSyntheticQA, READONLY_PROVIDER } from '../providers/model-readonly.js';
+import { validatePlayerReadonly, validateReadonlyModelOptions, probeReadonlyProvider, redactReadonlyFailure, runSyntheticQA, READONLY_PROVIDER, type ReadonlyModelOptions } from '../providers/model-readonly.js';
 
 /**
  * Credentials must never arrive as argv values: they are visible in process listings and shell
@@ -568,6 +569,7 @@ export type ServeStartupFields = {
   webRoot?: string;
   config?: { path: string; profile: string | null; allowModelNetwork: boolean };
   provider?: ServeProviderReport;
+  playerReadonly?: boolean;
 };
 
 /** Startup JSON. A generated pairing code is disclosed only to an interactive TTY. */
@@ -583,7 +585,11 @@ export function buildServeStartupDocument(fields: ServeStartupFields, options: {
     cliAccess: fields.cliBearer ? 'bearer-configured' : fields.pairing ? 'pair-with-code' : 'loopback-open',
     webRoot: fields.webRoot ?? './dist/web',
     ...(fields.config ? { config: fields.config } : {}),
-    ...(fields.provider ? { provider: fields.provider } : {}),
+    ...(fields.playerReadonly ? {
+      provider: { configured: false, networkEnabled: false, transport: 'unavailable' },
+      playerReadonly: { provider: READONLY_PROVIDER.provider, model: READONLY_PROVIDER.model,
+        endpointHost: new URL(READONLY_PROVIDER.baseUrl).hostname, disclosure: 'per-question' },
+    } : fields.provider ? { provider: fields.provider } : {}),
   };
   const redacted = redact(document) as Record<string, unknown>;
   // `pairingCode` is a redaction key by design; restore only the intentional TTY disclosure.
@@ -591,7 +597,7 @@ export function buildServeStartupDocument(fields: ServeStartupFields, options: {
   return JSON.stringify(redacted);
 }
 
-export async function runServe(options: { db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }) {
+export async function runServe(options: { playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }) {
   const configPath = options.config ? resolve(options.config) : undefined;
   const profileConfig = configPath ? loadProfileConfig(configPath, 'serve') : undefined;
   const db = options.db ?? (options.loopbackPlayer ? ':memory:' : process.env.MINECRAFT_AGENT_DB ?? '/tmp/minecraft-agent.sqlite');
@@ -607,12 +613,27 @@ export async function runServe(options: { db?: string; host?: string; port?: str
   const isTty = process.stdout.isTTY === true;
   const codes = resolveServePairingCode({ pairing, isTty, explicit: options.pairingCode ?? process.env.MINECRAFT_AGENT_PAIRING_CODE });
   const cliBearer = options.cliBearer ?? process.env.MINECRAFT_AGENT_CLI_TOKEN;
-  const allowModelNetwork = profileConfig?.allowModelNetwork === true;
+  let playerReadonly: ReadonlyModelOptions | undefined;
+  if (options.playerReadonly) {
+    if (profile !== minecraftProfile || profileConfig?.allowModelNetwork !== true || !options.apiKeyFile?.trim() || !options.config
+      || (options.port !== undefined && (!/^\d{1,5}$/.test(options.port) || Number(options.port) > 65535))
+      || options.allowedOrigin !== undefined || options.provider !== undefined || options.model !== undefined
+      || options.baseUrl !== undefined || options.apiKey !== undefined || options.loopbackPlayer || options.workspaceNoteStdin
+      || options.fixtureAutoReconnect || options.fixtureDisconnectOnWalk !== undefined) throw new Error('player-readonly-configuration-invalid');
+    const settings = requireCandidateSettings(profileConfig);
+    if (settings.maxDigs !== 0 || settings.allowApproach) throw new Error('player-readonly-configuration-invalid');
+    const storage = canonicalDatabaseFilePath(db);
+    const root = playerWebRoot(options.webRoot, [options.apiKeyFile, options.config]);
+    if (storage === resolve(options.apiKeyFile) || storage.startsWith(`${root}/`)) throw new Error('player-readonly-configuration-invalid');
+    playerReadonly = { ...READONLY_PROVIDER, allowModelNetwork: true, apiKeyFile: resolve(options.apiKeyFile) };
+    validatePlayerReadonly(playerReadonly);
+  }
+  const allowModelNetwork = !playerReadonly && profileConfig?.allowModelNetwork === true;
   const provider = options.provider;
   if (provider !== undefined && provider !== 'openai' && provider !== 'anthropic') throw new Error('config-invalid:provider');
   if (provider && !allowModelNetwork) throw new Error('model-network-gate-disabled');
   if (!provider && allowModelNetwork) throw new Error('model-provider-required');
-  const apiKey = options.apiKey ?? process.env.MINECRAFT_AGENT_MODEL_API_KEY;
+  const apiKey = playerReadonly ? undefined : options.apiKey ?? process.env.MINECRAFT_AGENT_MODEL_API_KEY;
   if (provider && !apiKey?.trim()) throw new Error('model-provider-not-configured');
   if (provider && !options.model?.trim()) throw new Error('model-id-required');
   if (options.loopbackPlayer && (profile !== 'simulated' || host !== '127.0.0.1' || allowModelNetwork || provider)) {
@@ -648,7 +669,7 @@ export async function runServe(options: { db?: string; host?: string; port?: str
     if (provider && (!runtime.providerMetadata.configured || !runtime.providerMetadata.networkEnabled)) {
       throw new Error('model-provider-not-configured');
     }
-    server = createControlServer(runtime, { host, pairing, pairingCode: codes.pairingCode, cliBearer, webRoot: options.webRoot, allowedOrigin: options.allowedOrigin });
+    server = createControlServer(runtime, { host, pairing, pairingCode: codes.pairingCode, cliBearer, webRoot: options.webRoot, allowedOrigin: options.allowedOrigin, playerReadonly });
     await runtime.start();
     if (note) {
       runtime.control.allowWorkspaceNote(note.scopeKey, note.text);
@@ -658,7 +679,8 @@ export async function runServe(options: { db?: string; host?: string; port?: str
     console.log(buildServeStartupDocument({
       url, profile, db, pairing, cliBearer, webRoot: options.webRoot,
       ...(options.loopbackPlayer ? { fixture: 'loopback-player' as const } : {}),
-      config: configPath ? { path: configPath, profile: profileConfig?.profile ?? null, allowModelNetwork } : undefined,
+      config: configPath ? { path: configPath, profile: profileConfig?.profile ?? null, allowModelNetwork: profileConfig?.allowModelNetwork === true } : undefined,
+      playerReadonly: Boolean(playerReadonly),
       provider: provider ? { requested: provider, ...runtime.providerMetadata, networkEnabled: runtime.providerMetadata.networkEnabled === true } : undefined,
     }, {
       isTty, generatedPairingCode: codes.generated ? codes.pairingCode : undefined,
@@ -1072,11 +1094,18 @@ export function main(argv = process.argv) {
     .option('--model <model>', 'provider model identifier')
     .option('--base-url <url>', 'provider API root')
     .option('--api-key-file <path>', 'read the model API key from a file')
+    .option('--player-readonly', 'allow paired, individually approved read-only player questions')
     .action((_options, command) => {
       const options = command.optsWithGlobals();
       if (command.parent?.getOptionValueSource('profile') === 'default') delete options.profile;
+      if (options.playerReadonly) {
+        const files = [options.pairCodeFile, options.tokenFile].filter(file => file !== undefined);
+        playerWebRoot(options.webRoot, files);
+        if (files.some(file => resolve(file) === resolve(options.apiKeyFile ?? ''))) throw new Error('player-readonly-configuration-invalid');
+      }
       const pairingCode = options.pairCodeFile ? readSecretFile(options.pairCodeFile, 'pairing-code') : process.env.MINECRAFT_AGENT_PAIRING_CODE;
       const cliBearer = options.tokenFile ? readSecretFile(options.tokenFile, 'cli-token') : process.env.MINECRAFT_AGENT_CLI_TOKEN;
+      if (options.playerReadonly) return runServe({ ...options, pairingCode, cliBearer });
       const apiKey = options.apiKeyFile ? readSecretFile(options.apiKeyFile, 'model-api-key') : undefined;
       return runServe({ ...options, pairingCode, cliBearer, apiKey });
     });

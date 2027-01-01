@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { minecraftBinding, minecraftInventory } from '../adapters/minecraft/candidate.js';
-import { currentBodyObservation, type BodyPort } from '../motor/contracts.js';
+import { currentBodyObservation, observationInventory, type BodyPort, type WorldObservation } from '../motor/contracts.js';
+import { projectInventoryView } from '../control/inventory-view.js';
 import { observationBinding, observationSequence } from '../motor/observation-authority.js';
 import type { CellKnowledge, Pose3D } from '../motor/types.js';
 import { ProviderSession } from '../providers/session.js';
@@ -49,7 +50,7 @@ function distance(pose: Pose3D, cell: Cell) {
 }
 
 /** Only the candidate (or an explicit offline simulator) may supply model observations. */
-export function createBodyReadonlyFrameSource(body: BodyPort): ReadonlyFrameSource {
+export function createBodyReadonlyFrameSource(body: BodyPort, onSample?: (frame: WorldObservation) => void): ReadonlyFrameSource {
   function current() {
     try {
       const frame = body.peek?.();
@@ -68,7 +69,15 @@ export function createBodyReadonlyFrameSource(body: BodyPort): ReadonlyFrameSour
       if (!snapshot) return { ok: false, identity: '', reason: 'observation-unavailable' };
       const { frame, identity, pose } = snapshot;
       const slots = minecraftInventory(frame);
-      const inventory: Inventory = slots ? { status: 'complete', items: sanitizeMaterials(slots, slots.length) } : { status: 'unknown' };
+      let inventory: Inventory = { status: 'unknown' };
+      if (frame.source === 'observed-server') {
+        const total = observationInventory(frame);
+        const view = projectInventoryView(frame.revision, total.status === 'complete' ? total.count : undefined, slots);
+        if (view.state === 'complete') inventory = { status: 'complete', items: view.items };
+      } else if (slots) {
+        inventory = { status: 'complete', items: sanitizeMaterials(slots, slots.length) };
+      }
+      onSample?.(frame);
       const cells: Cell[] = [];
       for (const { pos: { x, y, z }, cell, block } of frame.cells.values()) {
         if (![x, y, z].every(Number.isSafeInteger) || distance(pose, { x, y, z, cell }) > 4) continue;
@@ -130,7 +139,7 @@ const responseSchema = z.object({
 }).strict();
 
 export async function runReadonlySession(provider: ModelProvider, source: ReadonlyFrameSource, input: string,
-  options: ReadonlySessionLimits = {}) {
+  options: ReadonlySessionLimits = {}, onResult?: (result: ReadonlyToolResult) => void) {
   if (typeof input !== 'string' || !input.trim()) throw new Error('readonly-input-invalid');
   const limits = { ...READONLY_LIMITS, ...options };
   for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
@@ -192,6 +201,7 @@ export async function runReadonlySession(provider: ModelProvider, source: Readon
       execute: async call => {
         const result = await executeReadonlyTool(call.name, call.arguments, source, identity);
         if (!result.ok && result.code === 'observation-changed') { failure = 'readonly-observation-changed'; controller.abort(); }
+        onResult?.(result);
         return result;
       },
     });

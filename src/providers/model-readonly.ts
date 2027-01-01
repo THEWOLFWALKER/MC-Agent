@@ -4,7 +4,9 @@ import * as tls from 'node:tls';
 import { z } from 'zod';
 import { OBSERVATION_MAX_AGE_MS } from '../motor/observation-authority.js';
 import { assertSyntheticWirePair, runSyntheticSession, type SyntheticResult, type SyntheticScenario } from '../agent/synthetic-qa.js';
-import type { ToolCall } from './scripted/index.js';
+import { isDeepStrictEqual } from 'node:util';
+import { expectedPlayerWire, validPlayerCall } from './player-readonly.js';
+import type { ModelProvider, ToolCall } from './scripted/index.js';
 import { FetchTransport, OpenAIProvider } from './openai/index.js';
 import { parseToolArguments, ProviderRequestRunner, validateResponseStop, type HttpTransport } from './shared.js';
 
@@ -214,7 +216,7 @@ const syntheticEnvelope = z.object({
 });
 
 // Validate before the regular decoder discards wire-level fields or canonicalizes IDs.
-function decodeSyntheticEnvelope(raw: unknown) {
+function decodeReadonlyEnvelope(raw: unknown) {
   const parsed = syntheticEnvelope.safeParse(raw);
   if (!parsed.success) throw new Error('provider-invalid-response');
   const { finish_reason, message } = parsed.data.choices[0];
@@ -284,7 +286,7 @@ export async function runSyntheticQA(options: SyntheticOptions): Promise<Synthet
           const raw = await transport.post(url, wire, injected ? {} : { authorization: `Bearer ${key}` }, signal);
           receivedAt = performance.now();
           if (injected && Buffer.byteLength(JSON.stringify(raw) ?? '') > MAX_RESPONSE_BYTES) throw new Error('provider-response-limit');
-          const { data, original } = decodeSyntheticEnvelope(raw);
+          const { data, original } = decodeReadonlyEnvelope(raw);
           previous = original;
           return data;
         } catch (error) {
@@ -299,4 +301,83 @@ export async function runSyntheticQA(options: SyntheticOptions): Promise<Synthet
   } catch (error) {
     throw Object.assign(new Error(failure ?? syntheticFailure(error)), { requests });
   }
+}
+
+function playerCredential(config: ReadonlyModelOptions) {
+  if (!config || Object.keys(config).some(key => !['provider', 'model', 'baseUrl', 'allowModelNetwork', 'apiKeyFile'].includes(key))) {
+    throw new Error('model-provider-mismatch');
+  }
+  const { key } = checkedConfig(config, true);
+  assertSecureNetwork();
+  return key;
+}
+
+/** Operator readiness check; never constructs an HTTP client or retains the secret. */
+export function validatePlayerReadonly(config: ReadonlyModelOptions): void {
+  try { playerCredential(config); }
+  catch (error) { throw new Error(redactReadonlyFailure(error)); }
+}
+
+/** One non-replayable question. The owner of the live sample must reauthorize every POST. */
+export function createPlayerReadonlyProvider(config: ReadonlyModelOptions, guard: () => boolean, signal: AbortSignal): {
+  provider: ModelProvider; requests: () => number;
+} {
+  const { baseUrl, model } = READONLY_PROVIDER;
+  const fetcher = new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES });
+  const stop = new AbortController();
+  const deadline = performance.now() + 60_000;
+  const ids = new Set<string>();
+  let previous: ToolCall | undefined;
+  let question: string | undefined;
+  let requests = 0;
+  let running = false;
+  let finished = false;
+  const provider: ModelProvider = {
+    cancel: () => stop.abort(),
+    async complete(messages, tools, sessionSignal) {
+      if (running || finished || requests >= 3) throw new Error('provider-request-aborted');
+      running = true;
+      try {
+        const active = AbortSignal.any(sessionSignal ? [signal, sessionSignal, stop.signal] : [signal, stop.signal]);
+        const start = performance.now();
+        const remaining = Math.min(MAX_TIMEOUT_MS, Math.floor(deadline - start));
+        if (active.aborted || remaining <= 0) throw new Error('provider-request-aborted');
+        const expected = expectedPlayerWire(messages, tools, previous, question, model, MAX_OUTPUT_TOKENS);
+        const bounded: HttpTransport = {
+          async post(url, body, _headers, requestSignal) {
+            const encoded = JSON.stringify({ ...body as object, max_tokens: MAX_OUTPUT_TOKENS });
+            if (Buffer.byteLength(encoded) > 32768) throw new Error('provider-response-limit');
+            const wire = JSON.parse(encoded);
+            if (url !== `${baseUrl}/chat/completions` || !isDeepStrictEqual(wire, expected.body)) throw new Error('provider-invalid-response');
+            const key = playerCredential(config);
+            // A file read can block while the grant expires. Check the exact original
+            // sample after I/O; no await between this one-shot gate and fetch.
+            if (requestSignal?.aborted || active.aborted || guard() !== true || active.aborted || requestSignal?.aborted
+              || performance.now() >= start + remaining) throw new Error('provider-request-aborted');
+            requests++;
+            const raw = await fetcher.post(url, wire, { authorization: `Bearer ${key}` }, requestSignal);
+            const { data, original } = decodeReadonlyEnvelope(raw);
+            if (!original && !previous) throw new Error('provider-invalid-response');
+            if (original) {
+              if (requests === 3 || ids.has(original.id) || !validPlayerCall(original)) throw new Error('provider-invalid-response');
+              ids.add(original.id);
+            }
+            previous = original;
+            return data;
+          },
+        };
+        const client = new OpenAIProvider(bounded, baseUrl, model, undefined, { maxRetriesPerRequest: 0, timeoutMs: remaining });
+        const response = await client.complete(messages, tools, active);
+        if (active.aborted || performance.now() >= start + remaining) throw new Error('provider-request-aborted');
+        if (Buffer.byteLength(JSON.stringify(response)) > 2048) throw new Error('provider-response-limit');
+        question = expected.question;
+        finished = !previous;
+        return response;
+      } catch (error) {
+        finished = true;
+        throw new Error(redactReadonlyFailure(error));
+      } finally { running = false; }
+    },
+  };
+  return { provider, requests: () => requests };
 }

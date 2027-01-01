@@ -218,6 +218,18 @@ label.inline select { min-width: 0; max-width: 100%; }
 .inventory li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem .35rem; border-top: 1px solid var(--border-soft); }
 .inventory code { display: block; color: var(--muted); font-size: .875rem; }
 .inventory strong { flex: none; font-weight: 600; }
+.player-question { overflow-wrap: anywhere; }
+.player-question :is(h2, h3, p) { margin: .35rem 0; }
+.player-question h2 { font-size: 1.5rem; letter-spacing: -.02em; }
+.player-question h3 { font-size: 1.1rem; margin-top: 1.5rem; }
+.player-question .composer { margin-block: 1rem; }
+.disclosure { border-top: 1px solid var(--border-soft); padding-block: .6rem; font-size: .9rem; color: var(--text-secondary); }
+.disclosure ul { padding-inline-start: 1.35rem; margin: .4rem 0; }
+.disclosure li::marker { color: var(--primary); }
+.player-question .composer-actions { border-top: 1px solid var(--border-soft); }
+.player-question label { display: flex; flex-direction: row; align-items: center; gap: .65rem; min-height: 44px; font-weight: 600; }
+.player-question input { flex: none; width: 1.45rem; height: 1.45rem; min-height: 0; margin: 0; accent-color: var(--primary); }
+.player-question .answer-text { white-space: pre-wrap; line-height: 1.65; margin-block: .75rem; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) {

@@ -2,10 +2,11 @@ import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
 import { InventoryView, useInventory } from './InventoryView';
+import { PlayerReadonly, useQuestion } from './PlayerReadonly';
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
-  api, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, subscribeEvents,
+  api, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
   type Provider, type Snapshot, type Status, type StreamState,
 } from './api';
@@ -155,6 +156,12 @@ export default function App() {
   const inventory = useInventory(activeTab === 'overview' && candidate && !pairingRequired, inventoryConnected,
     capabilities?.profile === inventoryProfile ? status : undefined);
   const { invalidate: clearInventory, check: checkInventory } = inventory;
+  const questionMode = config?.playerReadonly !== undefined;
+  const question = useQuestion(activeTab === 'overview' && questionMode, inventoryConnected && !busy,
+    status, capabilities, provider, config, inventory.view?.state === 'denied');
+  const { check: checkQuestion, revoke: revokeQuestion, reject: rejectQuestion } = question;
+  const interrupt = useCallback(() => { revokeQuestion(); clearInventory(); }, [clearInventory, revokeQuestion]);
+  useEffect(() => { if (question.denied) clearInventory('denied'); }, [question.denied, clearInventory]);
   const worldCells = (status?.context as { cells?: Record<string, string> } | undefined)?.cells ?? {};
 
   const applySnapshot = useCallback((snapshot: Snapshot) => {
@@ -181,6 +188,7 @@ export default function App() {
       ]);
       if (generation !== refreshGeneration.current) return;
       checkInventory(nextStatus, nextCapabilities.profile);
+      checkQuestion(nextStatus, nextCapabilities, nextProvider, nextConfig);
       if (resync && resync === inventoryResync.current && inventoryResynced(resync.scope, nextStatus, nextCapabilities.profile)) {
         inventoryResync.current = undefined;
         setInventoryBlocked(false);
@@ -190,13 +198,13 @@ export default function App() {
       setCapabilities(nextCapabilities); setProvider(nextProvider); setConfig(nextConfig);
       setReadError(undefined); setPairingRequired(false); setHttpReadReady(true); setLastUpdated(new Date().toLocaleTimeString());
     } catch (cause) {
-      clearInventory();
+      interrupt();
       if (generation !== refreshGeneration.current) return;
       setHttpReadReady(false);
       if (isAuthError(cause)) { setPairingRequired(true); setReadError('This browser could not read the current status.'); }
       else setReadError('The latest data could not be read. Previously loaded values may be out of date.');
     } finally { refreshingRef.current = false; setRefreshing(false); }
-  }, [checkInventory, clearInventory]);
+  }, [checkInventory, checkQuestion, interrupt]);
 
   useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2500); return () => clearInterval(timer); }, [refresh]);
 
@@ -204,19 +212,23 @@ export default function App() {
     const stop = subscribeEvents({
       onCursor: next => { cursor.current = next; },
       onEvent: event => {
-        if (/^(control\.(pause|stop|quit)|runtime\.(pausing|stopping|shutdown-requested|recovery_failed))$/.test(event.kind)) clearInventory();
+        if (/^(control\.(pause|stop|quit)|runtime\.(pausing|stopping|shutdown-requested|recovery_failed))$/.test(event.kind)) interrupt();
         setEvents(previous => [event, ...previous].slice(0, 80));
         // Control/runtime events are followed by a state read; the UI never derives transitions.
         if (event.kind.startsWith('control.') || event.kind.startsWith('runtime.')) void refresh();
       },
-      onState: state => { if (state !== 'open') clearInventory(); setStream(state); },
+      onState: state => { if (state !== 'open') interrupt(); setStream(state); },
       onSnapshot: (snapshot, restarted) => {
         if (snapshot.gap || inventoryResync.current) {
           inventoryResync.current = { scope: inventoryScope(snapshot.context) };
           setInventoryBlocked(true);
         }
-        if (restarted || snapshot.gap) clearInventory();
-        else checkInventory({ ...snapshot, executions: snapshot.executionsTotal }, snapshot.capabilities?.profile ?? snapshot.context?.serverProfileId);
+        if (restarted || snapshot.gap) interrupt();
+        else {
+          const next = { ...snapshot, executions: snapshot.executionsTotal };
+          checkInventory(next, snapshot.capabilities?.profile ?? snapshot.context?.serverProfileId);
+          checkQuestion(next, snapshot.capabilities, snapshot.provider);
+        }
         // An accepted snapshot supersedes reads already in flight, including from a retired boot.
         refreshGeneration.current++;
         if (restarted) { setEvents([]); setHttpReadReady(false); chooseModel(''); chooseBody(''); setHistory([]); setReply(undefined); setConversation([]); }
@@ -228,23 +240,25 @@ export default function App() {
       onGap: next => {
         inventoryResync.current = {};
         setInventoryBlocked(true);
-        clearInventory();
+        interrupt();
         setGap(next.reason ?? 'event gap');
       },
     }, cursor.current);
     return stop;
-  }, [applySnapshot, refresh, streamEpoch, clearInventory, checkInventory]);
+  }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion]);
 
   const submitPair = async () => {
     setPairError(undefined);
     try {
       await pair(pairCode.trim());
+      question.pairedAgain();
       setPairingRequired(false); setPairCode(''); setStreamEpoch(previous => previous + 1); await refresh();
     } catch (cause) { setPairError('Pairing could not be completed'); }
   };
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
     if (command === 'pause' || command === 'stop') {
+      revokeQuestion();
       clearInventory('unknown');
       turnGeneration.current++;
       setReply(previous => previous && { ...previous, message: 'Interruption requested. Check runtime status and Tasks before continuing.' });
@@ -252,7 +266,7 @@ export default function App() {
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision);
-      if (result.status === 401 || result.status === 403) clearInventory('denied');
+      if (result.status === 401 || result.status === 403) { rejectQuestion(); clearInventory('denied'); }
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
       if (command === 'message' || command === 'chat') setConversation(previous => [...previous.slice(-40), { role: 'you', text: String(payload.text ?? ''), state }]);
       if (result.status === 401) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
@@ -264,7 +278,7 @@ export default function App() {
       if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh, clearInventory]);
+  }, [refresh, clearInventory, revokeQuestion, rejectQuestion]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -290,7 +304,7 @@ export default function App() {
 
   const submitTurn = async (input: string) => {
     const text = input.trim();
-    if (!text || !ready || busy || turnPending) return;
+    if (questionMode || !text || !ready || busy || turnPending) return;
     const generation = ++turnGeneration.current;
     const current = () => generation === turnGeneration.current;
     const report = (message: string) => { if (current()) setReply({ goal: text, message }); };
@@ -324,7 +338,7 @@ export default function App() {
     } finally { setTurnPending(false); void refresh(); }
   };
   const candidateBlock = target.live && !ready ? target.modelReason ?? target.bodyReason ?? 'Select the model and connection in Overview' : undefined;
-  const writeBlock = turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock;
+  const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock;
   const gameInput = status?.gameInput;
   const actionReasons = {
     goal: busy ? 'A command is in flight' : writeBlock ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required' : undefined),
@@ -355,6 +369,15 @@ export default function App() {
     ? executions.filter(item => item.status === 'running' && (!currentGoal || currentGoal.goal_id === item.goal_id)) : [];
   const first = running[0];
   const issue = blocked || status?.paused || sessionRecoverable || target.readOnly ? undefined : target.bodyReason;
+  const mode = config?.playerReadonly;
+  const modelNotice = questionMode && <div className="panel notice">
+    {provider?.configured === false && provider.networkEnabled === false && mode?.provider === 'openai'
+      && mode.endpointHost === 'laneai.dev' && mode.model === playerModel ? <>
+        <strong>{tr('通用模型已关闭', 'General model off')}</strong><br />
+        {tr('只读提问 · 每题需单独授权外发', 'Read-only questions · Permission required for each question')}<br />
+        {tr('外发至 ', 'Sent externally to ')}laneai.dev · {playerModel}
+      </> : tr('模型配置不一致，已停用只读提问。', 'Model settings conflict. Read-only questions are disabled.')}
+  </div>;
   return (
     <div className="app">
       <a className="skip-link" href="#workspace">{tr('跳到主要内容', 'Skip to workspace')}</a>
@@ -409,19 +432,20 @@ export default function App() {
               <p className="notice" role="status">{tr('离线模拟 · 未连接真实游戏', 'Offline fixture · contract-ready. Real game body unavailable.')}</p>
             </section>}
             {sessionRecoverable && <p className="notice" role="alert">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
-            <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
+            {questionMode ? <PlayerReadonly entry={question} zh={zh} /> : <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
               text={draft} edit={setDraft} ready={ready} busy={busy || turnPending} submit={() => void submitTurn(draft)}
               response={reply} modelName={provider?.model} bodyIssue={issue}
               activeGoal={!blocked ? currentGoal?.spec?.text ?? currentGoal?.text : undefined}
               executing={first && { name: skillLabel(first.skill_id, zh), count: running.length }}
               inspectExecution={() => { setSelectedExecution(first?.execution_id ?? ''); setActiveTab('tasks'); }}
-              inspect={() => { setSelectedExecution(''); setActiveTab('tasks'); }} />
+              inspect={() => { setSelectedExecution(''); setActiveTab('tasks'); }} />}
           </div>
           <details className="evidence-details"><summary>{tr('会话详情', 'Session details')}</summary>
               <h2>{tr('服务状态', 'Runtime status')} · {translate(headline, zh)}</h2>
+              {modelNotice}
               <div className="hero-meta">
                 <span>profile {value(capabilities?.profile)}</span>
-                <span>provider {value(provider?.provider)}</span>
+                {!questionMode && <span>provider {value(provider?.provider)}</span>}
                 <span>session {value(sessionState)} ({value(status?.session?.recoveryAttempts)}/{value(status?.session?.recoveryBudget)})</span>
                 {clientState && <span>client {clientState}</span>}
                 <span>updated {value(lastUpdated)}</span>
@@ -578,12 +602,17 @@ export default function App() {
         <div className="grid two">
           <section className="panel">
             <h2>{tr('模型与配置', 'Provider and config')}</h2>
+            {modelNotice}
             <div className="kv">
+              {questionMode ? <div className="kv-row"><span className="kv-key">{tr('通用模型网络', 'General model network')}</span>
+                <span className="kv-value">{provider?.networkEnabled === undefined ? '—' : provider.networkEnabled ? tr('已启用', 'enabled') : tr('已关闭', 'disabled')}</span>
+              </div> : <>
               <div className="kv-row"><span className="kv-key">{tr('模型服务', 'Provider')}</span><span className="kv-value">{value(provider?.provider)}</span></div>
               <div className="kv-row"><span className="kv-key">{tr('模型名称', 'Model')}</span><span className="kv-value">{value(provider?.model)}</span></div>
               <div className="kv-row"><span className="kv-key">{tr('网络访问', 'Network')}</span><span className="kv-value">{provider?.networkEnabled === undefined ? '—' : provider.networkEnabled ? 'enabled' : 'disabled'}</span></div>
               <div className="kv-row"><span className="kv-key">{tr('已配置', 'Configured')}</span><span className="kv-value">{provider?.configured === undefined ? '—' : provider.configured ? tr('是', 'yes') : tr('否', 'no')}</span></div>
               <div className="kv-row"><span className="kv-key">{tr('传输方式', 'Transport')}</span><span className="kv-value">{value(provider?.transport)}</span></div>
+              </>}
               <div className="kv-row"><span className="kv-key">{tr('运行配置', 'Profile')}</span><span className="kv-value">{value(config?.profile ?? capabilities?.profile)}</span></div>
               <div className="kv-row"><span className="kv-key">{tr('浏览器配对', 'Browser pairing')}</span><span className="kv-value">{config?.pairing === undefined ? '—' : config.pairing ? tr('需要配对', 'required') : tr('仅本机访问', 'loopback-open')}</span></div>
               <div className="kv-row"><span className="kv-key">{tr('命令行令牌状态', 'CLI token')}</span><span className="kv-value">{value(config?.cliAccess)}</span></div>
