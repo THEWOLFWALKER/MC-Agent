@@ -1,0 +1,716 @@
+[13:10:47 INFO]: Server empty for 650 seconds, pausing
+[13:17:47 INFO]: Timeline minecraft:day is at 22195 tick(s)
+[13:17:47 INFO]: The game time is 22195 tick(s)
+[13:17:47 INFO]: There are 0 of a max of 2 players online:
+[13:17:47 INFO]: The difficulty is Normal
+[13:17:47 INFO]: Gamerule advance_time is currently set to: true
+[13:18:13 INFO]: The game time is 22195 tick(s)
+[13:18:13 INFO]: There are 0 of a max of 2 players online:
+[unrelated line removed]
+[unrelated line removed]
+[13:18:16 INFO]: [FieldWitness] Disabling FieldWitness v1.0.0
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+mc-agent-paper2612.service: Deactivated successfully.
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[13:18:19 INFO]: [bootstrap] Loading Paper 26.1.2-74-ver/26.1.2@e4e17fc (2026-07-06T16:51:09Z) for Minecraft 26.1.2
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+ - FieldWitness (1.0.0)
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[13:18:29 INFO]: This server is running Paper version 26.1.2-74-ver/26.1.2@e4e17fc (2026-07-06T16:51:09Z) (Implementing API version 26.1.2.build.74-stable)
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[13:18:30 INFO]: [FieldWitness] Loading server plugin FieldWitness v1.0.0
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[13:18:30 INFO]: Preparing level "lab-paper-2612-control"
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[13:18:31 INFO]: [FieldWitness] Enabling FieldWitness v1.0.0
+[13:18:31 INFO]: [FieldWitness] monitor enabled for FecProbe26
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[13:18:56 INFO]: There are 1 whitelisted player(s): FecProbe26
+[13:18:56 INFO]: Timeline minecraft:day is at 22685 tick(s)
+[13:18:56 INFO]: The game time is 22685 tick(s)
+[13:18:56 INFO]: There are 0 of a max of 2 players online:
+[13:18:56 INFO]: The difficulty is Normal
+[13:18:56 INFO]: Gamerule advance_time is currently set to: true
+[13:20:09 INFO]: Timeline minecraft:day is at 141 tick(s)
+[13:20:09 INFO]: The game time is 24141 tick(s)
+[13:20:09 INFO]: There are 0 of a max of 2 players online:
+[13:20:09 INFO]: The difficulty is Normal
+[13:20:09 INFO]: Gamerule advance_time is currently set to: true
+[13:20:13 INFO]: There are 0 of a max of 2 players online:
+[13:20:13 INFO]: The difficulty is Normal
+[13:20:13 INFO]: The game time is 24233 tick(s)
+[unrelated line removed]
+[13:20:16 INFO]: [FieldWitness] event=join entity=31 tick=24262 world=lab-paper-2612-control location=4.500000,70.000000,-7.500000 -
+[13:20:16 INFO]: FecProbe26 joined the game
+[13:20:16 INFO]: FecProbe26[loopback] logged in with entity id 31 at ([minecraft:overworld]4.5, 70.0, -7.5)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: FecProbe26 has the following entity data: [4.5d, 70.0d, -7.5d]
+[13:20:17 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:17 INFO]: FecProbe26 has the following entity data: [0.0f, 0.0f]
+[13:20:17 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:17 INFO]: FecProbe26 has the following entity data: []
+[13:20:17 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24283 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: FecProbe26 has the following entity data: [4.5d, 70.0d, -7.5d]
+[13:20:17 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:17 INFO]: FecProbe26 has the following entity data: [0.0f, 0.0f]
+[13:20:17 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:17 INFO]: FecProbe26 has the following entity data: []
+[13:20:17 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24286 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: FecProbe26 has the following entity data: [4.5d, 70.0d, -7.5d]
+[13:20:17 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:17 INFO]: FecProbe26 has the following entity data: [0.0f, 0.0f]
+[13:20:17 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:17 INFO]: FecProbe26 has the following entity data: []
+[13:20:17 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:17 INFO]: The game time is 24287 tick(s)
+[13:20:17 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: FecProbe26 has the following entity data: [4.5d, 70.0d, -7.5d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:18 INFO]: FecProbe26 has the following entity data: [0.0f, 0.0f]
+[13:20:18 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: []
+[13:20:18 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24288 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: FecProbe26 has the following entity data: [4.5d, 70.0d, -7.5d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:18 INFO]: FecProbe26 has the following entity data: [0.0f, 0.0f]
+[13:20:18 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: []
+[13:20:18 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24291 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: FecProbe26 has the following entity data: [4.5d, 70.0d, -7.5d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:18 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:18 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: []
+[13:20:18 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24293 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: FecProbe26 has the following entity data: [4.5d, 70.0d, -7.5d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:18 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:18 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: []
+[13:20:18 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24295 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: [FieldWitness] event=cross entity=31 tick=24302 world=lab-paper-2612-control location=3.873093,70.000000,-7.500000 -
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: FecProbe26 has the following entity data: [3.5555688221011406d, 70.0d, -7.499999999999951d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:18 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:18 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:18 INFO]: FecProbe26 has the following entity data: []
+[13:20:18 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24307 tick(s)
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:18 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: FecProbe26 has the following entity data: [3.494340384204308d, 70.0d, -7.499999999999951d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:19 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:19 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: []
+[13:20:19 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24309 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: FecProbe26 has the following entity data: [3.4272486813707626d, 70.0d, -7.499999999999951d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:19 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:19 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: []
+[13:20:19 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24311 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: FecProbe26 has the following entity data: [3.4272486813707626d, 70.0d, -7.499999999999951d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:19 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:19 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: []
+[13:20:19 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24313 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: FecProbe26 has the following entity data: [3.4272486813707626d, 70.0d, -7.499999999999951d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:19 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:19 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: []
+[13:20:19 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24317 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: FecProbe26 has the following entity data: [3.4272486813707626d, 70.0d, -7.499999999999951d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:19 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:19 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: []
+[13:20:19 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24319 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: FecProbe26 has the following entity data: [3.4272486813707626d, 70.0d, -7.499999999999951d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:19 INFO]: FecProbe26 has the following entity data: [90.0f, 0.0f]
+[13:20:19 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:19 INFO]: FecProbe26 has the following entity data: []
+[13:20:19 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:19 INFO]: The game time is 24321 tick(s)
+[13:20:19 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:20 INFO]: [FieldWitness] event=break entity=31 tick=24340 world=lab-paper-2612-control location=2.000000,70.000000,-8.000000 RED_SAND
+[13:20:20 INFO]: [FieldWitness] event=pickup entity=31 tick=24350 world=lab-paper-2612-control location=2.470320,70.284893,-7.320362 drop=87 type=RED_SAND remaining=0
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: FecProbe26 has the following entity data: [3.4272486813707626d, 70.0d, -7.499999999999951d]
+[13:20:21 INFO]: FecProbe26 has the following entity data: 1b
+[13:20:21 INFO]: FecProbe26 has the following entity data: [90.0f, 50.4f]
+[13:20:21 INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[13:20:21 INFO]: FecProbe26 has the following entity data: [{Slot: 0b, id: "minecraft:red_sand", count: 1}]
+[13:20:21 INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: The game time is 24362 tick(s)
+[13:20:21 INFO]: There are 1 of a max of 2 players online: FecProbe26
+[13:20:21 INFO]: FecProbe26 lost connection: Disconnected
+[13:20:21 INFO]: [FieldWitness] event=quit entity=31 tick=24364 world=lab-paper-2612-control location=3.427249,70.000000,-7.500000 -
+[13:20:21 INFO]: FecProbe26 left the game
