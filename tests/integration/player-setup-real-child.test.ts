@@ -38,6 +38,18 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
       const reopen = round > 0;
       const previous = Array.from({ length: round }, () => ['joined', 'quit']).flat();
       const requests: string[] = [];
+      if (op === 'distance') {
+        // Only change the generated local stub after two clean stops. Fractional offsets distinguish floor from truncation.
+        expect(events()).toEqual(['joined', 'quit', 'joined', 'quit']);
+        const stub = join(root, 'node_modules/mineflayer/index.js');
+        expect(realpathSync(stub)).toBe(stub);
+        expect(lstatSync(stub).nlink).toBe(1);
+        const source = readFileSync(stub, 'utf8');
+        const spawn = 'position: new Vec3(.5, 5, .5)', support = 'position.y === 4';
+        expect(source.split(spawn)).toHaveLength(2);
+        expect(source.split(support)).toHaveLength(2);
+        writeFileSync(stub, source.replace(spawn, 'position: new Vec3(-1.25, 8, -5.75)').replace(support, 'position.y === 7'));
+      }
       const started = performance.now();
       const host = openSetupHost({ state, root, port, webRoot, apiKeyFile });
       const code = randomBytes(20).toString('hex');
@@ -173,9 +185,13 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
           const { accountId, serverProfileId, worldGenerationId, dimension, connectionEpoch, bodyEpoch } = status.context;
           expect(reply.request().postDataJSON()).toEqual({ confirmSameSave: true,
             context: { accountId, serverProfileId, worldGenerationId, dimension, connectionEpoch, bodyEpoch } });
-          // The synthetic worker stands at (.5, 5, .5) on every launch; no movement or route is inferred.
-          expect(await reply.json()).toEqual(op === 'save' ? { state: 'saved' } : { state: 'distance', blocks: 0 });
-          await panel.getByText(op === 'save' ? 'Saved.' : 'Estimated 3D distance: 0 blocks.', { exact: true }).waitFor();
+          // Independent oracle: foot cells (0, 5, 0) and (-2, 8, -6), not raw poses or horizontal distance.
+          const blocks = Math.hypot(-2, 3, -6);
+          expect(blocks).toBe(7);
+          expect.soft(await reply.json()).toEqual(op === 'save' ? { state: 'saved' } : { state: 'distance', blocks });
+          const message = panel.getByRole('status');
+          await message.filter({ hasText: /^(Saved\.|Estimated 3D distance: .* blocks\.)$/ }).waitFor();
+          expect.soft(await message.innerText()).toBe(op === 'save' ? 'Saved.' : `Estimated 3D distance: ${blocks} blocks.`);
           expect(await confirm.isChecked()).toBe(false);
           expect(await save.count()).toBe(0);
           expect(await distance.isDisabled()).toBe(true);
