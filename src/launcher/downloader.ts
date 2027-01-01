@@ -36,10 +36,6 @@ function isAbortSignal(value: unknown): value is AbortSignal {
   return !!value && typeof value === 'object' && typeof (value as AbortSignal).aborted === 'boolean' && typeof (value as AbortSignal).addEventListener === 'function';
 }
 
-function isSource(value: unknown): value is SourceTransport {
-  return typeof value === 'object' && value !== null && typeof (value as SourceTransport).download === 'function' && typeof (value as SourceTransport).url === 'string';
-}
-
 function makeTimer(clock: Clock | undefined, ms: number): { wait: Promise<void>; clear: () => void } {
   if (clock?.timeout) return { wait: clock.timeout(ms), clear: () => {} };
   let handle: ReturnType<typeof setTimeout> | undefined;
@@ -72,7 +68,10 @@ async function runProbe(source: SourceTransport, record: ResourceRecord, probeBy
   const window = Math.max(1, Math.min(probeBytes, record.bytes > 0 ? record.bytes : probeBytes));
   const timer = makeTimer(clock, timeoutMs);
   try {
-    const probePromise = Promise.resolve().then(() => source.probe!({ url: source.url, start: 0, end: window - 1, signal: child.signal }));
+    const probePromise = Promise.resolve().then(() => {
+      child.signal.throwIfAborted();
+      return source.probe!({ url: source.url, start: 0, end: window - 1, signal: child.signal });
+    });
     const raced = await Promise.race([
       probePromise.then(value => ({ kind: 'ok' as const, value }), () => ({ kind: 'err' as const })),
       timer.wait.then(() => ({ kind: 'timeout' as const })),
@@ -130,17 +129,19 @@ export async function downloadFromSources(
     return last ?? { record: { ...record, state: 'failed', error: 'all-sources-failed', updatedAt: stamp() }, source: transports.length - 1, single, probed: [] };
   }
 
-  const candidates = sources.filter(isSource);
+  const candidates = sources.map((source, index) => ({
+    index, source: typeof source === 'function' ? { url: record.url, download: source } : source,
+  }));
   const probeBytes = opts.probeBytes ?? DEFAULT_PROBE_BYTES;
   const timeoutMs = opts.clock?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 
-  let ordered: SourceTransport[] = candidates;
+  let ordered = candidates;
   const probed: ProbedSource[] = [];
   if (!single) {
     // Probe every candidate serially — never concurrently — before downloading anything.
-    for (const candidate of candidates) {
+    for (const { source: candidate, index } of candidates) {
       probed.push(await runProbe(candidate, record, probeBytes, opts.clock, timeoutMs, signal));
-      if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: stamp() }, source: 0, single, probed };
+      if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: stamp() }, source: index, single, probed };
     }
     // Keep ranked order; a candidate without metadata probe stays after ranked ones in stable order.
     const ranked = rankAscendingLeft(probed);
@@ -149,8 +150,7 @@ export async function downloadFromSources(
   }
 
   let last: SourceSelectionResult | undefined;
-  for (const candidate of ordered) {
-    const index = candidates.indexOf(candidate);
+  for (const { source: candidate, index } of ordered) {
     if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: stamp() }, source: index, single, probed };
     // The download is NOT capped by the probe timeout; only the parent signal may interrupt it,
     // and it must exit at once even if the transport never honours the signal.
@@ -178,10 +178,10 @@ export async function downloadResource(record: ResourceRecord, transport?: Downl
     if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: Date.now() } };
     if (record.etag && chunk.etag && record.etag !== chunk.etag) {
       // ETag changed: discard the stale prefix and re-fetch the whole resource from offset 0.
-      chunk = await transport({ url: record.url, start: 0, end: record.bytes - 1, etag: record.etag, signal });
+      chunk = await transport({ url: record.url, start: 0, end: record.bytes - 1, signal });
       if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: Date.now() } };
       const content = chunk.bytes;
-      const next = { ...record, content, etag: chunk.etag ?? record.etag, downloaded: Math.min(record.bytes, content.byteLength), updatedAt: Date.now() };
+      const next = { ...record, content, etag: chunk.etag, downloaded: Math.min(record.bytes, content.byteLength), updatedAt: Date.now() };
       if (next.downloaded < record.bytes) return { record: { ...next, state: 'paused' }, bytes: chunk.bytes };
       const digest = createHash('sha256').update(content).digest('hex');
       if (digest !== record.sha256) return { record: { ...next, state: 'failed', error: 'checksum-mismatch' } };

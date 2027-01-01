@@ -76,6 +76,36 @@ describe('multi-source speed probing (P3.3 / P7.1)', () => {
   const bytes = new TextEncoder().encode('x'.repeat(64));
   const record = () => createResourceRecord(spec({ kind: 'library', url: 'official', bytes: bytes.length, sha256: sha(bytes) }));
 
+  it.each([0, 1])('preserves the bare fallback at index %i in a mixed source list', async index => {
+    const urls: string[] = [];
+    const bare: DownloadTransport = async req => { urls.push(req.url); return { bytes }; };
+    const mirror = { ...source('mirror', bytes), download: async () => { throw new Error('404'); } };
+    const result = await downloadFromSources(record(), index === 0 ? [bare, mirror] : [mirror, bare]);
+    expect(result).toMatchObject({ source: index, record: { state: 'verified' } });
+    expect(urls).toEqual(['official']);
+  });
+
+  it('does not start a queued probe after immediate cancellation', async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const first = source('mirror', bytes, { probe: async () => { calls++; return { bytes: 1, elapsedMs: 1 }; } });
+    const result = downloadFromSources(record(), [first, source('other', bytes)], controller.signal);
+    controller.abort();
+    expect((await result).record.state).toBe('paused');
+    expect(calls).toBe(0);
+  });
+
+  it('drops the stale validator from both the full retry and its untagged response', async () => {
+    const validators: Array<string | undefined> = [];
+    const result = await downloadResource({ ...record(), downloaded: 1, content: bytes.slice(0, 1), etag: 'old' }, async req => {
+      validators.push(req.etag);
+      return req.start ? { bytes: bytes.slice(1), etag: 'new' } : { bytes };
+    });
+    expect(result.record.state).toBe('verified');
+    expect(validators).toEqual(['old', undefined]);
+    expect(result.record.etag).toBeUndefined();
+  });
+
   it('probes every candidate serially, using the first 64 KiB window, before any download', async () => {
     const clock = new ManualClock();
     const big = new Uint8Array(PROBE_BYTES * 3).fill(7);
