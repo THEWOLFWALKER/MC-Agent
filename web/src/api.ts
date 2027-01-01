@@ -27,8 +27,8 @@ export type Status = {
   gameInput?: { allowed: boolean; generation: number; reasons: string[] };
 };
 export type Goal = { goal_id: string; revision: number; status: string; text?: string; spec?: { text?: string }; updated_at?: string };
-export type Execution = { execution_id: string; skill_id: string; status: string; outcome?: string; reason?: string; goal_id?: string; proposal_id?: string };
-export type Effect = { effect_id: string; execution_id: string; status: string; intent?: unknown; evidence?: Record<string, unknown> };
+export type Execution = { execution_id: string; skill_id: string; status: string; outcome?: string; reason?: string; goal_id?: string; proposal_id?: string; context?: Status['context'] };
+export type Effect = { effect_id: string; execution_id: string; status: string; intent?: unknown; evidence?: Record<string, unknown>; evidenceLevel?: string; context?: Status['context'] };
 /** Bounded SQL page returned by /api/v1/effects (default 20, maximum 100). */
 export type EffectPage = { items: Effect[]; truncated: boolean; nextCursor?: string; limit: number; cursor?: string; total?: number };
 export type Place = {
@@ -511,7 +511,7 @@ export const api = {
       body: JSON.stringify({ requestId, command, payload, ...(expectedRevision === undefined ? {} : { expectedRevision }) }),
     });
     const body = await response.json().catch(() => ({}));
-    return { status: response.status, body: body as Record<string, unknown> };
+    return { requestId, status: response.status, body: body as Record<string, unknown> };
   },
 };
 

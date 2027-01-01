@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 
 test.use({ locale: 'zh-CN' });
 
-for (const mode of ['saved', 'revise', 'paused', 'uncertain', 'mixed']) test(`offline recovery uses the saved goal: ${mode}`, async ({ page }) => {
+for (const mode of ['saved', 'revise', 'paused', 'uncertain', 'mixed', 'gather']) test(`offline loopback: ${mode}`, async ({ page }) => {
   const revise = mode === 'revise';
   const hold = mode === 'paused' || mode === 'uncertain';
   const code = randomBytes(20).toString('hex');
@@ -35,6 +35,75 @@ for (const mode of ['saved', 'revise', 'paused', 'uncertain', 'mixed']) test(`of
     await page.getByRole('dialog').getByRole('button').click();
     await button('控制').click();
     const before = await read('status');
+    if (mode === 'gather') {
+      expect(before).not.toHaveProperty('inventory');
+      const ask = async () => {
+        await page.getByRole('textbox', { name: '发送给智能体的消息' }).fill('gather stone');
+        const receipt = page.waitForResponse(res => res.url().endsWith('/api/v1/commands') && res.request().method() === 'POST');
+        await button('发送消息').click();
+        const reply = await (await receipt).json();
+        expect(reply.state).toBe('terminal');
+        return reply.result.trace[0].toolCalls[0].id;
+      };
+      const first = await ask();
+      const [run] = await read('executions');
+      expect(run).toMatchObject({ skillId: 'gather_blocks', status: 'suspended', reason: 'inventory-delta-unconfirmed' });
+      expect(run.proposalId).toBe(first);
+      expect(run.proposal_id).toBe(first);
+      expect(run.execution_id).toBe(run.executionId);
+      const second = await ask();
+      expect(second).not.toBe(first);
+      const next = (await read('executions')).find((row: { proposalId: string }) => row.proposalId === second);
+      expect(next).toMatchObject({ status: 'failed', reason: 'no-observed-block:stone' });
+      expect((await read('effects')).items).toMatchObject([{ executionId: run.executionId, status: 'partial', evidence: { observedFree: true, inventoryEvidence: 'missing' } }]);
+      expect(await read('status')).not.toHaveProperty('inventory');
+      const links = page.getByRole('button', { name: '查看本次采集', exact: true });
+      await expect(links).toHaveCount(2);
+      for (const [index, execution] of [next, run].entries()) {
+        await links.nth(1-index).click();
+        await expect(page.locator('.selectable.selected')).toContainText(execution.executionId);
+        await expect(page.locator('.selectable.selected')).toContainText(index === 0 ? '未观察到可采集的石头' : '目标格已空，未确认拾取');
+        await expect(button('取消执行')).toBeDisabled();
+        if (index === 1) {
+          await page.locator('.selectable.selected').click();
+          await expect(button('取消执行')).toBeEnabled();
+        }
+        await button('控制').click();
+      }
+      // Deliberately replay the first call inside a fresh envelope. Neither copy should link.
+      await page.route('**/api/v1/commands', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        const call = json.result.trace[0].toolCalls[0];
+        call.arguments = call.arguments.replace(call.id, first);
+        call.id = first;
+        await route.fulfill({ response, json });
+      }, { times: 1 });
+      expect(await ask()).toBe(first);
+      await expect(links).toHaveCount(1);
+      await links.click();
+      await expect(page.locator('.selectable.selected')).toContainText(next.executionId);
+      await button('控制').click();
+      // Crop the first entry, then the second, leaving the replayed third in view.
+      // All filler messages are answered locally; no helper actions or new executions.
+      const send = button('发送消息');
+      await page.getByRole('textbox', { name: '发送给智能体的消息' }).fill('no action');
+      for (let i = 0; i < 39; i++) {
+        await expect(send).toBeEnabled();
+        await send.click();
+      }
+      await expect(send).toBeEnabled();
+      await expect(page.getByText('gather stone', { exact: true }).filter({ visible: true })).toHaveCount(2);
+      await expect(links).toHaveCount(1);
+      await send.click();
+      await expect(send).toBeEnabled();
+      await expect(links).toHaveCount(0);
+      expect(await read('executions')).toHaveLength(3);
+      await button('停止').click(); await button('确认停止').click();
+      await expect.poll(() => child.exitCode).toBe(0);
+      expect(commands).toEqual([...Array(43).fill('message'), 'stop']);
+      return;
+    }
     const id = page.getByRole('textbox', { name: '目标编号' });
     const text = page.getByRole('textbox', { name: '目标内容' });
     if (mode === 'mixed') {

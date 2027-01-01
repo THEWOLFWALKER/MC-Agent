@@ -450,10 +450,12 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
       const message = messages.at(-1)?.content;
       const scheduled = typeof message === 'string' && message.startsWith('Scheduler wake:');
       const command = scheduled ? runtime.store.listGoalsScoped(runtime.runtimeScopeKey(), 'active')[0]?.spec?.text : message;
-      if (!scheduled && command === 'gather stone') return {
-        stopReason: 'tool_calls',
-        toolCalls: [{ id: randomUUID(), name: 'start_skill', arguments: '{"skill":"gather_blocks","block":"stone","count":1}' }],
-      };
+      if (!scheduled && command === 'gather stone') {
+        // Give this one scripted call a join key, never inferred from execution order.
+        const id = randomUUID();
+        return { stopReason: 'tool_calls', toolCalls: [{ id, name: 'start_skill',
+          arguments: JSON.stringify({ skill: 'gather_blocks', block: 'stone', count: 1, proposalId: id }) }] };
+      }
       const target = typeof command === 'string' ? /^walk ([0-5]) ([0-5])$/.exec(command.trim()) : null;
       if (!target) return { text: 'Fixture command: walk <x> <z> (each 0–5).', stopReason: 'end_turn' };
       const x = Number(target[1]);

@@ -1,6 +1,7 @@
 import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus } from './presentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
+import { fixtureScope, miningCall, miningResult, miningRun, rememberCall } from './fixtureMining';
 import { InventoryView, useInventory } from './InventoryView';
 import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
 import { useLandmark } from './PlayerLandmark';
@@ -149,12 +150,15 @@ export default function App() {
   const [loaded, setLoaded] = useState({ goals: false, executions: false, effects: false, places: false });
   const [confirmStop, setConfirmStop] = useState(false);
   const [activeTab, setActiveTab] = useState<'overview'|'conversation'|'tasks'|'world'|'settings'>('overview');
-  const [conversation, setConversation] = useState<Array<{ role: string; text: string; state?: string }>>([]);
+  const [conversation, setConversation] = useState<Array<{ role: string; text: string; state?: string; mining?: string; scope?: string }>>([]);
+  const miningIds = useRef(new Map<string, boolean>());
   const [lastUpdated, setLastUpdated] = useState<string>();
   const [goalId, setGoalId] = useState('goal-main');
   const [goalText, setGoalText] = useState('');
   const [message, setMessage] = useState('');
-  const [selectedExecution, setSelectedExecution] = useState('');
+  const [selectedExecution, selectExecution] = useState('');
+  const [inspectingDig, setInspectingDig] = useState(false);
+  const setSelectedExecution = (id: string) => { setInspectingDig(false); selectExecution(id); };
   const [needsSession, setPairingRequired] = useState(false);
   const [pairCode, setPairCode] = useState('');
   const [pairState, setPairState] = useState<'idle'|'pending'|'incorrect'|'uncertain'>('idle');
@@ -328,6 +332,7 @@ export default function App() {
     }
   };
 
+  const localScope = fixtureScope(status);
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
     if (inventoryOnly.current || (managed.current && (command === 'stop' || command === 'quit'))) return;
     if (fixedOnly.current && (!commissionMode || !hasFixedGrant() || !['pause','resume'].includes(command))) return;
@@ -351,7 +356,12 @@ export default function App() {
       }
       if (result.status === 401 || result.status === 403) { denyCommission(); rejectQuestion(); clearInventory('denied'); }
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
-      if (command === 'message' || command === 'chat') setConversation(previous => [...previous.slice(-40), { role: 'you', text: String(payload.text ?? ''), state }]);
+      if (command === 'message' || command === 'chat') {
+        const mining = localScope && command === 'message' && payload.text === 'gather stone' ? miningCall(result) : undefined;
+        const unique = mining && rememberCall(miningIds.current, mining);
+        setConversation(previous => [...previous.slice(-40).map(row => mining && !unique && row.mining === mining
+          ? { ...row, mining: undefined } : row), { role: 'you', text: String(payload.text ?? ''), state, mining: unique ? mining : undefined, scope: unique ? localScope : undefined }]);
+      }
       if (result.status === 401) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else if (result.status >= 400) setCommandError('This action could not be completed. Check the current state and try again.');
       else setFeedback(`${command}: ${state}`);
@@ -361,7 +371,7 @@ export default function App() {
       if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission]);
+  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission, localScope]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -457,7 +467,7 @@ export default function App() {
     recover: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!sessionRecoverable ? `No recoverable failure (session: ${value(sessionState)})` : undefined),
     stop: managed.current ? undefined : busy ? 'A command is in flight' : historyBlock ?? blocked,
     save: busy ? 'A command is in flight' : commissionBlock ?? blocked,
-    cancel: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!selected ? 'Select an execution first' : terminalStatuses.includes(selected.status) ? `Selected execution is already ${selected.status}` : undefined),
+    cancel: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (inspectingDig ? tr('消息链接仅供查看。', 'Read-only link from a message.') : !selected ? 'Select an execution first' : terminalStatuses.includes(selected.status) ? `Selected execution is already ${selected.status}` : undefined),
     message: busy ? 'A command is in flight' : writeBlock ?? (!message.trim() ? 'Message text is required' : undefined),
   };
   const unavailable = Object.entries(actionReasons).filter(([, reason]) => reason).map(([action, reason]) => `${action}: ${reason}`);
@@ -640,12 +650,15 @@ export default function App() {
           <section className="panel">
             <h2>{tr('对话记录', 'Conversation')}</h2>
             <div className="list">
-              {conversation.length === 0 ? <div className="empty">{tr('还没有消息。', 'No messages exchanged yet.')}</div> : conversation.map((entry, index) => (
+              {conversation.length === 0 ? <div className="empty">{tr('还没有消息。', 'No messages exchanged yet.')}</div> : conversation.map((entry, index) => {
+                const linked = loopback && !blocked && localScope && localScope === entry.scope && entry.mining
+                  ? miningRun(entry.mining, executions, localScope) : undefined;
+                return (
                 <div className="row" key={`${index}-${entry.role}`}>
                   <div className="row-main"><span className="row-id">{zh && entry.role === 'you' ? '你' : zh && entry.role.startsWith('agent') ? '智能体 · 结果未经核实' : entry.role}</span><span className="row-meta">{entry.role.startsWith('agent') ? translate(entry.text, zh) : entry.text}</span></div>
-                  <Tag status={entry.state} />
+                  {linked ? <button onClick={() => { selectExecution(linked.execution_id); setInspectingDig(true); setActiveTab('tasks'); }}>{tr('查看本次采集', 'Inspect this dig')}</button> : <Tag status={entry.state} />}
                 </div>
-              ))}
+              ); })}
             </div>
             <h2 style={{ marginTop: 16 }}>{tr('已保存目标', 'Goals')}</h2>
             <div className="list">
@@ -672,7 +685,7 @@ export default function App() {
                 <option value="">{tr('全部效果', 'All effects')}</option>
                 {executions.map(execution => <option key={execution.execution_id} value={execution.execution_id}>{execution.execution_id} ({execution.status})</option>)}
               </select></label>
-              <button disabled={Boolean(actionReasons.cancel)} title={actionReasons.cancel ? translate(actionReasons.cancel, zh) : (zh ? undefined : 'Cancel selected execution')} onClick={() => void run('cancel', { executionId: selectedExecution })}>{tr('取消执行', 'Cancel execution')}</button>
+              <button disabled={Boolean(actionReasons.cancel)} title={actionReasons.cancel ? translate(actionReasons.cancel, zh) : (zh ? undefined : 'Cancel selected execution')} onClick={() => { if (!actionReasons.cancel) void run('cancel', { executionId: selectedExecution }); }}>{tr('取消执行', 'Cancel execution')}</button>
             </div>
             {actionReasons.cancel && selectedExecution && <p className="notice">{tr('无法取消：', 'Cancel unavailable: ')}{translate(actionReasons.cancel, zh)}</p>}
             <div className="list">
@@ -682,6 +695,7 @@ export default function App() {
                     <span className="row-id">{execution.execution_id}</span>
                     <span className="row-meta">{execution.skill_id} · goal {value(execution.goal_id)} · outcome {value(execution.outcome)}</span>
                     {execution.reason && <span className="row-meta">reason {execution.reason}</span>}
+                    {loopback && !blocked && <span className="row-meta">{miningResult(execution, effects, zh)}</span>}
                   </div>
                   <Tag status={execution.status} />
                 </div>
