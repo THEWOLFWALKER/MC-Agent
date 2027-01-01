@@ -112,13 +112,15 @@ main:has(.overview-grid), .footer { max-width: 48rem; }
 .welcome-symbol { width: 3.5rem; height: 3.5rem; border-radius: 1.05rem; margin: 0 auto 1rem; background: #eaf3ff; color: var(--primary); }
 .welcome-symbol svg { width: 2rem; height: 2rem; }
 .welcome h2 { font-size: clamp(1.5rem, 3vw, 2rem); font-weight: 650; letter-spacing: -.04em; line-height: 1.25; }
-.welcome p { font-size: .98rem; color: var(--muted); margin-top: .65rem; }
+.current-goal > span { color: var(--muted); font-size: .875rem; }
+.current-goal h2.hero-explain { font-size: clamp(1.4rem, 2.5vw, 1.8rem); color: var(--ink); font-weight: 600; line-height: 1.35; margin-block: .35rem; }
+.current-goal .text-action { max-width: 100%; text-align: start; }
 .turn { display: flex; flex-direction: column; gap: .85rem; font-size: 1rem; white-space: pre-wrap; }
 .user-turn { align-self: end; padding: .85rem 1rem; max-width: 85%; background: #eaf3ff; border-radius: 1.15rem 1.15rem .3rem 1.15rem; }
 .agent-turn { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .7rem; }
 .agent-turn svg { color: var(--primary); margin-top: .15rem; }
 .agent-turn p { margin-top: .3rem; }
-.verification, .permission-note, .skills { font-size: .85rem; color: var(--muted); }
+.verification { font-size: .85rem; color: var(--muted); margin-inline-start: .75rem; }
 button.text-action { align-self: start; padding: 0; color: var(--primary); }
 .compose-area { display: flex; flex-direction: column; gap: .8rem; }
 .goal-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem 1.25rem; }
@@ -133,12 +135,10 @@ button.text-action { align-self: start; padding: 0; color: var(--primary); }
 .composer-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; color: var(--muted); font-size: .8125rem; padding-top: .5rem; }
 .composer button.primary { color: white; background: var(--primary); border-radius: 2rem; padding: .55rem 1rem; gap: .35rem; margin-inline-start: auto; }
 .composer button.primary:disabled { color: #60616a; background: #ebebee; }
-.compose-area .permission-note { text-align: center; }
-.overview-grid .hero-panel { margin-top: 1.25rem; border: none; border-top: 1px solid var(--border-soft); border-radius: 0; padding: .6rem 0; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; box-shadow: none; }
-.hero-panel .section-heading, .hero-panel h2, .hero-panel .hero-status, .hero-panel p { margin: 0; font-size: .875rem; line-height: 1.5; font-weight: 500; flex-wrap: wrap; }
-.hero-panel .hero-status { gap: .5rem; }
-.runtime-details { margin-inline-start: auto; }
-.runtime-details[open] { width: 100%; }
+.overview-grid .hero-panel { border: none; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; box-shadow: none; }
+.overview-grid .hero-panel h2, .hero-panel p { margin: 0; font-size: .875rem; line-height: 1.5; font-weight: 500; }
+.stream-error { color: var(--warning); }
+.evidence-details h2 { font-size: 1rem; }
 summary { cursor: pointer; color: var(--text-secondary); padding: .6rem 0; font-size: .875rem; }
 .panel {
   background: var(--surface);
@@ -149,7 +149,6 @@ summary { cursor: pointer; color: var(--text-secondary); padding: .6rem 0; font-
 .panel.primary { border-radius: 22px; padding: 25px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 26px; }
 .section-heading h2 { margin: 0; }
-.hero-status { display: flex; align-items: center; gap: 13px; font-size: 32px; font-weight: 650; color: var(--ink); line-height: 1.2; letter-spacing: -.025em; }
 .hero-explain { margin: 17px 0 22px; color: var(--text-secondary); font-size: 14px; line-height: 1.7; max-width: 48ch; overflow-wrap: anywhere; }
 .hero-meta { display: flex; gap: 7px 15px; color: var(--muted); font-size: 12px; flex-wrap: wrap; padding-top: 17px; border-top: 1px solid var(--border-soft); }
 .metric { display: flex; flex-direction: column; gap: 5px; padding: 18px 20px; box-shadow: none; }

@@ -29,7 +29,7 @@ const messages: Record<string, string> = {
   'Model unavailable. The service has no enabled network provider.': '控制服务未开启模型网络访问。',
   'Connection unavailable. Start the service with the Minecraft 26.1 candidate enabled.': '未连接游戏，请先在服务端启用 Minecraft 26.1 候选连接。',
   'The candidate session is not running.': '游戏会话尚未运行。',
-  'Waiting for a current server observation without gaps.': '正在等待完整、最新的游戏画面数据。',
+  'Waiting for a current server observation without gaps.': '等待服务器更新完整的世界状态。',
   'Read only. Game actions are disabled by the service.': '当前只读，服务未授权游戏操作。',
   'Pair this browser first': '请先配对浏览器。', 'Current status is unavailable': '暂时无法读取连接状态。',
   'Runtime is closed': '服务已关闭。', 'Runtime is stopping': '服务正在停止。', 'Waiting for HTTP status': '正在读取连接状态。',
@@ -55,4 +55,28 @@ export function translate(text: string, zh: boolean) {
   if (!zh) return text;
   if (text.startsWith('Model reply: ')) return text.slice('Model reply: '.length);
   return messages[text] ?? text;
+}
+
+export function dimensionLabel(dimension: unknown, zh: boolean) {
+  if (typeof dimension !== 'string') return;
+  switch (dimension.replace(/^minecraft:/, '')) {
+    case 'overworld': return zh ? '主世界' : 'Overworld';
+    case 'the_nether': return zh ? '下界' : 'Nether';
+    case 'the_end': return zh ? '末地' : 'End';
+    default: return dimension;
+  }
+}
+
+export function skillLabel(id: string, zh: boolean) {
+  switch (id) {
+    case 'look_at': return zh ? '正在转向' : 'Looking at target';
+    case 'dig_one': return zh ? '正在挖掘方块' : 'Mining a block';
+    case 'gather_blocks': return zh ? '正在采集方块' : 'Gathering blocks';
+    case 'collect_nearby': return zh ? '正在拾取掉落物' : 'Picking up nearby items';
+    case 'return_to_place': return zh ? '正在返回标记点' : 'Returning to a saved place';
+    case 'send_chat': return zh ? '正在发送游戏消息' : 'Sending game chat';
+    case 'navigate_to': return zh ? '正在前往目的地' : 'Navigating';
+    case 'place_one': return zh ? '正在放置方块' : 'Placing a block';
+    default: return zh ? `正在执行 ${id}` : `Running ${id}`;
+  }
 }

@@ -18,6 +18,7 @@ export function connection(status?: Status, caps?: Capabilities, provider?: Prov
       : !modelMatches ? 'Model status changed. Refresh before selecting a model.'
       : provider.transport !== 'network' || provider.networkEnabled !== true
         ? 'Model unavailable. The service has no enabled network provider.' : undefined);
+  const readOnlyReason = 'Read only. Game actions are disabled by the service.';
   const bodyReason = blocked ?? (
     caps?.profile !== candidate || context?.serverProfileId !== candidate
       ? 'Connection unavailable. Start the service with the Minecraft 26.1 candidate enabled.'
@@ -27,11 +28,11 @@ export function connection(status?: Status, caps?: Capabilities, provider?: Prov
         : !present(context.connectionEpoch) || !present(context.bodyEpoch) || observation?.source !== 'observed-server'
           || observation.freshness !== 'current' || observation.gap !== false || observation.error
           ? 'Waiting for a current server observation without gaps.'
-          : caps.inputsEnabled !== true ? 'Read only. Game actions are disabled by the service.' : undefined);
+          : caps.inputsEnabled !== true ? readOnlyReason : undefined);
   const model = modelReason ? '' : `${provider?.provider} · ${provider?.model}`;
   const body = bodyReason ? '' : JSON.stringify([candidate, context?.connectionEpoch, context?.bodyEpoch, context?.worldGenerationId, context?.dimension, context?.accountId]);
   const key = model && body ? JSON.stringify([model, body]) : '';
-  return { live, model, body, key, modelReason, bodyReason };
+  return { live, model, body, key, modelReason, bodyReason, readOnly: bodyReason === readOnlyReason && caps?.inputsEnabled === false };
 }
 
 export function turnResponse({ status, body }: { status: number; body: Record<string, unknown> }) {

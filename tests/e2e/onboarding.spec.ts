@@ -27,10 +27,12 @@ async function candidate(page: Page) {
   const capabilities = { profile, provider, skills: ['fixture-gather'], inputsEnabled: true };
   const status = {
     state: 'running', paused: false, stopping: false, session: { state: 'running' },
-    context: { serverProfileId: profile, connectionEpoch: 'c1', bodyEpoch: 'b1' },
+    context: { serverProfileId: profile, connectionEpoch: 'c1', bodyEpoch: 'b1', dimension: 'minecraft:overworld' },
     observation: { source: 'observed-server', freshness: 'current', gap: false },
   };
   const writes: Array<{ command: string; payload: unknown }> = [];
+  const goals: Array<{ goal_id: string; text: string; status: string; revision: number }> = [];
+  const executions: Array<{ execution_id: string; skill_id: string; goal_id: string; status: string }> = [];
   const reply = { state: 'terminal', result: { response: { text: 'I found wood.', stopReason: 'end_turn' } } };
   let release: (() => void) | undefined;
   let pending: Promise<void> | undefined;
@@ -44,7 +46,7 @@ async function candidate(page: Page) {
       if (command === 'pause') { status.paused = true; release?.(); }
       return route.fulfill({ json: { command, requestId, ...(command === 'message' ? reply : { state: 'terminal' }) } });
     }
-    const responses: Record<string, unknown> = { provider, capabilities, status, config: { profile }, effects: { items: [] }, goals: [], executions: [], places: [] };
+    const responses: Record<string, unknown> = { provider, capabilities, status, config: { profile }, effects: { items: [] }, goals, executions, places: [] };
     if (!(endpoint in responses)) return route.abort();
     return route.fulfill({ json: responses[endpoint] });
   });
@@ -55,7 +57,7 @@ async function candidate(page: Page) {
   const goal = page.getByLabel('Describe your goal');
   const run = page.getByRole('button', { name: 'Run goal' });
   await expect(model).toBeEnabled();
-  return { model, body, goal, run, status, provider, capabilities, writes, reply,
+  return { model, body, goal, run, status, provider, capabilities, writes, reply, goals, executions,
     hold: () => { pending = new Promise<void>(resolve => { release = resolve; }); },
     choose: async () => { await model.check(); await body.check(); },
   };
@@ -66,8 +68,19 @@ test('a selected model and connection send free text once; a model reply is not 
   const text = '先看周围，再决定去哪儿。';
   await c.goal.fill(text);
   await expect(c.run).toBeDisabled();
+  await expect(page.getByText(/may change the game world/)).toBeVisible();
+  await expect(page.locator('.hero-status')).toHaveText('Awaiting confirmation');
   await c.choose();
+  await expect(page.locator('.hero-status')).toHaveText('Game actions enabled');
+  await expect(page.getByText(/fixture-gather/)).not.toBeVisible();
+  const details = page.getByText('Session details', { exact: true });
+  await details.focus(); await page.keyboard.press('Enter');
   await expect(page.getByText(/fixture-gather/)).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText(/fixture-gather/)).not.toBeVisible();
+  await expect(page.getByText(/may change the game world/)).not.toBeVisible();
+  await expect(page.getByText(/Describe your goal in your own words/)).not.toBeVisible();
+  await expect(page.getByText('Overworld', {exact: true})).toBeVisible();
   for (const width of [360, 768, 1024]) {
     await page.setViewportSize({ width, height: 820 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -81,6 +94,7 @@ test('a selected model and connection send free text once; a model reply is not 
   await c.goal.fill('改为观察水源');
   await c.run.click();
   await expect(result).toContainText('unknown');
+  await expect(result).not.toContainText(/not verified/i);
   await expect(result).not.toContainText('I found wood.');
   expect(c.writes[1]).toEqual({ command: 'message', payload: { text: '改为观察水源' } });
 });
@@ -93,11 +107,14 @@ test('stale selection cannot write, read-only, stale observation and fixture mod
   await c.run.click();
   await expect(c.run).toBeDisabled();
   expect(c.writes).toEqual([]);
+  await expect(page.getByRole('alert')).toContainText('No goal was sent');
+  await expect(page.getByRole('log')).not.toContainText(/Checking the selected connection|Check Tasks for the prior turn/);
   const refresh = () => page.getByRole('button', { name: 'Refresh' }).click();
   c.capabilities.inputsEnabled = false;
   await refresh();
   await expect(c.body).toBeDisabled();
   await expect(page.getByText('Read only', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Game actions are disabled by the service/)).not.toBeVisible();
   await expect(page.getByText('Confirm the model and connection first')).not.toBeVisible();
   c.capabilities.inputsEnabled = true;
   c.status.observation.gap = true;
@@ -112,6 +129,33 @@ test('stale selection cannot write, read-only, stale observation and fixture mod
   await page.getByRole('button', { name: 'Conversation' }).click();
   await page.getByLabel('Message to agent').fill('No bypass');
   await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
+});
+
+test('only active work is prominent, opens the correct execution and disappears when paused', async ({ page }) => {
+  const c = await candidate(page);
+  c.goals.push({ goal_id: 'g1', text: '修补屋顶', status: 'active', revision: 2 });
+  c.executions.push({ execution_id: 'e1', skill_id: 'place_one', goal_id: 'g1', status: 'running' });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByText('修补屋顶', { exact: true })).toBeVisible();
+  await expect(page.getByText('What’s next?')).not.toBeVisible();
+  const action = page.getByRole('button', { name: 'Placing a block' });
+  c.executions[0]!.goal_id = 'other';
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(action).not.toBeVisible();
+  c.executions[0]!.goal_id = 'g1';
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await action.focus(); await page.keyboard.press('Enter');
+  await expect(page.locator('.row.selected')).toContainText('e1');
+  await page.getByRole('button', { name: 'Overview' }).click();
+  c.status.paused = true;
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByRole('button', { name: 'Resume session' })).toBeVisible();
+  await expect(action).not.toBeVisible();
+  c.status.paused = false; c.goals[0]!.status = 'completed'; c.executions[0]!.status = 'succeeded';
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByText('What’s next?')).toBeVisible();
+  await expect(page.getByText('修补屋顶', { exact: true })).not.toBeVisible();
+  expect(c.writes).toEqual([]);
 });
 
 test('pause cancels active work while a turn is pending; a late reply cannot imply success', async ({ page }) => {

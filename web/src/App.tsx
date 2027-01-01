@@ -2,7 +2,7 @@ import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
 import { connection, turnResponse } from './onboarding/connection';
-import { Icon, initialChinese, translate } from './onboarding/ui';
+import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
   api, isAuthError, pair, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
@@ -269,6 +269,7 @@ export default function App() {
       if (!current()) return;
       if (connection(...next).key !== target.key) {
         chooseModel(''); chooseBody('');
+        setReply(undefined);
         setCommandError('The connection changed. Select the current model and connection again. No goal was sent.');
         return;
       }
@@ -307,9 +308,17 @@ export default function App() {
     world: tr('世界', 'World'), settings: tr('设置', 'Settings'),
   };
   const simulated = capabilities?.profile === 'simulated' || capabilities?.profile === 'simulated-3d';
-  const bodyStatus = blocked ? translate(blocked, zh) : simulated ? tr('离线模拟', 'Offline simulation')
-    : status?.paused ? tr('已暂停', 'Paused') : target.body ? tr('允许游戏操作', 'Game actions enabled')
+  const bodyStatus = blocked ? translate(blocked, zh) : simulated ? (activeTab === 'overview' ? translate(headline, zh) : tr('离线模拟', 'Offline simulation'))
+    : status?.paused ? tr('已暂停', 'Paused') : ready ? tr('允许游戏操作', 'Game actions enabled')
+    : target.key ? tr('等待确认', 'Awaiting confirmation') : target.body ? tr('模型未就绪', 'Model not ready')
     : target.live && capabilities?.inputsEnabled === false ? tr('仅观察', 'Read only') : tr('游戏未就绪', 'Game not ready');
+  const dimension = !blocked && dimensionLabel(status?.context?.dimension, zh);
+  const currentGoal = activeGoal && (activeGoal.status === 'active' || activeGoal.status === 'paused') ? activeGoal : undefined;
+  const running = !blocked && !sessionRecoverable && !status?.paused && status?.state === 'running'
+    && currentGoal?.status !== 'paused' && (!target.live || target.body)
+    ? executions.filter(item => item.status === 'running' && (!currentGoal || currentGoal.goal_id === item.goal_id)) : [];
+  const first = running[0];
+  const issue = blocked || status?.paused || sessionRecoverable || target.readOnly ? undefined : target.bodyReason;
   return (
     <div className="app">
       <a className="skip-link" href="#workspace">{tr('跳到主要内容', 'Skip to workspace')}</a>
@@ -326,11 +335,11 @@ export default function App() {
       </aside>
       <div className="workspace">
       <header className="app-bar">
-        <div className="toolbar-title"><h1>{activeTab === 'overview' ? tr('当前会话', 'Current session') : sections[activeTab]}</h1>
-          <span><Dot tone={target.body ? 'ok' : target.live ? 'warn' : 'idle'} />{bodyStatus}</span>
+        <div className="toolbar-title"><h1>{activeTab === 'overview' ? dimension || tr('当前会话', 'Current session') : sections[activeTab]}</h1>
+          <span className="hero-status" role="status"><Dot tone={simulated ? tone : ready ? 'ok' : target.live ? 'warn' : 'idle'} />{bodyStatus}</span>
         </div>
         <div className="app-bar-actions">
-          <span className="stream-state">{stream === 'open' ? tr('实时更新', 'live') : tr('等待实时更新', 'Waiting for updates')}</span>
+          {stream === 'open' ? <span className="stream-state">{tr('实时更新', 'live')}</span> : stream === 'error' && !gap && !blocked && <span className="stream-error">{tr('实时更新中断', 'Live updates interrupted')}</span>}
           <button className="refresh-button" aria-label={tr('刷新', 'Refresh')} title={tr('刷新', 'Refresh')} aria-busy={refreshing} onClick={() => void refresh()} disabled={busy || refreshing}><Icon name="refresh" /></button>
           {target.live && (status?.paused ? <button disabled={Boolean(actionReasons.resume) || turnPending} onClick={() => void run('resume', {})}><Icon name="play" />{tr('恢复会话', 'Resume session')}</button> :
             <button className="danger-quiet" disabled={Boolean(actionReasons.pause)} onClick={() => void run('pause', {})}><Icon name="pause" />{tr('暂停并取消执行', 'Pause and cancel active work')}</button>)}
@@ -339,8 +348,8 @@ export default function App() {
       <main id="workspace" tabIndex={-1}>
       {gap && <div className="panel notice" role="status">{tr('实时更新有中断，请刷新确认当前状态。', 'Live updates were interrupted. Refresh to check the current state.')}</div>}
       {readError && !pairingRequired && <div className="panel error" role="alert">{tr('暂时无法读取状态，已显示的数据可能过期。', `Read failed: ${readError} Unavailable values are shown as —.`)}</div>}
-      {commandError && <div className="panel error" role="alert">{tr('请求未完成。请核对连接和任务记录后再试。', `Command failed: ${commandError}`)}</div>}
-      {feedback && <div className="panel notice" role="status">{tr('服务已返回回执，请核对当前状态和任务记录。', `${feedback}. Check the current state below.`)}</div>}
+      {commandError && <div className="panel error" role="alert">{tr(commandError.startsWith('The connection changed.') ? '连接已变化，目标未发送。请重新选择模型和游戏连接。' : '请求未完成。请核对连接和任务记录后再试。', `Command failed: ${commandError}`)}</div>}
+      {feedback && (activeTab !== 'overview' || !feedback.endsWith(': terminal')) && <div className="panel notice" role="status">{tr('服务已返回回执，结果未确认。', `${feedback}. Check the current state below.`)}</div>}
 
       {pairingRequired && (
         <section className="panel primary pairing" role="dialog" aria-modal="false" aria-labelledby="pair-title">
@@ -357,17 +366,21 @@ export default function App() {
       {activeTab === 'overview' && !pairingRequired && (
         <>
           <div className="overview-grid">
+            {simulated && <section className="panel hero-panel">
+              <h2>{tr('服务状态', 'Runtime status')}</h2>
+              <p className="notice" role="status">{tr('离线模拟 · 未连接真实游戏', 'Offline fixture · contract-ready. Real game body unavailable.')}</p>
+            </section>}
+            {sessionRecoverable && <p className="notice" role="alert">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
             <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
               text={draft} edit={setDraft} ready={ready} busy={busy || turnPending} submit={() => void submitTurn(draft)}
-              response={reply} skills={capabilities?.skills} inspect={() => setActiveTab('tasks')} />
-            <section className="panel hero-panel">
-              <div className="section-heading"><h2>{tr('服务状态', 'Runtime status')}</h2>
-              <div className="hero-status" role="status"><Dot tone={tone} /> {translate(headline, zh)}</div></div>
-              {activeGoal && <p className="hero-explain">{activeGoal.spec?.text ?? activeGoal.text}</p>}
-              {simulated && (
-                <p className="notice" role="status">{tr('离线模拟，仅供验证交互。没有连接真实游戏。', 'Offline fixture · contract-ready. Real game body unavailable; real login and server connection are not claimed.')}</p>
-              )}
-              <details className="runtime-details"><summary>{tr('连接详情', 'Connection details')}</summary>
+              response={reply} modelName={provider?.model} bodyIssue={issue}
+              activeGoal={!blocked ? currentGoal?.spec?.text ?? currentGoal?.text : undefined}
+              executing={first && { name: skillLabel(first.skill_id, zh), count: running.length }}
+              inspectExecution={() => { setSelectedExecution(first?.execution_id ?? ''); setActiveTab('tasks'); }}
+              inspect={() => { setSelectedExecution(''); setActiveTab('tasks'); }} />
+          </div>
+          <details className="evidence-details"><summary>{tr('会话详情', 'Session details')}</summary>
+              <h2>{tr('服务状态', 'Runtime status')} · {translate(headline, zh)}</h2>
               <div className="hero-meta">
                 <span>profile {value(capabilities?.profile)}</span>
                 <span>provider {value(provider?.provider)}</span>
@@ -375,11 +388,7 @@ export default function App() {
                 {clientState && <span>client {clientState}</span>}
                 <span>updated {value(lastUpdated)}</span>
               </div>
-              </details>
-              {sessionRecoverable && <p className="notice">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
-            </section>
-          </div>
-          <details className="evidence-details"><summary>{tr('观测与活动详情', 'Observation and activity details')}</summary>
+              <p>{tr('服务报告的技能：', 'Reported skills: ')}{Array.isArray(capabilities?.skills) ? capabilities.skills.join(' · ') || tr('暂无', 'none') : tr('未知', 'unavailable')}</p>
           <ObservationPanel status={status} />
           <div className="grid metrics" style={{ marginTop: 16 }}>
             <Metric label="Active goal revision" count={activeGoal?.revision} hint="Current goal version" />
@@ -569,7 +578,7 @@ export default function App() {
         </div>
       )}
 
-      <details className="evidence-details">
+      {activeTab === 'settings' && <details className="evidence-details">
         <summary>{tr('事件记录', 'Event stream')} {gap ? <span className="tag warn">gap: {gap}</span> : null}</summary>
         <div className="list">
           {events.length === 0 ? <div className="empty">{tr('尚未收到事件。', 'No events received yet.')}</div> : events.slice(0, 20).map(event => (
@@ -579,10 +588,10 @@ export default function App() {
             </div>
           ))}
         </div>
-      </details>
+      </details>}
 
       </main>
-      <footer className="footer">{tr('— 表示暂无数据。收到回执不代表游戏操作成功。', '— means unavailable. Accepted actions are not confirmed game results.')}</footer>
+      {activeTab !== 'overview' && <footer className="footer">{tr('— 表示暂无数据。收到回执不代表游戏操作成功。', '— means unavailable. Accepted actions are not confirmed game results.')}</footer>}
       </div>
     </div>
   );
