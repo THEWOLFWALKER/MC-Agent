@@ -60,10 +60,20 @@ export function installInboundFixture(install: string, root: string, log: string
         setControlState: forbidden, lookAt: forbidden, dig: forbidden,
         quit() { clearInterval(heartbeat); record('quit'); bot.emit('end'); },
       });
-      const heartbeat = setInterval(() => packet('keep_alive', {}), 250);
+      const heartbeat = setInterval(() => {
+        if (${splitOffhand} && itemCount === 9 && bot.health === 20 && existsSync(${JSON.stringify(log + '.hurt')})) {
+          const update = {health:19,food:17,foodSaturation:2.5};
+          packet('update_health',update); Object.assign(bot,update); record('hurt');
+        }
+        packet('keep_alive', {});
+      }, 250);
       queueMicrotask(() => {
         packet('success', { username: 'Observer' }, 'login');
         packet('login', { entityId: 7, worldState: { name: 'minecraft:overworld', gamemode: 'survival' } });
+        if (itemCount === 9) {
+          const update = {health:20,food:17,foodSaturation:2.5};
+          packet('update_health',update); Object.assign(bot,update);
+        }
         if (fixed) { bot.entity.effects = {}; packet('held_item_slot', {slot:3}); }
         packet('map_chunk', {});
         const items = Array.from({length: 46}, () => ({ itemCount: 0 }));

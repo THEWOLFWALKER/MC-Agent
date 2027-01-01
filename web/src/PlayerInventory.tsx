@@ -52,6 +52,8 @@ export function PlayerInventory({zh, changeLanguage, pairing, inventory, status,
           <p className="muted">{tr('清单来自本次连接的协议快照，不代表已独立核实游戏结果。',
             'This connection’s inventory snapshot is not independent proof of a game result.')}</p>
         </>}
-    </div>}<SetupStopNotice zh={zh} /></main>
+    </div>}{!pairing && <p className="muted">{tr('查看背包要求生命值为 20、饥饿值至少为 12。受伤时可能无法查看，不能用于持续监测。',
+      'Inventory requires health of 20 and hunger of at least 12. This view cannot monitor injuries.')}</p>}
+      <SetupStopNotice zh={zh} /></main>
   </div>;
 }

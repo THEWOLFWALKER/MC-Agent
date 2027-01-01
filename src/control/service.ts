@@ -10,7 +10,7 @@ import { bodyStateFromObservation, legacyBodyStateView, currentBodyObservation, 
 import { ProviderTurnIncomplete } from '../providers/session.js';
 import { CheckpointTurnIncomplete } from '../agent/router.js';
 import { OperatorObserve, OperatorGather } from './dto.js';
-import { approvedMinecraft, isCommissionBody, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, isCommissionBody, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory, minecraftVitals } from '../adapters/minecraft/candidate.js';
 import { projectInventoryView, type InventoryView } from './inventory-view.js';
 import { restoreCheckpoint } from '../providers/checkpoint.js';
 import {
@@ -165,7 +165,12 @@ export class ControlService {
       // or promote a diagnostic-only stamp to a verified candidate observation.
       if (!approvedMinecraft(bridge, bodyAdapter) || !minecraftReady(bridge) || !currentBodyObservation(frame, bodyAdapter, bridge.context, false)
         || !minecraftBinding(frame, bodyAdapter, bridge.context)) return { state: 'unknown' };
-      return projectInventoryView(frame.revision, total, minecraftInventory(frame), equipmentOwner !== undefined);
+      const projected = projectInventoryView(frame.revision, total, minecraftInventory(frame), equipmentOwner !== undefined);
+      if (equipmentOwner && projected.state === 'complete' && projected.equipment) {
+        const vitals = minecraftVitals(frame);
+        if (vitals) projected.vitals = { health: vitals.health, food: vitals.food };
+      }
+      return projected;
     } catch { return { state: 'unknown' }; }
   }
 

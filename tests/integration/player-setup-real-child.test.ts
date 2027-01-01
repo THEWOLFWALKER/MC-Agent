@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { installInboundFixture } from './player-setup-wire.js';
 
 // Opt in on a clean Node 22 build with the trusted, locked *test* dependency tree.
@@ -51,7 +51,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
     const landmarkPath = '/api/v1/player-landmark/';
     for (const [round, op] of launches.entries()) {
       const reopen = round > 0;
-      const previous = Array.from({ length: round }, () => fixed ? ['joined', 'start', 'finish', 'quit'] : ['joined', 'quit']).flat();
+      const previous = Array.from({ length: round }, () => fixed ? ['joined', 'start', 'finish', 'quit'] : scenario === 'inventory' ? ['joined','hurt','quit'] : ['joined', 'quit']).flat();
       const action = fixed && !reopen ? ['start','finish'] : [];
       const fixedWrites: string[] = [];
       const requests: string[] = [];
@@ -173,12 +173,15 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         const status = await (await inventory).json();
         const dirt = reopen ? 11 : 9; // Distinguish a new inbound sample from a cached first-session view.
         expect(status.inventoryView).toMatchObject({ state: 'complete', scope: 'player-5-45', items: [{ item: 'dirt', count: dirt }] });
+        if (mode === 'inventory' && !reopen) expect(status.inventoryView.vitals).toEqual({health:20,food:17});
+        else expect(status.inventoryView).not.toHaveProperty('vitals');
         if (mode === 'inventory') {
           const offhand = scenario === 'inventory' && !reopen ? { item:'dirt',count:3 } : null;
           expect(status.inventoryView.equipment).toEqual({head:null,chest:null,legs:null,feet:null,offhand});
           const line = page.locator('.equipment [data-slot="offhand"]');
           await line.waitFor({timeout:2000});
           expect(await line.innerText()).toMatch(offhand ? /dirt[\s\S]*3/ : /Empty|空/);
+          expect(await page.locator('.vitals .kv-value').allTextContents()).toEqual(reopen ? ['Unknown','Unknown'] : ['20','17']);
           expect((await (await context.request.get(api+'status')).json()).inventoryView).toBeUndefined();
         } else expect(status.inventoryView).not.toHaveProperty('equipment');
         expect(status.context).toMatchObject({ accountId: 'Observer', worldGenerationId: 'fixture', dimension: 'minecraft:overworld' });
@@ -279,6 +282,14 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         if (fixed) inspectStopped();
         expect(await (await context.request.get(api + 'status')).json()).toMatchObject({ stopping: false, context: status.context });
         expect(events()).toEqual([...previous, 'joined', ...action]);
+        if (scenario === 'inventory' && !reopen) {
+          writeFileSync(log+'.hurt','', {flag:'wx',mode:0o600});
+          await vi.waitFor(()=>expect(events().at(-1)).toBe('hurt'),{timeout:2000});
+          action.push('hurt');
+          expect((await (await context.request.get(api+'status?view=inventory')).json()).inventoryView).toEqual({state:'unknown'});
+          await page.locator('.vitals').waitFor({state:'hidden',timeout:6000});
+          expect(await page.getByText(/cannot monitor injuries/).count()).toBe(1);
+        }
         const stopping = wizard.waitForResponse(setup + '/setup/v1/stop', { timeout: 18_000 });
         await wizard.getByRole('button', { name: /^Stop$|^停止$/ }).click();
         const stopped = await (await stopping).json();

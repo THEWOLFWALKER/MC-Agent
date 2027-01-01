@@ -176,8 +176,12 @@ export function inventoryItems(response: unknown, currentKey?: string): Inventor
 }
 
 export const equipmentSlots = ['head','chest','legs','feet','offhand'] as const;
-export type InventorySnapshot = { items: InventoryItem[]; equipment?: Record<typeof equipmentSlots[number],InventoryItem | null> };
-export function inventorySnapshot(response: unknown, currentKey: string | undefined, dedicated: boolean): InventorySnapshot | undefined {
+export type InventorySnapshot = {
+  items: InventoryItem[];
+  equipment?: Record<typeof equipmentSlots[number],InventoryItem | null>;
+  vitals?: { health: 20; food: number };
+};
+export function inventorySnapshot(response: unknown, currentKey: string | undefined, dedicated: boolean, managed = false): InventorySnapshot | undefined {
   if (!response || typeof response !== 'object' || !currentKey) return;
   const status = response as Status & { inventoryView?: Record<string, unknown> };
   const view = status.inventoryView;
@@ -185,7 +189,8 @@ export function inventorySnapshot(response: unknown, currentKey: string | undefi
     || view.revision !== status.observation?.revision
     || !Array.isArray(view.items) || view.items.length > 41) return;
   const withSlots = dedicated === true && Object.hasOwn(view,'equipment');
-  if (!exact(view,['state','scope','revision','items',...(withSlots ? ['equipment'] : [])])) return;
+  const withVitals = withSlots && managed === true && Object.hasOwn(view,'vitals');
+  if (!exact(view,['state','scope','revision','items',...(withSlots ? ['equipment'] : []),...(withVitals ? ['vitals'] : [])])) return;
   const items: InventoryItem[] = [], seen = new Set<string>();
   let total = 0, slots = 0;
   for (const row of view.items) {
@@ -215,7 +220,11 @@ export function inventorySnapshot(response: unknown, currentKey: string | undefi
   }
   // A partially filled equipment slot cannot share its capacity with a bag stack.
   if ([...remaining.values()].reduce((n,count) => n + Math.ceil(count / 64),0) > 36) return;
-  return { items,equipment };
+  if (!withVitals) return { items,equipment };
+  if (!exact(view.vitals,['health','food'])) return;
+  const {health,food} = view.vitals as Record<string,unknown>;
+  if (health !== 20 || typeof food !== 'number' || !Number.isSafeInteger(food) || food < 12 || food > 20) return;
+  return { items,equipment,vitals:{health,food} };
 }
 
 export const playerModel = 'deepseek-v4.1-flash-1214';

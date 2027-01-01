@@ -14,7 +14,7 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   const api:Record<string,unknown>={config,provider,capabilities:{profile,provider,inputsEnabled:false,skills:[]},status,goals:[],places:[],executions:[],'effects?limit=100':{items:[]}};
   const calls:string[]=[],background:string[]=[];let paired=false;
   const unavailable = new Set<string>();
-  const sample:{items:{item:string;count:number}[];equipment?:unknown}={items:[{item:'dirt',count:2}]};
+  const sample:{items:{item:string;count:number}[];equipment?:unknown;vitals?:unknown}={items:[{item:'dirt',count:2}]};
   await page.addInitScript(()=>{window.EventSource=class extends EventTarget {
     constructor(){super();setTimeout(()=>this.dispatchEvent(new Event('init')),5);this.addEventListener('init',()=>this.onopen?.());}
     onopen?:()=>void;close(){}
@@ -128,6 +128,23 @@ test('a stalled status read cannot pin a stale bag or require browser reload',as
     release(); await refresh.click(); await expect(refresh).toBeEnabled();
     await expect(page.locator('.inventory li')).toContainText('dirt');
   } finally {release();void failed.catch(()=>{});}
+});
+test('last received vitals are replaced only on manual reads and cleared with inventory',async({page})=>{
+  const f=await fixture(page); f.config.setupManaged=true;
+  f.sample.equipment={head:null,chest:null,legs:null,feet:null,offhand:null};
+  f.sample.vitals={health:20,food:12};
+  await f.pair();
+  const panel=page.locator('.inventory .vitals');
+  await expect(panel).toHaveCount(0);
+  await page.getByRole('button',{name:'View inventory'}).click();
+  await expect(panel).toContainText('Last received health and hunger (not live)');
+  await expect(panel.locator('.kv-value')).toHaveText(['20','12']);
+  delete f.sample.vitals; f.status.observation.revision='r2';
+  await page.getByRole('button',{name:'Refresh inventory'}).click();
+  await expect(panel.locator('.kv-value')).toHaveText(['Unknown','Unknown']);
+  await page.getByRole('button',{name:'Hide inventory'}).click();
+  await expect(panel).toHaveCount(0);
+  expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory','/api/v1/status?view=inventory']);
 });
 test('four armor slots plus offhand are a breakdown, not five more stacks',async({page})=>{
   const f=await fixture(page); f.config.setupManaged=true;

@@ -5,7 +5,7 @@ import { Icon } from './onboarding/ui';
 const lifetime = 10_000;
 type Failure = 'unknown' | 'lost' | 'denied' | 'expired';
 type View = { state: 'loading' | Failure } | ({ state: 'complete'; queried: number } & InventorySnapshot);
-type Request = { key: string; dedicated: boolean; loading: boolean; controller: AbortController; timeout: number };
+type Request = { key: string; dedicated: boolean; managed: boolean; loading: boolean; controller: AbortController; timeout: number };
 
 type Lease = { scope: string; wall: number; mono: number; samePair: () => boolean };
 type Sample = Lease & { revision: string; items: InventoryItem[] };
@@ -65,7 +65,7 @@ export function inventoryComparison() {
 
 /** Each manual read owns one lease, including time spent in flight. Revocation is
  * synchronous: even a reconnect batched into the same React render can't revive it. */
-export function useInventory(visible: boolean, connected: boolean, status?: Status, compare = false) {
+export function useInventory(visible: boolean, connected: boolean, status?: Status, compare = false, managed = false) {
   const [view, setView] = useState<View>();
   const [history] = useState(inventoryComparison);
   const [tick, update] = useState(0);
@@ -95,12 +95,12 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
   useLayoutEffect(() => {
     history.check(scope);
     if (!visible) { cancel(); setView(undefined); }
-    else if (active.current && active.current.dedicated !== compare) invalidate('unknown');
+    else if (active.current && (active.current.dedicated !== compare || active.current.managed !== managed)) invalidate('unknown');
     else if (active.current && active.current.key !== key) {
       if (scope && !active.current.loading) { cancel(); setView({state:'unknown'}); }
       else invalidate(connected ? 'unknown' : 'lost');
     }
-  }, [visible, connected, compare, key, scope, history, cancel, invalidate]);
+  }, [visible, connected, compare, managed, key, scope, history, cancel, invalidate]);
   useLayoutEffect(() => {
     if (!scope) return;
     const left = history.expiresIn();
@@ -129,7 +129,7 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     if (!key || document.hidden) { history.clear(); setView({ state: connected ? 'unknown' : 'lost' }); return; }
     const queried = Date.now(), start = performance.now();
     if (scope) history.begin(scope, queried, start);
-    const request: Request = { key, dedicated: compare, loading: true, controller: new AbortController(), timeout: window.setTimeout(() => {
+    const request: Request = { key, dedicated: compare, managed, loading: true, controller: new AbortController(), timeout: window.setTimeout(() => {
       if (active.current === request) invalidate('expired');
     }, lifetime) };
     active.current = request;
@@ -137,7 +137,7 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     try {
       const result = await api.inventory(request.controller.signal);
       if (active.current !== request) return;
-      const snapshot = inventorySnapshot(result, key, compare);
+      const snapshot = inventorySnapshot(result, key, compare, managed);
       if (active.current !== request) return;
       if (document.hidden || Date.now() - queried >= lifetime || performance.now() - start >= lifetime) invalidate('expired');
       else if (!snapshot) invalidate('unknown');
@@ -155,7 +155,7 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
   const total = view?.state === 'complete' && active.current?.key === key && key
     ? view.items.reduce((sum, row) => sum + row.count, 0) : undefined;
   const changes = scope && total !== undefined ? history.changes() : undefined;
-  return { view, total, load, close, invalidate, check, changes };
+  return { view, total, load, close, invalidate, check, changes, managed: compare && managed };
 }
 
 const names = new Map<string, [string, string]>([
@@ -173,6 +173,7 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
   const { view, close, load, changes } = inventory;
   const tr = (cn: string, en: string) => zh ? cn : en;
   const equipment = view?.state === 'complete' ? view.equipment : undefined;
+  const vitalsTitle = tr('最近收到的生命/饥饿值（非实时）','Last received health and hunger (not live)');
   const equipmentTitle = tr('装备槽和副手槽','Equipment and offhand slots');
   const labels = { head:tr('头部槽','Head slot'), chest:tr('胸部槽','Chest slot'), legs:tr('腿部槽','Legs slot'), feet:tr('脚部槽','Feet slot'), offhand:tr('副手槽','Offhand slot') };
   const messages = {
@@ -197,6 +198,11 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
       <p role="status">{view.state === 'complete'
         ? <>{tr('上次核验快照 · 查询时间 ', 'Last verified snapshot · Queried at ')}<time dateTime={new Date(view.queried).toISOString()}>{new Date(view.queried).toLocaleTimeString(zh ? 'zh-CN' : 'en')}</time>{!view.items.length && tr(' · 背包为空', ' · Inventory is empty')}</>
         : messages[view.state]}</p>
+      {inventory.managed && view.state === 'complete' && equipment && <section className="vitals" aria-label={vitalsTitle}>
+        <strong>{vitalsTitle}</strong>
+        <div className="kv-row"><span className="kv-key">{tr('生命值','Health')}</span><span className="kv-value">{view.vitals?.health ?? tr('未知','Unknown')}</span></div>
+        <div className="kv-row"><span className="kv-key">{tr('饥饿值','Hunger')}</span><span className="kv-value">{view.vitals?.food ?? tr('未知','Unknown')}</span></div>
+      </section>}
       {equipment && <section className="equipment" aria-label={equipmentTitle}>
         <strong>{equipmentTitle}</strong>
         <p className="muted">{tr('物品已计入清单，无需重复相加。','Already included in the inventory counts. Do not add twice.')}</p>

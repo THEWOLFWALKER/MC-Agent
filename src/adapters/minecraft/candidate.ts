@@ -13,6 +13,7 @@ import type { BodyAdapter, BodyPort, ObservedCell, WorldObservation } from '../.
 import type { Binding } from '../../motor/observation-authority.js';
 import { CraftingWindow } from './crafting-window.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
+import { PlayerVitals } from './player-vitals.js';
 import { DropEvidence, expectedDrop, samePoint, selectTarget, adjacentExposure, aimDirection } from './harvest.js';
 import { approach, approachTarget, clearPath, terrain, walkCell, footing } from './step.js';
 import { Commission, type DirtOncePort } from './commission.js';
@@ -65,7 +66,8 @@ export function isCommissionPort(port:unknown,body:object,adapter:object):boolea
   const s=port && typeof port==='object' ? ports.get(port) : undefined;
   return !!s && s.body===body && s.adapter===adapter && sessions.get(body)===s && sessions.get(adapter)===s;
 }
-const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList; crafting: ReturnType<CraftingWindow['summary']> }>();
+const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList; crafting: ReturnType<CraftingWindow['summary']>;
+  vitals?: () => ReturnType<PlayerVitals['read']> }>();
 export function approvedMinecraft(body?: object, adapter?: object) {
   const s = body && sessions.get(body);
   return !!s && (!adapter || s.body === body && s.adapter === adapter);
@@ -81,6 +83,14 @@ export function minecraftBinding(frame: WorldObservation, body?: BodyPort, conte
 }
 export function minecraftInventory(frame: WorldObservation) {
   return minecraftBinding(frame) && samples.get(frame)?.slots;
+}
+export function minecraftVitals(frame: WorldObservation): Readonly<{ health: 20; food: number }> | undefined {
+  const sample = samples.get(frame);
+  if (!sample?.vitals || sample.session.currentRevision() !== frame.revision) return;
+  // Observe a lost entity or a diverged mirror even if the same change closes
+  // the general readiness gate. Restoring defaults cannot revive that evidence.
+  const value = sample.vitals();
+  if (value && minecraftBinding(frame) && sample.session.currentRevision() === frame.revision) return value;
 }
 // A diagnostic of an original, still-current frame, not a WorldObservation
 // craftInventory capability. Never re-read live slots into an earlier sample.
@@ -111,6 +121,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     worldGenerationId: world, dimension: 'minecraft:overworld', connectionEpoch: randomUUID(), bodyEpoch: randomUUID() });
   const binding = Object.freeze({ context: bodyContextKey(context), observer: Object.freeze({}), id: randomUUID() });
   const inventory = new PlayerInventory(id => data.items[id]?.name);
+  let vitals: PlayerVitals | undefined;
   const tools = mode && new CommissionInventory(id => data.items[id]?.name);
   let commission: Commission | undefined;
   const crafting = new CraftingWindow(id => data.items[id]?.name);
@@ -158,7 +169,9 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
         check(entity === undefined && Number.isInteger(p.entityId) && p.worldState.name === context.dimension
           && p.worldState.gamemode === 'survival' && !p.isHardcore, 'world');
         entity = p.entityId;
+        if (identified) vitals = new PlayerVitals(p.entityId, bot);
       } else if (identified && entity !== undefined) crafting.accept(name, p);
+      vitals?.packet(name, p, clock.now());
       if (name === 'window_items') inventory.reset(p);
       if (name === 'set_slot') inventory.update(p);
       if (tools && identified && entity!==undefined) {
@@ -177,7 +190,11 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     && bot.version === '26.1' && bot.protocolVersion === 775 && bot.game?.gameMode === 'survival' && bot.game.dimension === 'overworld'
     && !bot.currentWindow && !!inventory.read() && !bot.entity.isInWater && !bot.entity.isInLava
     && bot.food >= 12 && bot.health === 20 && clock.now() - lastWire <= 2000 && worldRevision > 0;
-  const ready = () => connected() && bot.entity.onGround === true;
+  const ready = () => {
+    const ok = connected() && bot.entity.onGround === true;
+    vitals?.checkObserved(clock.now());
+    return ok;
+  };
   async function shutdown() {
     invalidate(); if (ended) return;
     const end = once(bot, 'end', { signal: AbortSignal.timeout(2000) });
@@ -215,7 +232,10 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       freshness: 'current', gap: false, worldRevision: String(worldRevision), revision: String(revision), observedAt: clock.now(),
       threeDimensional: true, coordinateMapping: 'world-xyz', cells: frozenCells(cells), bindingGeneration: binding.id,
       inventoryEvidence: Object.freeze({ evidence: 'complete', count: quantity(slots) }), lastCommandId });
-    samples.set(frame, { session, slots, crafting: crafting.summary() }); return current = frame;
+    const value = vitals?.read(frame.observedAt);
+    samples.set(frame, { session, slots, crafting: crafting.summary(),
+      ...(value && { vitals: () => vitals?.read(clock.now()) === value ? value : undefined }) });
+    return current = frame;
   }
   const deny = (): never => { throw Error('candidate-operation-unavailable'); };
   function safe(walking = false) {
