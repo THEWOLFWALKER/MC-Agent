@@ -3,7 +3,7 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { inspect, settings } from './candidate.mjs';
 import { labBundle } from './lab-bundle.mjs';
-import { reserveJoin, selectFace } from './face.mjs';
+import { reserveJoin, selectFace, joinReadiness } from './face.mjs';
 import { capture, settled } from './wire.mjs';
 
 const check=(ok,reason)=>{if(!ok)throw Error(reason);};
@@ -26,12 +26,17 @@ export async function agentField({root,port,log,reserve,query,permission}) {
   process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
   let wire,spawned=false,identified=false,positioned=false,closing=false,ended=false,issued=false,stopped=false;
   const baseline=[];
+  const readiness=joinReadiness();
+  const report=()=>readiness.report({identified,spawned,positioned,grounded:bot.entity?.onGround===true,
+    inventory:baseline.some(([name])=>name==='window_items'),clock:Number.isInteger(bot.time?.timeOfDay)},bot.game?.difficulty);
   for(const name of ['error','death','windowOpen','respawn','kicked'])bot.on(name,cancel);
   bot.on('end',()=>{ended=true;if(!closing)cancel();});
   bot.on('spawn',()=>{if(spawned)cancel();spawned=true;});
   bot.on('forcedMove',()=>{if(positioned)cancel();positioned=true;});
   bot._client.on('packet',(p,meta)=>{
     const name=meta.name;
+    readiness.receive(meta.state,name,p.difficulty);
+    if(readiness.invalid)cancel();
     if(meta.state==='login' && name==='success'){
       if(identified || p.username!==settings.username)cancel();
       identified=true;
@@ -70,10 +75,10 @@ export async function agentField({root,port,log,reserve,query,permission}) {
   };
   try {
     const until=performance.now()+8000;
-    while(!identified || !spawned || !positioned || !bot.entity?.onGround || !baseline.some(([name])=>name==='window_items')
-      || !Number.isInteger(bot.time?.timeOfDay) || !bot.game?.difficulty){
+    while(!report().ready){
       check(performance.now()<until,'join-timeout');await wait(50,undefined,{signal});
     }
+    log({stage:'ready',...report()});
     await still(signal);
     const origin=position().clone();
     const inventory=bot.inventory.items();
@@ -87,13 +92,13 @@ export async function agentField({root,port,log,reserve,query,permission}) {
     for(const [name,p] of baseline)wire.receive(name,p);
     check(wire.ready && bot.registry.blocksByName.red_sand.defaultState===123 && bot.registry.itemsByName.red_sand.id===62,'missing-baseline');
     log({stage:'selection',origin,target,block,entity:wire.player,before,mode:bot.game.gameMode,time:bot.time.timeOfDay,
-      difficulty:bot.game.difficulty,advancing:bot.time.doDaylightCycle});
+      difficulty:report().difficulty,advancing:bot.time.doDaylightCycle});
     const audit=after=>{
       signal.throwIfAborted();
       const day=bot.time.clocks[bot.game.dimension];
       check(wire.ready && bot._client.username===settings.username && bot.entity.id===wire.player && bot.version==='26.1'
         && bot.protocolVersion===775 && bot.game.dimension==='overworld' && bot.game.gameMode==='survival' && !bot.currentWindow
-        && bot.health===20 && bot.game.difficulty==='normal' && bot.time.doDaylightCycle===true
+        && bot.health===20 && report().ready && bot.time.doDaylightCycle===true
         && Number.isFinite(day?.rate) && day.rate>0 && Number.isSafeInteger(day.totalTicks) && day.totalTicks>=0 && day.totalTicks%24000<12500
         && Number.isInteger(bot.time.timeOfDay) && bot.time.timeOfDay>=0 && bot.time.timeOfDay<12500
         && bot.entity.onGround && position().distanceTo(origin)<.025 && clear(),'changed-session');
@@ -137,12 +142,13 @@ export async function agentField({root,port,log,reserve,query,permission}) {
       }});
     audit(true);
   } finally {
+    const gates=report();
     release();closing=true;
     if(!ended)bot.end('lab-stop');
     for(let i=0;i<100 && !ended;i++)await wait(20);
     if(!ended)bot._client.socket?.destroy();
     process.off('SIGTERM',cancel);process.off('SIGINT',cancel);
-    log({stage:'closed',issued,ended,stopped,evidence:wire?.summary(),aborted:signal.aborted});
+    log({stage:'closed',issued,ended,stopped,evidence:wire?.summary(),aborted:signal.aborted,gates});
     check(ended && !signal.aborted,'uncertain-close');
   }
 }

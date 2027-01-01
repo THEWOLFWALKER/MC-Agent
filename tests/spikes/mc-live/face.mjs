@@ -5,6 +5,28 @@ export function reserveJoin(signal,reserve) {
   if (reserve('join')!==true) throw Error('already-joined');
   signal.throwIfAborted();
 }
+
+// Java 26.1 play/difficulty is already decoded by the protocol mapper.
+// The locked plugin indexes an array with that string and can lose it.
+export function joinReadiness() {
+  let seen=false, invalid=false, value;
+  return {
+    receive(phase,name,difficulty) {
+      if(phase!=='play' || name!=='difficulty' || invalid)return;
+      seen=true;
+      value=difficulty;
+      if(value!=='normal')invalid=true;
+    },
+    get invalid(){return invalid;},
+    report({identified,spawned,positioned,grounded,inventory,clock},plugin) {
+      const flags={identified,spawned,positioned,grounded,inventory,clock};
+      const difficultyOK=seen && !invalid && value==='normal' && (plugin===undefined || plugin==='normal');
+      return {...flags,difficultyOK,difficultySeen:seen,difficultyType:typeof value,
+        difficulty:['normal','peaceful','easy','hard'].includes(value)?value:'unknown',
+        ready:difficultyOK && Object.values(flags).every(v=>v===true)};
+    },
+  };
+}
 const solid = name => /^(?:stone|red_sandstone|sandstone|red_sand|dirt|(?:[a-z_]+_)?terracotta)$/.test(name ?? '');
 
 // Deliberately restricted to an already supported stand. No route, jumps,

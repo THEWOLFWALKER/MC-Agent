@@ -1,7 +1,7 @@
 import { it, expect } from 'vitest';
 import { registerObservationProducer } from '../../../src/motor/observation-authority.ts';
 import { SystemClock } from '../../../src/contracts/index.ts';
-import { reserveJoin, selectFace } from './face.mjs';
+import { reserveJoin, selectFace, joinReadiness } from './face.mjs';
 import { capture } from './wire.mjs';
 
 it('production refuses arbitrary real-source registration at runtime', () => {
@@ -12,6 +12,23 @@ it('permission revoked within the join reservation cannot continue to connection
   const ctl=new AbortController();
   expect(()=>reserveJoin(ctl.signal,()=>{ctl.abort(Error('revoked'));return true;})).toThrow('revoked');
   expect(()=>reserveJoin(new AbortController().signal,()=>false)).toThrow('already-joined');
+});
+
+it('requires decoded normal even when the plugin has no difficulty field; wrong phase and silence do not count',()=>{
+  const gate=joinReadiness();
+  const conditions={identified:true,spawned:true,positioned:true,grounded:true,inventory:true,clock:true};
+  expect(gate.report(conditions).ready).toBe(false);
+  gate.receive('configuration','difficulty','normal');
+  expect(gate.report(conditions).ready).toBe(false);
+  gate.receive('play','difficulty','normal');
+  expect(gate.report(conditions)).toMatchObject({ready:true,difficulty:'normal',difficultyType:'string'});
+  for(const name of Object.keys(conditions))expect(gate.report({...conditions,[name]:false})).toMatchObject({ready:false,[name]:false});
+  expect(gate.report(conditions,'hard').ready).toBe(false);
+});
+it.each([2,undefined,null,'easy','hard','peaceful','NORMAL',''])('rejects and latches incompatible difficulty %s',difficulty=>{
+  const gate=joinReadiness();
+  gate.receive('play','difficulty',difficulty);gate.receive('play','difficulty','normal');
+  expect(gate.invalid).toBe(true);
 });
 
 // Pure geometry cases only. No simulated body or game-success test.
