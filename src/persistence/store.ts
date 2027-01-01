@@ -1118,6 +1118,13 @@ export class SQLiteStore {
   }
 
   saveEpisode(episode: { episodeId: string; context: unknown; eventRefs: unknown; summary: unknown; provenance?: unknown; revision?: number }) {
+    // Episodes share the `memory_scope` index with places, so the episode row and its scope index
+    // must commit or roll back together. A mid-transaction scope failure must not leave a durable
+    // half-written episode behind (P5.1). Matches `savePlace`'s immediate transaction boundary.
+    return this.db.transaction(() => this.writeEpisodeAndScope(episode)).immediate();
+  }
+
+  private writeEpisodeAndScope(episode: Parameters<SQLiteStore['saveEpisode']>[0]) {
     // Episodes are scoped like places so the same episode id in another world is a separate record.
     const reuse = episode.context === undefined ? undefined : this.db.prepare('SELECT rowid, revision, provenance_json FROM episodes WHERE episode_id=? AND context=?').get(episode.episodeId, json(episode.context)) as { rowid: number; revision: number; provenance_json?: string } | undefined;
     const timestamp = now();
