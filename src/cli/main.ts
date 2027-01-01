@@ -34,6 +34,7 @@ import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import { readWorkspaceNote } from './workspace-note-input.js';
 import { randomUUID } from 'node:crypto';
 import { WorkspaceConsultIdPrefix, WorkspaceConsultIdSchema } from '../control/dto.js';
+import { validateReadonlyModelOptions, probeReadonlyProvider, redactReadonlyFailure } from '../providers/model-readonly.js';
 
 /**
  * Credentials must never arrive as argv values: they are visible in process listings and shell
@@ -1145,6 +1146,17 @@ export function main(argv = process.argv) {
         console.log(JSON.stringify({ error: redact(error instanceof Error ? error.message : String(error)) }));
         process.exitCode = 1;
       }
+    });
+  program.command('model-readonly')
+    .command('probe')
+    .option('--allow-model-network', 'explicitly allow one model provider probe')
+    .requiredOption('--api-key-file <path>', 'secure external key file; never pass credentials in argv')
+    .action(async (options) => {
+      try {
+        const config = validateReadonlyModelOptions({ allowModelNetwork: options.allowModelNetwork, apiKeyFile: options.apiKeyFile });
+        const summary = await probeReadonlyProvider({ config });
+        console.log(JSON.stringify(summary));
+      } catch (error) { console.error(JSON.stringify({ status: 'failed', error: redactReadonlyFailure(error) })); process.exitCode = 2; }
     });
   program.action(() => { void runDemo(program.opts().db); });
   return program.parseAsync(argv);

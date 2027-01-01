@@ -1,7 +1,7 @@
 import type { ModelMessage, ModelResponse, ModelProvider, ToolCall } from '../scripted/index.js';
 import {
   decodeBytes, MAX_SSE_RESPONSE_BYTES, MAX_TOOL_ARGUMENT_BYTES, parseRetryAfter, parseSSE, parseToolArguments, tokenCount,
-  ProviderError, ProviderRequestRunner, type RetryOptions, SSE_DONE, utf8Bytes, validateResponseStop,
+  ProviderError, ProviderRequestRunner, raceAbort, type RetryOptions, SSE_DONE, utf8Bytes, validateResponseStop,
   type HttpTransport, type StreamChunk,
 } from '../shared.js';
 import { openAIMessages } from '../canonical.js';
@@ -33,7 +33,7 @@ function normalizeTransportError(error: unknown): unknown {
 }
 
 export class FetchTransport implements HttpTransport {
-  constructor(private readonly options: { allowModelNetwork?: boolean; now?: () => number } = {}) {}
+  constructor(private readonly options: { allowModelNetwork?: boolean; now?: () => number; maxResponseBytes?: number; onResponseBytes?: (bytes: number) => void } = {}) {}
   private assertNetworkAllowed() { if (!this.options.allowModelNetwork) throw new ProviderError('model-network-disabled', undefined, undefined, false); }
   private async request(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal): Promise<Response> {
     this.assertNetworkAllowed();
@@ -54,10 +54,33 @@ export class FetchTransport implements HttpTransport {
     Object.defineProperty(error, 'retryAfterMs', { value: retryAfter ? parseRetryAfter(retryAfter, (this.options.now ?? Date.now)()) : undefined });
     throw error;
   }
+  /** Opt-in strict JSON: count bytes before BOM removal or UTF-8 replacement. */
+  private async boundedJson(body: ReadableStream<Uint8Array>, requestedLimit: number, signal?: AbortSignal): Promise<unknown> {
+    const limit = Number.isSafeInteger(requestedLimit) ? Math.min(requestedLimit, MAX_SSE_RESPONSE_BYTES) : MAX_SSE_RESPONSE_BYTES;
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+      while (true) {
+        const next = await (signal ? raceAbort(reader.read(), signal) : reader.read());
+        if (next.done) break;
+        bytes += next.value.byteLength;
+        if (bytes > limit) throw new ProviderError('provider-response-limit');
+        if (next.value.byteLength) chunks.push(next.value);
+      }
+    } catch (error) {
+      void reader.cancel().catch(() => undefined);
+      throw normalizeTransportError(error);
+    } finally { reader.releaseLock(); }
+    this.options.onResponseBytes?.(bytes);
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))) as unknown; }
+    catch { throw new ProviderError('provider-invalid-response'); }
+  }
   async post(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal) {
     const r = await this.request(url, body, headers, signal);
     if (!r.ok) this.responseError(r);
     if (!r.body) throw new ProviderError('provider-invalid-response');
+    if (this.options.maxResponseBytes !== undefined) return this.boundedJson(r.body, this.options.maxResponseBytes, signal);
     let bytes = 0;
     const chunks: string[] = [];
     for await (const chunk of this.read(r.body, signal)) {

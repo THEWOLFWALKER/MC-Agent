@@ -1,0 +1,188 @@
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type BigIntStats } from 'node:fs';
+import { resolve } from 'node:path';
+import * as tls from 'node:tls';
+import { z } from 'zod';
+import { FetchTransport } from './openai/index.js';
+import { ProviderRequestRunner, validateResponseStop, type HttpTransport } from './shared.js';
+
+export const READONLY_PROVIDER = Object.freeze({ provider: 'openai', model: 'deepseek-v4.1-flash-1214', baseUrl: 'https://laneai.dev/v1' } as const);
+export type ReadonlyModelOptions = typeof READONLY_PROVIDER & { allowModelNetwork: true; apiKeyFile: string };
+export const READONLY_PROBE_PROMPT = 'Reply with the single word READY.';
+const MAX_KEY_BYTES = 8192;
+const MAX_RESPONSE_BYTES = 65536;
+const MAX_OUTPUT_TOKENS = 2048;
+const MAX_TIMEOUT_MS = 30_000;
+const insecure = () => new Error('model-api-key-file-insecure');
+
+function checkKey(stat: BigIntStats, uid: bigint) {
+  const mode = stat.mode & 0o7777n;
+  if (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1n || (mode !== 0o600n && mode !== 0o400n)
+    || stat.size > MAX_KEY_BYTES) throw insecure();
+}
+
+/** Pin each parent descriptor so renames cannot swap in a symlink between checks.
+ * Linux procfs supplies the openat equivalent; fail closed where unavailable. */
+function loadKey(path: string) {
+  if (process.platform !== 'linux' || !process.getuid || path.split('/').includes('..')) throw insecure();
+  const uid = BigInt(process.getuid());
+  const names = resolve(path).split('/').slice(1);
+  const file = names.pop();
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const fds: number[] = [];
+  try {
+    let directory = '/';
+    for (const part of ['', ...names]) {
+      const fd = openSync(directory + part, flags | constants.O_DIRECTORY);
+      fds.push(fd);
+      const parent = fstatSync(fd, { bigint: true });
+      // A root-owned sticky ancestor (e.g. /tmp) protects the next owned entry.
+      const stickyRoot = parent.uid === 0n && (parent.mode & 0o1000n) !== 0n;
+      if ((parent.uid !== uid && parent.uid !== 0n) || ((parent.mode & 0o022n) !== 0n && !stickyRoot)) throw insecure();
+      directory = `/proc/self/fd/${fd}/`;
+      if (lstatSync(directory + '.git', { throwIfNoEntry: false })) throw insecure();
+    }
+    const target = directory + file;
+    const before = lstatSync(target, { bigint: true });
+    checkKey(before, uid);
+    const fd = openSync(target, flags);
+    fds.push(fd);
+    const verify = () => {
+      const current = fstatSync(fd, { bigint: true });
+      checkKey(current, uid);
+      if (current.ino !== before.ino || current.dev !== before.dev || current.ctimeNs !== before.ctimeNs) throw insecure();
+    };
+    verify();
+    const bytes = Buffer.alloc(MAX_KEY_BYTES + 1);
+    const length = readSync(fd, bytes);
+    verify();
+    if (BigInt(length) !== before.size) throw insecure();
+    const key = bytes.toString('utf8', 0, length).replace(/\r?\n$/, '');
+    if (!key.trim()) throw new Error('model-api-key-file-empty');
+    if (!/^[\x21-\x7e]+$/.test(key)) throw insecure();
+    return key;
+  } finally {
+    for (const fd of fds.reverse()) closeSync(fd);
+  }
+}
+
+export function readModelKeyFile(path: string): string {
+  if (typeof path !== 'string' || !path.trim()) throw new Error('model-api-key-file-required');
+  try { return loadKey(path); }
+  catch (error) {
+    if (error instanceof Error && error.message === 'model-api-key-file-empty') throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') throw new Error('model-api-key-file-missing');
+    if (code === 'EACCES') throw new Error('model-api-key-file-unreadable');
+    throw insecure();
+  }
+}
+
+type ModelInput = { allowModelNetwork?: boolean; apiKeyFile?: string; model?: string; provider?: string; baseUrl?: string };
+function checkedConfig(input: ModelInput, requirePins: boolean) {
+  if (!input || !Object.hasOwn(input, 'allowModelNetwork') || input.allowModelNetwork !== true) throw new Error('model-network-disabled');
+  const { provider, model, baseUrl, apiKeyFile } = input;
+  if ((requirePins || provider !== undefined) && provider !== READONLY_PROVIDER.provider) throw new Error('model-provider-mismatch');
+  if ((requirePins || model !== undefined) && model !== READONLY_PROVIDER.model) throw new Error('model-id-mismatch');
+  if ((requirePins || baseUrl !== undefined) && baseUrl !== READONLY_PROVIDER.baseUrl) throw new Error('model-base-url-mismatch');
+  if ('apiKey' in input || !Object.hasOwn(input, 'apiKeyFile') || typeof apiKeyFile !== 'string' || !apiKeyFile.trim()) throw new Error('model-api-key-file-required');
+  return { apiKeyFile: resolve(apiKeyFile), key: readModelKeyFile(apiKeyFile) };
+}
+
+/** Return no secret: the send boundary independently opens and validates the file. */
+export function validateReadonlyModelOptions(input: ModelInput): ReadonlyModelOptions {
+  const { apiKeyFile } = checkedConfig(input, false);
+  return Object.freeze({ ...READONLY_PROVIDER, allowModelNetwork: true, apiKeyFile });
+}
+
+function assertSecureNetwork() {
+  const env = process.env;
+  const unsafe = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy',
+    'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_USE_SYSTEM_CA'];
+  // Added in Node 22.15, later than this project's @types/node baseline.
+  const runtime = tls as typeof tls & { getCACertificates?: (kind: 'default') => string[] };
+  const roots = runtime.getCACertificates?.('default');
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0' || env.NODE_USE_ENV_PROXY === '1' || unsafe.some(name => env[name])
+    || /--(?:use-env-proxy|use-openssl-ca|use-system-ca)/.test(`${env.NODE_OPTIONS ?? ''} ${process.execArgv.join(' ')}`)
+    || !roots || roots.length !== tls.rootCertificates.length || roots.some((cert, i) => cert !== tls.rootCertificates[i])) {
+    throw new Error('model-network-insecure');
+  }
+}
+
+export function redactReadonlyFailure(error: unknown): string {
+  const message = error instanceof Error && typeof error.message === 'string' ? error.message : '';
+  if (/^provider-http-\d{3}$/.test(message)) return message;
+  if (message === 'provider-transient-network-error' || error instanceof TypeError) return 'model-provider-network-error';
+  for (const known of [
+    'model-network-disabled', 'model-network-insecure', 'model-provider-not-configured', 'model-provider-network-error',
+    'model-provider-mismatch', 'model-id-mismatch', 'model-base-url-mismatch', 'model-api-key-file-required',
+    'model-api-key-file-insecure', 'model-api-key-file-missing', 'model-api-key-file-empty', 'model-api-key-file-unreadable',
+    'provider-request-deadline', 'provider-request-aborted', 'provider-response-truncated', 'provider-response-unexpected-stop',
+    'provider-stream-truncated', 'provider-stream-no-termination', 'provider-response-limit', 'provider-invalid-response',
+  ]) if (message === known || message.startsWith(`${known}:`)) return known;
+  if (error instanceof Error && error.name === 'AbortError') return 'provider-request-aborted';
+  return 'model-provider-request-failed';
+}
+
+export type ProbeSummary = {
+  status: 'provider-responded';
+  evidenceKind: 'done-offline' | 'unverified-transport';
+  networkEnabled: boolean;
+  provider: 'openai';
+  model: string;
+  endpointHost: string;
+  latencyBucketMs: number;
+  responseBytes: number;
+  responseId?: string;
+  stopReason: 'stop';
+};
+export type ProbeOptions = { config: ReadonlyModelOptions; transport?: HttpTransport; timeoutMs?: number; now?: () => number };
+
+// Inspect the raw envelope: the normal chat decoder discards model, role, ID and extra choices.
+const envelope = z.object({
+  model: z.literal(READONLY_PROVIDER.model), id: z.unknown(), error: z.null().optional(),
+  usage: z.object({ completion_tokens: z.number().int().nonnegative().max(MAX_OUTPUT_TOKENS).optional() }).nullish(),
+  choices: z.tuple([z.object({
+    finish_reason: z.string(),
+    message: z.object({ role: z.literal('assistant'), content: z.string(), tool_calls: z.tuple([]).nullish(),
+      function_call: z.null().optional(), refusal: z.null().optional() }),
+  })]),
+});
+const safeId = /^(?:chatcmpl-[a-zA-Z0-9]{8,96}|[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12})$/;
+
+/** Single POST, no game or tools. An injected transport never receives the key or counts as network evidence. */
+export async function probeReadonlyProvider(options: ProbeOptions): Promise<ProbeSummary> {
+  try {
+    const { config, transport: injected, timeoutMs = MAX_TIMEOUT_MS, now = Date.now } = options;
+    const { key } = checkedConfig(config, true);
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error('provider-request-deadline');
+    const timeout = Math.min(timeoutMs, MAX_TIMEOUT_MS);
+    const started = now();
+    const networkEnabled = injected === undefined;
+    if (networkEnabled) assertSecureNetwork();
+    else if (typeof injected?.post !== 'function') throw new Error('model-provider-not-configured');
+    let bytes = 0;
+    const transport = injected ?? new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES, onResponseBytes: n => { bytes = n; } });
+    const { baseUrl, model, provider } = READONLY_PROVIDER;
+    const runner = new ProviderRequestRunner({ timeoutMs: timeout, maxRetriesPerRequest: 0 });
+    const raw = await runner.run(signal => transport.post(`${baseUrl}/chat/completions`, {
+      model, messages: [{ role: 'user', content: READONLY_PROBE_PROMPT }], tools: [], max_tokens: MAX_OUTPUT_TOKENS,
+    }, networkEnabled ? { authorization: `Bearer ${key}` } : {}, signal));
+    if (!networkEnabled) bytes = Buffer.byteLength(JSON.stringify(raw) ?? '');
+    if (bytes > MAX_RESPONSE_BYTES) throw new Error('provider-response-limit');
+    const parsed = envelope.safeParse(raw);
+    if (!parsed.success) throw new Error('provider-invalid-response');
+    const { id, choices: [choice] } = parsed.data;
+    validateResponseStop(choice.finish_reason, new Set(['stop']), 'openai');
+    if (choice.message.content !== 'READY') throw new Error('provider-invalid-response');
+    const latency = now() - started;
+    return {
+      status: 'provider-responded', evidenceKind: networkEnabled ? 'unverified-transport' : 'done-offline', networkEnabled,
+      provider, model, endpointHost: new URL(baseUrl).host, latencyBucketMs: Math.max(0, Math.round(latency / 100) * 100),
+      responseBytes: bytes, stopReason: 'stop',
+      ...(typeof id === 'string' && safeId.test(id) && !id.includes(key) ? { responseId: id } : {}),
+    };
+  } catch (error) {
+    const code = redactReadonlyFailure(error);
+    throw new Error(code === 'provider-request-deadline' ? 'provider-request-aborted' : code);
+  }
+}
