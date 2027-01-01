@@ -68,7 +68,8 @@ export class ControlService {
   private readonly workspaceIds = new Set<string>();
   private readonly workspaceCancelIds = new Set<string>();
   private readonly workspaceRuns = new Map<string, AbortController>();
-  private pausing = false;
+  private pausesInFlight = 0;
+  private get pausing() { return this.pausesInFlight > 0; }
   private stopping = false;
   private quitting = false;
   private attached?: RuntimeAssembly;
@@ -719,41 +720,50 @@ export class ControlService {
         // Abort first so the pausing event precedes any command receipt that reflects the abort.
         // Stop/quit is terminal: a later pause must not clear `stopping`, or a replay of resume
         // could reopen a runtime whose scheduler and body were already shut down.
-        this.abortActive(); this.paused = true; this.pausing = true;
-        const retired = this.invalidateModelCheckpoints();
-        // Pause reaches the real scheduler and skill lifecycle, not just a control flag.
-        try { this.runtime.scheduler.pause(); } catch { /* scheduler already stopped */ }
-        try { this.runtime.lifecycle.humanControl('pause'); } catch { /* lifecycle already terminal */ }
-        let settled = false;
+        this.pausesInFlight++;
         try {
+          this.abortActive(); this.paused = true;
+          const retired = this.invalidateModelCheckpoints();
+          // Pause reaches the real scheduler and skill lifecycle, not just a control flag.
+          try { this.runtime.scheduler.pause(); } catch { /* scheduler already stopped */ }
+          try { this.runtime.lifecycle.humanControl('pause'); } catch { /* lifecycle already terminal */ }
           if (this.runtime.runtimeProfile === 'client-offline') await this.runtime.bridgeService?.revokeControl('operator-pause');
           // Abort the runs that already started and cancel their executions so paused means every
           // in-flight write has stopped, not merely that new ones are refused.
           await this.cancelActiveExecutions();
-          settled = await this.settled([
+          const settled = await this.settled([
             ...this.activeExcept(claimKey), this.runtime.whenActionsSettle(),
           ]);
-        } finally { this.pausing = false; }
-        const releaseUncertain = this.runtime.bridgeService?.status().shutdown.releaseUncertain === true;
-        const complete = settled && !releaseUncertain && retired;
-        this.runtime.session.events.publish('runtime.pausing', { settled, releaseUncertain }, true);
-        return { requestId: request.requestId, command: request.command, state: complete ? 'terminal' : 'unknown',
-          ...(complete ? {} : { code: !retired ? 'model-checkpoint-invalidation-failed' : releaseUncertain ? 'input-release-unverified' : 'execution-settlement-timeout' }),
-          result: { paused: true, settled, releaseUncertain }, payloadHash: '' };
+          const releaseUncertain = this.runtime.bridgeService?.status().shutdown.releaseUncertain === true;
+          const complete = settled && !releaseUncertain && retired;
+          this.runtime.session.events.publish('runtime.pausing', { settled, releaseUncertain }, true);
+          return { requestId: request.requestId, command: request.command, state: complete ? 'terminal' : 'unknown',
+            ...(complete ? {} : { code: !retired ? 'model-checkpoint-invalidation-failed' : releaseUncertain ? 'input-release-unverified' : 'execution-settlement-timeout' }),
+            result: { paused: true, settled, releaseUncertain }, payloadHash: '' };
+        } finally { this.pausesInFlight--; }
       }
       case 'resume': {
         // A stop/quit that already landed wins: resume must not clear the paused/stopping state.
         if (this.closed || this.stopping || this.quitting) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'stopping', result: { paused: true, stopping: true }, payloadHash: '' };
+        if (this.pausing) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'pause-in-progress', payloadHash: '' };
+        const admitted = this.abortSignal;
         // Resume is a fresh admission decision. If the previous session failed, re-verify it
         // through the session recovery path rather than claiming the runtime is healthy.
         if (this.runtime.session.state === 'recoverable-failure' || this.runtime.session.state === 'suspended'
           || this.runtime.sessionSupervisor.state === 'disconnected') {
           try { await this.runtime.recover(); }
-          catch (error) { return { requestId: request.requestId, command: request.command, state: 'rejected', code: error instanceof Error ? error.message : String(error), result: { paused: true, session: this.runtime.session.state }, payloadHash: '' }; }
+          catch (error) {
+            // Disconnect is not a pause. Rejection neither applies nor lifts an operator pause.
+            return { requestId: request.requestId, command: request.command, state: 'rejected', code: error instanceof Error ? error.message : String(error),
+              result: { paused: this.paused, session: this.runtime.session.state }, payloadHash: '' };
+          }
         }
         if (this.stopping) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'stopping', payloadHash: '' };
+        // Recovery can outlive even the operator pause's settlement deadline.
+        // A fresh connection is not permission to undo a later interruption.
+        if (admitted.aborted) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'pause-superseded-resume', payloadHash: '' };
         this.runtime.scheduler.resume();
-        this.paused = false; this.pausing = false;
+        this.paused = false;
         this.runtime.scheduler.wake('runtime-resumed');
         return { requestId: request.requestId, command: request.command, state: 'terminal', result: { paused: false, session: this.runtime.session.state, schedulerPaused: this.runtime.scheduler.pausedValue }, payloadHash: '' };
       }

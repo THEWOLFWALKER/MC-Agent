@@ -117,6 +117,134 @@ describe('A01-A05 autonomous modules', () => {
     expect(adapter.observe).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('reports the actual pause state after a failed resume (paused=%s)', async paused => {
+    const bridge = new FakeClientBridge();
+    const connect = vi.fn(async () => undefined).mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('fixture-offline'));
+    const runtime = createRuntime({ bridge, autoReconnect: false, clientLifecycle: {
+      connect, async disconnect() {}, async observe() { return { context: bridge.context }; },
+    } });
+    try {
+      await runtime.start();
+      if (paused) await runtime.control.command({ requestId: 'pause-first', command: 'pause', payload: {} });
+      runtime.sessionSupervisor.invalidate();
+      expect(runtime.control.status().paused).toBe(paused);
+      const receipt = await runtime.control.command({ requestId: 'failed-resume', command: 'resume', payload: {} });
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(runtime.control.status()).toMatchObject({ paused, session: { clientState: 'disconnected' } });
+      expect(runtime.scheduler.pausedValue).toBe(paused);
+      expect(runtime.observationAvailable()).toBe(false);
+      expect(receipt).toMatchObject({ state: 'rejected', code: 'fixture-offline', result: { paused } });
+    } finally { await runtime.close(); }
+  });
+
+  it.each(['running', 'paused', 'past deadline'])('a newer pause wins while resume reconnects: %s', async mode => {
+    const bridge = new FakeClientBridge(12, { context: { accountId: 'pause-fixture' } });
+    const send = vi.spyOn(bridge, 'dispatchChat');
+    const complete = vi.fn(async (): Promise<ModelResponse> => ({ stopReason: 'end_turn' }));
+    complete.mockResolvedValueOnce({ stopReason: 'tool_calls', toolCalls: [{ id: 'synthetic', name: 'send_chat', arguments: '{"text":"fixture"}' }] });
+    let begin!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const connect = vi.fn(async () => {}).mockImplementationOnce(async () => {}).mockImplementationOnce(async () => { begin(); await blocked; bridge.context.connectionEpoch = 'reconnected'; });
+    const runtime = createRuntime({ bridge, provider: { complete, cancel: () => {} }, autoReconnect: false, clientLifecycle: {
+      connect, async disconnect() {}, async observe() { return { context: bridge.context }; },
+    } });
+    const command = (requestId: string, command: string) => runtime.control.command({ requestId, command, payload: {} });
+    try {
+      await runtime.start();
+      if (mode === 'paused') await command('first', 'pause');
+      runtime.sessionSupervisor.invalidate();
+      const resume = command('old', 'resume');
+      await started;
+      const goal = await runtime.control.command({ requestId: 'fixture-goal', command: 'goal.set', payload: { goalId: 'fixture', text: 'say hello' } });
+      expect(goal.state).toBe('terminal');
+      const pause = command('new', 'pause');
+      expect(runtime.control.pausedValue).toBe(true);
+      if (mode === 'past deadline') expect((await pause).state).toBe('unknown');
+      release();
+      const [earlier, later] = await Promise.all([resume, pause]);
+      expect(later).toMatchObject({ state: mode === 'past deadline' ? 'unknown' : 'terminal', result: { paused: true } });
+      await runtime.scheduler.flush();
+      await runtime.loop.whenIdle();
+      expect(send).not.toHaveBeenCalled();
+      expect(complete).not.toHaveBeenCalled();
+      expect(runtime.store.listEffects()).toHaveLength(0);
+      expect(runtime.control.status().paused).toBe(true);
+      expect(runtime.scheduler.pausedValue).toBe(true);
+      expect(earlier).toMatchObject({ state: 'rejected', code: 'pause-superseded-resume' });
+      expect(runtime.sessionSupervisor.state).toBe('ready');
+      expect(await command('old', 'resume')).toEqual(earlier);
+      expect(runtime.scheduler.pausedValue).toBe(true);
+      expect(runtime.control.pausedValue).toBe(true);
+      expect((await command('fresh', 'resume')).state).toBe('terminal');
+      expect(runtime.control.status().paused).toBe(false);
+      await runtime.scheduler.flush();
+      await runtime.loop.whenIdle();
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally { release(); await runtime.close(); }
+  });
+
+  it('rejects new resumes until both overlapping pauses finish draining', async () => {
+    const runtime = createRuntime({ bridge: new FakeClientBridge() });
+    const gate = () => {
+      let enter!: () => void, release!: () => void;
+      const started = new Promise<void>(resolve => { enter = resolve; });
+      const blocked = new Promise<void>(resolve => { release = resolve; });
+      return { started, release, settle: () => { enter(); return blocked; } };
+    };
+    const a = gate(), b = gate();
+    const command = (requestId: string, command: string) => runtime.control.command({ requestId, command, payload: {} });
+    try {
+      await runtime.start();
+      vi.spyOn(runtime, 'whenActionsSettle').mockImplementationOnce(a.settle).mockImplementationOnce(b.settle);
+      const reopen = vi.spyOn(runtime.scheduler, 'resume');
+      const first = command('p1', 'pause');
+      await a.started;
+      const denied = { state: 'rejected', code: 'pause-in-progress' };
+      expect(await command('r1', 'resume')).toMatchObject(denied);
+      const second = command('p2', 'pause');
+      await b.started;
+      a.release();
+      expect((await first).state).toBe('terminal');
+      expect(await command('r2', 'resume')).toMatchObject(denied);
+      expect(reopen).not.toHaveBeenCalled();
+      b.release();
+      expect((await second).state).toBe('terminal');
+      expect(runtime.control.pausedValue && runtime.scheduler.pausedValue).toBe(true);
+      expect(await command('r2', 'resume')).toMatchObject(denied);
+      expect((await command('r3', 'resume')).state).toBe('terminal');
+      expect(reopen).toHaveBeenCalledTimes(1);
+    } finally { a.release(); b.release(); await runtime.close(); }
+  });
+
+  it.each(['stop', 'quit'])('keeps %s terminal across a late successful connection', async terminal => {
+    const bridge = new FakeClientBridge(12, { context: { accountId: 'stop-fixture' } });
+    let begin!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const connect = vi.fn(async () => {}).mockImplementationOnce(async () => {}).mockImplementationOnce(async () => {
+      begin(); await blocked; bridge.context.connectionEpoch = 'new-connection';
+    });
+    const runtime = createRuntime({ bridge, autoReconnect: false, clientLifecycle: {
+      connect, async disconnect() {}, async observe() { return { context: bridge.context }; },
+    } });
+    try {
+      await runtime.start();
+      const reopen = vi.spyOn(runtime.scheduler, 'resume');
+      runtime.sessionSupervisor.invalidate();
+      const old = runtime.control.command({ requestId: 'old', command: 'resume', payload: {} });
+      await started;
+      const stopping = runtime.control.command({ requestId: 'later', command: terminal, payload: {} });
+      expect(runtime.control.stoppingValue).toBe(true);
+      release();
+      expect((await old).state).toBe('rejected');
+      await stopping;
+      expect(reopen).not.toHaveBeenCalled();
+      expect(runtime.scheduler.stoppedValue).toBe(true);
+      expect(runtime.control.pausedValue).toBe(true);
+    } finally { release(); await runtime.close(); }
+  });
+
   it('keeps the runtime available for diagnosis and retries a failed first connection', async () => {
     const bridge = new FakeClientBridge();
     const connect = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('fixture-upstream-unavailable'));
