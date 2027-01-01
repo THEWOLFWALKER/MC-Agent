@@ -9,8 +9,8 @@ import { createHash } from 'node:crypto';
 
 export const pins=Object.freeze(['MCowBQYDK2VwAyEAr8LyjpWNPbdBtL+Mji/bymgd1ed50iMTk2UfWwhNrUY=',
   'MCowBQYDK2VwAyEAIRWs0KteFei3/pDKNiFStjffzawM/yzELxNAJiDcgE0=',
-  'MCowBQYDK2VwAyEAuiSaoxekacjl6yu+cWTbJXsdlBj5bGyFTJLkcWvBoQo=',
-  'MCowBQYDK2VwAyEA5oObNJ6DTUcRkONuT0fLVYvK+DrmgiPg9NBquXwUHDI=']);
+  'MCowBQYDK2VwAyEAUndI+09t/vGpawnj6ZmptfCN8DpY0OVdOzjJKbrUzR4=',
+  'MCowBQYDK2VwAyEAZRhZqMnGF5MpEcZcPwFpl1dtzRxkY6FOq2FhiFnHG70=']);
 export async function labBundle(index=0){
   if(!Number.isSafeInteger(index))throw Error('lab-round');
   const pin=pins[index];
