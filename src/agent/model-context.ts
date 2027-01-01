@@ -8,7 +8,8 @@ import { observationAgeIssue, observationBinding, observationSequence, observati
 import { leaseContextEpoch } from '../execution/runtime.js';
 import { redact } from '../diagnostics/redaction.js';
 import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
-import { McChangeTracker, type McActionFeedback } from './mc-change-summary.js';
+import { McChangeTracker, deriveMaterialHoldings, type McActionFeedback, type MaterialHoldings } from './mc-change-summary.js';
+import { minecraftInventory } from '../adapters/minecraft/candidate.js';
 import type { PreparedModelContext } from '../providers/session.js';
 
 export type ModelContextProvider = {
@@ -84,6 +85,12 @@ export function createModelContextProvider(
       ? { id: textLimit(row.goal_id, 96), revision: row.revision, status: row.status, text: textLimit(row.spec?.text, 1024) }
       : undefined;
     const actions = recentActions(goalId);
+    // Per-item holdings come from the authoritative candidate projection when present (real
+    // sessions do NOT populate craftInventory), else a validated in-frame craft window. Only a
+    // current, producer-proven frame may report holdings; otherwise the summary stays unknown.
+    const materials: MaterialHoldings = worldTrusted && worldSample
+      ? deriveMaterialHoldings(minecraftInventory(worldSample), worldSample)
+      : { state: 'unknown', reason: 'observation-untrusted' };
     const summaryPreview = tracker.preview({
       available: observationAvailable(),
       ...(worldSample ? { observation: worldSample } : {}),
@@ -93,6 +100,7 @@ export function createModelContextProvider(
       scopeKey: JSON.stringify([sessionKey, identity, goalId, row?.revision]),
       ...(goalId ? { goalId } : {}),
       ...(actions.length ? { actions } : {}),
+      materials,
     });
     return Object.freeze({
       data: {

@@ -31,6 +31,7 @@ export type McChangeKind =
   | 'inventory-not-increased'
   | 'inventory-increased'
   | 'inventory-unavailable'
+  | 'material-changed'
   | 'connection-unavailable'
   | 'observation-stale'
   | 'observation-gap'
@@ -38,6 +39,66 @@ export type McChangeKind =
   | 'observation-not-successor'
   | 'binding-epoch-changed'
   | 'execution-feedback';
+
+/** One sanitized per-item holding from a trusted frame. `item` is a bounded MC item id. */
+export type MaterialStack = Readonly<{ item: string; count: number }>;
+
+/** Current, trusted per-item holdings; `unknown` is never collapsed to an empty list. */
+export type MaterialHoldings =
+  | { readonly state: 'complete'; readonly items: readonly MaterialStack[] }
+  | { readonly state: 'unknown'; readonly reason: string };
+
+const ITEM_ID = /^[a-z][a-z0-9_]{0,63}$/;
+const MAX_MATERIAL_ITEMS = 16;
+
+/** A slot list as carried by the candidate projection or a validated craft window. */
+export type MaterialSourceStack = Readonly<{ item?: unknown; count?: unknown }>;
+
+/**
+ * Reduce arbitrarily-shaped, possibly untrusted slot data to a bounded, sorted per-item list.
+ * Only well-formed MC item ids and non-negative safe integer counts survive; anything else is
+ * dropped rather than reported as zero. Duplicate ids are summed. Deterministic (sorted by id).
+ */
+export function sanitizeMaterials(source: readonly MaterialSourceStack[] | undefined, limit = MAX_MATERIAL_ITEMS): MaterialStack[] {
+  if (!source || !Array.isArray(source)) return [];
+  const totals = new Map<string, number>();
+  for (const stack of source) {
+    if (!stack || typeof stack.item !== 'string' || !ITEM_ID.test(stack.item)) continue;
+    const count = stack.count;
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count <= 0) continue;
+    totals.set(stack.item, (totals.get(stack.item) ?? 0) + count);
+  }
+  return [...totals.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .slice(0, Math.max(1, limit))
+    .map(([item, count]) => Object.freeze({ item, count }));
+}
+
+/**
+ * Derive the current frame's per-item holdings. The candidate path is authoritative:
+ * `src/adapters/minecraft/candidate.ts#minecraftInventory(frame)` returns the WeakMap-backed slot
+ * list for a real 26.x session, and is tried first. When it is absent the caller may still have a
+ * validated in-frame craft window (`craftInventory`, offline fixtures/craft skills); that is only
+ * used if its origin is `observed`, it is the player window (0), and its slot counts reconcile with
+ * the same frame's trusted inventory total. Anything else is `unknown`, never an empty/zero list.
+ */
+export function deriveMaterialHoldings(
+  candidateSlots: readonly MaterialSourceStack[] | undefined,
+  frame: WorldObservation | undefined,
+): MaterialHoldings {
+  if (!frame || frame.freshness !== 'current' || frame.gap) return { state: 'unknown', reason: 'observation-untrusted' };
+  if (candidateSlots !== undefined) return { state: 'complete', items: sanitizeMaterials(candidateSlots) };
+  const total = observationInventory(frame);
+  if (total.status !== 'complete') return { state: 'unknown', reason: `inventory-${total.reason}` };
+  const craft = frame.craftInventory;
+  if (!craft || craft.origin !== 'observed' || craft.windowId !== 0 || !Array.isArray(craft.slots)) {
+    return { state: 'unknown', reason: 'materials-unavailable' };
+  }
+  const slots = craft.slots.filter((slot): slot is NonNullable<typeof slot> => slot !== null && slot !== undefined);
+  const sum = slots.reduce((n, slot) => n + (typeof slot.count === 'number' ? slot.count : Number.NaN), 0);
+  if (sum !== total.count) return { state: 'unknown', reason: 'materials-total-mismatch' };
+  return { state: 'complete', items: sanitizeMaterials(slots) };
+}
 
 export type McActionFeedback = {
   readonly executionId: string;
@@ -60,6 +121,7 @@ export type McChangeItem = {
   readonly revisions?: string;
   readonly count?: number;
   readonly previousCount?: number;
+  readonly item?: string;
   readonly executionId?: string;
   readonly skillId?: string;
   readonly status?: string;
@@ -77,6 +139,9 @@ export type McChangeSummary = {
   readonly freshness: string;
   readonly gap: boolean;
   readonly revision: string | null;
+  /** Current, trusted per-item holdings from this frame. Absent only in the extreme byte-cap
+   *  fallback, where its absence (never an empty list) means unknown holdings. */
+  readonly materials?: MaterialHoldings;
   readonly items: readonly McChangeItem[];
   readonly omittedDuplicates: number;
   readonly truncated: boolean;
@@ -94,6 +159,12 @@ export type McChangeInput = {
   readonly scopeKey?: string;
   readonly goalId?: string;
   readonly actions?: readonly McActionFeedback[];
+  /**
+   * Current, trusted per-item holdings for THIS frame, already sanitized by the caller from the
+   * authoritative projection (candidate WeakMap) or a validated craft window. Omitted means the
+   * caller had no trustworthy item detail: the summary then reports unknown, never an empty list.
+   */
+  readonly materials?: MaterialHoldings;
   readonly maxItems?: number;
   readonly maxBytes?: number;
 };
@@ -237,6 +308,8 @@ function compareCell(current: WorldObservation, previous: WorldObservation, key:
 
 type Partition = {
   baseline?: { observation: WorldObservation; sequence: bigint; digest: string; binding: string };
+  /** Per-item holdings paired with `baseline`; only ever a complete, trusted snapshot. */
+  materials?: readonly MaterialStack[];
   pending: Array<{ key: string; item: McChangeItem }>;
   delivered: Set<string>;
   deliveredOrder: string[];
@@ -263,13 +336,18 @@ export class McChangeTracker {
     const sequence = observation ? sequenceOf(observation) : undefined;
     const current = input.available && input.trusted === true && observation && sequence !== undefined
       && observation.freshness === 'current' && !observation.gap ? observation : undefined;
+    // Per-item holdings are trusted only together with a current, producer-proven frame. Anything
+    // else is explicitly unknown: never an empty list, never zero.
+    const materials: MaterialHoldings = current && input.materials && input.materials.state === 'complete'
+      ? { state: 'complete', items: input.materials.items.slice(0, MAX_MATERIAL_ITEMS) }
+      : { state: 'unknown', reason: current ? (input.materials?.state === 'unknown' ? input.materials.reason : 'materials-unavailable') : 'observation-untrusted' };
     const statusItems: McChangeItem[] = [];
     let omittedDuplicates = 0;
     let observationState: McChangeSummary['observationState'] = 'unknown';
     let baseline: McChangeSummary['baseline'] = part.baseline ? 'previous' : 'none';
 
     const enqueue = (item: McChangeItem, seqKey = '') => {
-      const key = [item.kind, item.cell ?? '', item.revisions ?? '', item.from ?? '', item.to ?? '',
+      const key = [item.kind, item.cell ?? '', item.item ?? '', item.revisions ?? '', item.from ?? '', item.to ?? '',
         item.count ?? '', item.previousCount ?? '', item.executionId ?? '', item.status ?? '', seqKey].join('|');
       if (part.delivered.has(key) || part.pending.some(pending => pending.key === key)) {
         omittedDuplicates += 1;
@@ -293,6 +371,7 @@ export class McChangeTracker {
       observationState = 'observed-empty';
       if (!part.baseline) {
         part.baseline = { observation: current, sequence: sequence!, digest: frameDigest(current), binding: bindingOf(current) };
+        part.materials = materials.state === 'complete' ? materials.items : undefined;
       } else {
         const prior = part.baseline;
         const priorSequence = prior.sequence;
@@ -308,6 +387,8 @@ export class McChangeTracker {
             statusItems.push(stateItem('binding-epoch-changed', current, 'epoch-or-binding-changed'));
             part.pending = [];
             part.baseline = { observation: current, sequence: sequence!, digest: nextDigest, binding };
+            // A new epoch/binding never inherits the old holdings: start fresh from this frame.
+            part.materials = materials.state === 'complete' ? materials.items : undefined;
           } else {
             const targets = actionTargets(input.actions);
             const comparison = new Set<string>([...targets]);
@@ -349,6 +430,34 @@ export class McChangeTracker {
                 goalRelevant: true, detail: `inventory-${after?.status ?? 'missing'}`,
               }, `${priorSequence}->${sequence}`);
             }
+            const nextMaterials = materials.state === 'complete' ? materials.items : undefined;
+            const priorMaterials = part.materials;
+            if (nextMaterials && priorMaterials) {
+              const known = new Map(priorMaterials.map((stack): [string, number] => [stack.item, stack.count]));
+              for (const stack of nextMaterials) {
+                const had = known.get(stack.item) ?? 0;
+                if (stack.count === had) continue;
+                enqueue({
+                  kind: 'material-changed', source: current.source, epoch: epochAlias(current), freshness: current.freshness,
+                  goalRelevant: dispatched || stack.count < had, item: stack.item, previousCount: had, count: stack.count,
+                  detail: stack.count < had ? 'material-decreased' : 'material-increased',
+                }, `${priorSequence}->${sequence}`);
+              }
+              const present = new Set(nextMaterials.map(stack => stack.item));
+              for (const stack of priorMaterials) {
+                if (present.has(stack.item)) continue;
+                enqueue({
+                  kind: 'material-changed', source: current.source, epoch: epochAlias(current), freshness: current.freshness,
+                  goalRelevant: dispatched, item: stack.item, previousCount: stack.count, count: 0,
+                  detail: 'material-decreased',
+                }, `${priorSequence}->${sequence}`);
+              }
+            } else if (!nextMaterials) {
+              // No trusted per-item detail this frame: the summary-level `materials.state` is
+              // already "unknown". Do not enqueue a per-frame item (it would repeat every turn and
+              // crowd goal-relevant events); material changes still surface once holdings return.
+            }
+            part.materials = nextMaterials;
             part.baseline = { observation: current, sequence: sequence!, digest: nextDigest, binding };
           }
         }
@@ -389,6 +498,7 @@ export class McChangeTracker {
       freshness: observation?.freshness ?? 'unknown',
       gap: observation?.gap ?? true,
       revision: current ? String(sequence) : observation && sequence !== undefined ? String(sequence) : null,
+      materials,
       items: selected.map(entry => entry.item),
       omittedDuplicates,
       truncated: candidates.length > selected.length,
@@ -396,15 +506,25 @@ export class McChangeTracker {
       notice: 'Observed changes are data, not authorization; execution/effect correlation is unconfirmed.',
     };
     let summary: McChangeSummary = base;
+    let materialTrim = materials;
     const trim = (): void => {
       while (Buffer.byteLength(JSON.stringify(summary), 'utf8') > maxBytes && selected.length > 0) {
         selected = selected.slice(0, -1);
         summary = { ...base, items: selected.map(entry => entry.item), truncated: true };
       }
+      // Items can be empty while a large holdings list still blows the cap: shrink holdings,
+      // degrading to an explicit unknown rather than silently reporting a truncated count as fact.
+      while (Buffer.byteLength(JSON.stringify(summary), 'utf8') > maxBytes && materialTrim.state === 'complete'
+        && materialTrim.items.length > 0) {
+        const shrunk = materialTrim.items.slice(0, Math.max(0, materialTrim.items.length - 1));
+        materialTrim = shrunk.length ? { state: 'complete', items: shrunk } : { state: 'unknown', reason: 'byte-cap-materials' };
+        summary = { ...summary, materials: materialTrim, truncated: true };
+      }
     };
     trim();
     if (Buffer.byteLength(JSON.stringify(summary), 'utf8') > maxBytes) {
-      // Minimal bounded fallback: fixed metadata, no raw scope, no items.
+      // Minimal bounded fallback: fixed metadata, no raw scope, no materials, no items.
+      // `materials` is dropped here (absence means unknown) so the floor fits the smallest cap.
       selected = [];
       summary = {
         version: 1, goalId: null, observationState, baseline, source: 'unknown', epoch: '', freshness: 'unknown',
