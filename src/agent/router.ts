@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { craftSample, canCraft } from '../skills/inventory-craft.js';
+import { craftGoal, craftParameters, offeredTargets, resolveCraft } from '../skills/inventory-recipes.js';
 import { raceAbort } from '../providers/shared.js';
 import type { ModelContextProvider } from './model-context.js';
 import { chatDeliveryEvidence, matchesBridgeScope, type ChatReceipt } from '../bridge/capabilities.js';
@@ -60,7 +63,7 @@ export const defaultTools: ToolDefinition[] = [
   { name: 'query_local_world', description: 'Read known local cells (3D world cells when a BodyAdapter is attached, otherwise the legacy planar cells)', parameters: empty },
   { name: 'capture_view', description: 'Capture synthetic test frame', parameters: empty },
   { name: 'find_skills', description: 'Find available skills', parameters: { type: 'object', properties: { query: { type: 'string' } }, additionalProperties: false } },
-  { name: 'start_skill', description: 'Start a supported skill. navigate_to requires world x/y/z. place_one/look_at/dig_one remain legacy planar tools.', parameters: { type: 'object', properties: { skill: { type: 'string' }, x: { type: 'integer' }, y: { type: 'integer' }, z: { type: 'integer' }, entityId: { type: 'integer' }, text: { type: 'string' }, ms: { type: 'integer' }, radius: { type: 'integer' }, block: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 16 }, placeId: { type: 'string' }, proposalId: { type: 'string' } }, required: ['skill'], additionalProperties: false } },
+  { name: 'start_skill', description: 'Start a supported skill. navigate_to requires world x/y/z. place_one/look_at/dig_one remain legacy planar tools.', parameters: { type: 'object', properties: { skill: { type: 'string' }, x: { type: 'integer' }, y: { type: 'integer' }, z: { type: 'integer' }, entityId: { type: 'integer' }, ...craftParameters.properties, text: { type: 'string' }, ms: { type: 'integer' }, radius: { type: 'integer' }, block: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 16 }, placeId: { type: 'string' }, proposalId: { type: 'string' } }, required: ['skill'], additionalProperties: false } },
   { name: 'get_execution', description: 'Read execution status', parameters: { type: 'object', properties: { executionId: { type: 'string' } }, required: ['executionId'], additionalProperties: false } },
   { name: 'cancel_execution', description: 'Cancel execution', parameters: { type: 'object', properties: { executionId: { type: 'string' } }, required: ['executionId'], additionalProperties: false } },
   { name: 'read_events', description: 'Read diagnostic events from a cursor', parameters: { type: 'object', properties: { cursor: { type: 'string' }, filter: { type: 'string' }, limit: { type: 'integer' } }, additionalProperties: false } },
@@ -75,6 +78,7 @@ const argsByTool: Record<string, z.ZodTypeAny> = {
   get_state: z.object({}), get_inventory: z.object({}), query_local_world: z.object({}), capture_view: z.object({}),
   find_skills: z.object({ query: z.string().optional() }),
   start_skill: z.union([
+    craftGoal.extend({ skill: z.literal('craft_inventory'), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('navigate_to'), x: z.number().int().finite(), y: z.number().int().finite(), z: z.number().int().finite(), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('place_block'), x: z.number().int().safe(), y: z.number().int().safe(), z: z.number().int().safe(), block: z.string().trim().min(1).max(128), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('interact'), x: z.number().int().safe(), y: z.number().int().safe(), z: z.number().int().safe(), proposalId: z.string().optional() }).strict(),
@@ -153,6 +157,7 @@ export class ToolRouter {
     const all = skillManifests.map(manifest => manifest.id as string);
     const body = getAttachedBodyAdapter(this.bridge);
     return all.filter(id => {
+      if (id === 'craft_inventory' && (!this.admission || !this.observationAvailable() || !offeredTargets(craftSample(this.bridge)).length)) return false;
       if (missingSkillCapability(this.bridge, id)) return false;
       const gate = this.admission?.check({ skillId: id });
       if (gate && !gate.ok && (gate.code === 'input-disabled' || gate.code === 'capability-unavailable')) return false;
@@ -311,7 +316,12 @@ export class ToolRouter {
           // "Find available skills" must reflect the attached body, not the whole
           // registry: a listed skill is one the model can actually start.
           const available = new Set(this.availableSkills());
-          result = findSkills(args.query as string | undefined).filter(skill => available.has(skill.id));
+          result = findSkills(args.query as string | undefined).filter(skill => available.has(skill.id)).flatMap(skill => {
+            if (skill.id !== 'craft_inventory') return [skill];
+            const targets = offeredTargets(craftSample(this.bridge));
+            const properties = { ...craftParameters.properties, target: { ...craftParameters.properties.target, enum: targets } };
+            return targets.length ? [{ ...skill, parameters: { ...craftParameters, properties } }] : [];
+          });
           break;
         }
         // A missing backing service must report failure, not a successful undefined.
@@ -398,7 +408,22 @@ export class ToolRouter {
           if (skill === 'explore_area' && !getAttachedBodyAdapter(this.bridge)) {
             return { callId: call.id, name: call.name, ok: false, error: 'skill-unavailable' };
           }
-          const executeArgs = skill === 'place_block' || skill === 'interact' || skill === 'attack' ? args
+          if (skill === 'craft_inventory' && (!this.admission || !this.observationAvailable() || !call.id?.trim())) {
+            return { callId: call.id, name: call.name, ok: false, error: 'capability-unavailable' };
+          }
+          if (skill === 'craft_inventory') {
+            const decision = this.checkAdmission(skill, admissionContext, this.currentContext());
+            const sample = decision?.ok && craftSample(this.bridge);
+            if (!sample) return { callId: call.id, name: call.name, ok: false, error: decision && !decision.ok ? decision.code : 'capability-unavailable' };
+            const resolved = resolveCraft(craftGoal.parse(args), sample);
+            if (!resolved.ok) return { callId: call.id, name: call.name, ...resolved };
+            args.recipe = resolved.recipe;
+          }
+          // A replay (including after reopen) must collide with the original durable
+          // effect, even if the caller changes the recipe. Never log the raw call id here.
+          const executeArgs = skill === 'craft_inventory'
+            ? { recipe: args.recipe, commandId: `craft:${createHash('sha256').update(call.id).digest('hex')}` }
+            : skill === 'place_block' || skill === 'interact' || skill === 'attack' ? args
             : skill === 'navigate_to' ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
             : skill === 'place_one' || skill === 'look_at' || skill === 'dig_one' ? { x: Number(args.x), y: Number(args.y) }
             : skill === 'send_chat' ? String(args.text)
@@ -472,6 +497,7 @@ export class ToolRouter {
     // precedence over the module's capability-only defaults and are the *only* way a
     // prerequisite becomes positively satisfied without a fresh observation.
     const observations: Record<string, boolean | undefined> = {};
+    if (args.skill === 'craft_inventory') observations['craft-materials'] = canCraft(args.recipe, craftSample(this.bridge));
     if (body) {
       const peeked = (() => { try { return body.peek?.(); } catch { return undefined; } })();
       if (peeked && !peeked.gap && peeked.freshness === 'current') {
@@ -547,6 +573,7 @@ export class ToolRouter {
     const admittedGeneration = this.controlGeneration?.();
     const admittedBody = getAttachedBodyAdapter(this.bridge);
     const watch = (signal: AbortSignal) => {
+      if (skill === 'craft_inventory' && !this.observationAvailable()) return 'observation-unavailable';
       if (signal.aborted || admissionContext.signal?.aborted) return 'action-canceled';
       if (this.controlGeneration?.() !== admittedGeneration) return 'control-generation-changed';
       if (getAttachedBodyAdapter(this.bridge) !== admittedBody || leaseContextEpoch(this.currentContext()) !== admittedEpoch) return 'action-context-changed';
@@ -561,7 +588,8 @@ export class ToolRouter {
     const logicalActionId = nextId('action');
     const perDig = skill === 'gather_blocks';
     const effects: ManagedEffect[] = [];
-    const intentFor = (ordinal: number, target?: { x: number; y: number; z?: number }) => ({
+    const intentFor = (ordinal: number, target?: { x: number; y: number; z?: number }) =>
+      skill === 'craft_inventory' ? { kind: 'craft', recipe: args.recipe } : ({
       kind: skill === 'place_one' || skill === 'place_block' ? 'place' : skill === 'interact' || skill === 'attack' ? skill : skill === 'send_chat' ? 'chat' : skill === 'collect_nearby' ? 'collect' : 'dig',
       x: typeof executeArgs === 'object' && executeArgs !== null ? (executeArgs as { x?: number }).x : undefined,
       y: typeof executeArgs === 'object' && executeArgs !== null ? (executeArgs as { y?: number }).y : undefined,
@@ -572,7 +600,7 @@ export class ToolRouter {
       ...(perDig ? { ordinal, ...(target ? { x: target.x, y: target.y, z: target.z } : {}) } : {}),
     });
     // A single bound effect id is reused for non-gather writes; gather mints one per dig.
-    let singleEffectId: string | undefined;
+    let singleEffectId = skill === 'craft_inventory' ? (executeArgs as { commandId: string }).commandId : undefined;
     let singlePrepared = false;
 
     const prepareEffectOnce = (executionId: string, ordinal: number, target?: { x: number; y: number; z?: number }): ManagedEffect => {
@@ -586,6 +614,12 @@ export class ToolRouter {
       const watchLease = (abortSignal: AbortSignal) => {
         const refusal = watch(abortSignal);
         if (refusal) return refusal;
+        // A composite craft can still be awaiting the result slot when recovery
+        // revokes its barrier. Fence the take itself, not just final settlement.
+        if (skill === 'craft_inventory' && effects[0]?.status === 'may-have-dispatched') {
+          const durable = this.store!.getEffect(effects[0].effectId);
+          if (durable?.status !== 'may-have-dispatched' || durable.revision !== effects[0].revision) return 'craft-barrier-revoked';
+        }
         try { this.executor!.assertLive(lease.owner); }
         catch (error) { return error instanceof Error ? error.message : 'lease-invalid'; }
         return undefined;

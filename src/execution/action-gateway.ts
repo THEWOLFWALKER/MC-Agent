@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { craftSample, canCraft, verifiedCraft } from '../skills/inventory-craft.js';
 import type { BodyContext } from '../contracts/index.js';
 import { bodyContextKey } from '../contracts/context.js';
 import { currentBodyObservation, getAttachedBodyAdapter, observationInventory, planarInventory, type WorldObservation } from '../motor/contracts.js';
@@ -102,6 +104,18 @@ export class ActionGateway {
   markDispatched(effectId: string, evidence: unknown, options: { expectedRevision?: number } = {}): EffectWriteResult {
     const effect = this.store.getEffect(effectId);
     const dispatch = evidence as { commandId?: string; baseline?: WorldObservation } | undefined;
+    if (effect?.intent?.kind === 'craft') {
+      const managed = this.effects.get(effectId);
+      const bridge = this.options.bridge;
+      const baseline = bridge && dispatch?.baseline && craftSample(bridge, dispatch.baseline);
+      if (!bridge || effect.status !== 'prepared' || managed?.status !== 'prepared' || managed.revision !== effect.revision
+        || options.expectedRevision !== effect.revision || !dispatch?.commandId || dispatch.commandId !== effectId
+        || !baseline || baseline.commandId === dispatch.commandId || !canCraft(effect.intent.recipe, baseline)
+        || !isDeepStrictEqual(baseline, craftSample(bridge)) || bodyContextKey(effect.context) !== bodyContextKey(this.context())) {
+        return { status: 'invalid', reason: 'craft-baseline-untrusted', effect };
+      }
+      evidence = { ...dispatch, baseline };
+    }
     if (effect && isWorldWrite(effect.intent) && this.options.bridge) {
       const managed = this.effects.get(effectId);
       if (effect.status !== 'prepared' || managed?.status !== 'prepared' || managed.revision !== effect.revision) {
@@ -139,6 +153,22 @@ export class ActionGateway {
       if (effect.intent?.kind === 'chat' && !chatDeliveryEvidence(evidence as ChatReceipt)) {
         return { status: 'invalid', reason: 'chat-delivery-unconfirmed', effect };
       }
+    }
+    if (effect?.intent?.kind === 'craft' && effect.status !== 'prepared') {
+      const { preview, observation, ...proof } = (evidence ?? {}) as { preview?: WorldObservation; observation?: WorldObservation; commandId?: string };
+      const baseline = effect.evidence?.baseline;
+      const bridge = this.options.bridge;
+      const confirming = outcome === 'confirmed';
+      const grid = confirming && bridge && preview && craftSample(bridge, preview);
+      const after = confirming && bridge && observation && craftSample(bridge, observation);
+      const managed = this.effects.get(effectId);
+      if (confirming && (effect.status !== 'may-have-dispatched' || managed?.status !== 'may-have-dispatched'
+        || managed.revision !== effect.revision || options.expectedRevision !== effect.revision || !bridge || !baseline
+        || !grid || !after || proof.commandId !== effectId || effect.evidence.commandId !== effectId
+        || !isDeepStrictEqual(after, craftSample(bridge)) || !verifiedCraft(effect.intent.recipe, effectId, baseline, grid, after))) {
+        return { status: 'invalid', reason: 'craft-observation-untrusted', effect };
+      }
+      evidence = { ...proof, commandId: effect.evidence?.commandId, baseline, ...(confirming ? { preview: grid, observation: after } : {}) };
     }
     if (effect && isWorldWrite(effect.intent) && effect.status !== 'prepared') {
       const { observation, ...proof } = (evidence ?? {}) as { observation?: WorldObservation; commandId?: string; collected?: number };

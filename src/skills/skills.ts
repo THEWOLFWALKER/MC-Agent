@@ -1,3 +1,4 @@
+import { craftInventorySkill } from './inventory-craft.js';
 import { nextId } from '../contracts/index.js';
 import { chatDeliveryEvidence, type ClientBridgeCapabilities } from '../bridge/capabilities.js';
 import type { Lease, Progress } from '../execution/runtime.js';
@@ -364,4 +365,4 @@ function finishReturn(
   return navigateTo(ctx, { x: resolved.target.x, y: resolved.target.y }, budget);
 }
 
-export const skillImplementations = { place_block: worldWriteSkill, interact: worldWriteSkill, attack: worldWriteSkill, navigate_to: navigateTo, observe_ui: observeUi, send_chat: sendChatThroughBody, place_one: placeOne, wait_for_condition: waitForCondition, look_at: lookAt, explore_area: exploreArea, dig_one: digOne, collect_nearby: collectNearby, gather_blocks: gatherBlocks, return_to_place: returnToPlace } as const;
+export const skillImplementations = { craft_inventory: craftInventorySkill, place_block: worldWriteSkill, interact: worldWriteSkill, attack: worldWriteSkill, navigate_to: navigateTo, observe_ui: observeUi, send_chat: sendChatThroughBody, place_one: placeOne, wait_for_condition: waitForCondition, look_at: lookAt, explore_area: exploreArea, dig_one: digOne, collect_nearby: collectNearby, gather_blocks: gatherBlocks, return_to_place: returnToPlace } as const;

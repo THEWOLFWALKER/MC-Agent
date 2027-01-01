@@ -1,3 +1,4 @@
+import { craftSample } from '../skills/inventory-craft.js';
 import type { BodyContext } from '../contracts/index.js';
 import type { ClientBridgeCapabilities } from '../bridge/capabilities.js';
 import { getAttachedBodyAdapter } from '../motor/contracts.js';
@@ -60,6 +61,7 @@ export function missingSkillCapability(body: ClientBridgeCapabilities, skillId: 
   // legacy bridge methods must not gate those skills: a real production bridge
   // does not implement the planar walk/digBlock/findPlace surface.
   const adapter = getAttachedBodyAdapter(body);
+  if (skillId === 'craft_inventory') return craftSample(body) ? undefined : 'inventory-craft-unavailable';
   if (skillId === 'place_block' || skillId === 'interact' || skillId === 'attack') {
     const method = skillId === 'place_block' ? 'place' : skillId;
     return adapter?.capabilities.threeDimensional && adapter.peek && typeof adapter[method] === 'function'

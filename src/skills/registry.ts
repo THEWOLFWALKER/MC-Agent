@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { craftParameters } from './inventory-recipes.js';
 
-export const SkillIdSchema = z.enum(['navigate_to','observe_ui','send_chat','place_one','wait_for_condition','look_at','explore_area','dig_one','collect_nearby','gather_blocks','return_to_place','place_block','interact','attack']);
+export const SkillIdSchema = z.enum(['navigate_to','observe_ui','send_chat','place_one','wait_for_condition','look_at','explore_area','dig_one','collect_nearby','gather_blocks','return_to_place','craft_inventory','place_block','interact','attack']);
 export type SkillId = z.infer<typeof SkillIdSchema>;
 export const SkillLifecycleStateSchema = z.enum(['queued','running','stopping','verifying','suspended','succeeded','failed','canceled']);
 export type SkillLifecycleState = z.infer<typeof SkillLifecycleStateSchema>;
@@ -24,6 +25,11 @@ export const SkillManifestSchema = z.object({
 export type SkillManifest = z.infer<typeof SkillManifestSchema>;
 
 export const skillManifests: readonly SkillManifest[] = [
+  { id: 'craft_inventory', version: '1.0.0', resources: ['hands','ui'], cancellable: true,
+    parameters: craftParameters,
+    prerequisites: ['craft-materials'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','ambiguous','failed','canceled'],
+    cancellation: 'stop-without-retry', writes: true, suspendable: false, coordinateSpace: 'world-3d',
+    evidence: ['observed-grid-preview','exact-inventory-delta'] },
   ...(['place_block', 'interact', 'attack'] as const).map((id): SkillManifest => ({
     id, version: '1.0.0', resources: ['hands', 'view', ...(id === 'interact' ? ['ui'] : [])], cancellable: true,
     parameters: { type: 'object', required: id === 'attack' ? ['entityId'] : id === 'interact' ? ['x','y','z'] : ['x','y','z','block'] },
