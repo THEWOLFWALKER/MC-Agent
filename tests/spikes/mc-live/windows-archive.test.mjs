@@ -37,4 +37,9 @@ it('verifies every second-window signature, command response, frame age and reco
   const altered=structuredClone(metrics);altered.find(r=>r.type==='probe').payload+=' ';
   expect(()=>auditMetrics(agent,server,altered,2)).toThrow();
   expect(()=>auditMetrics(agent,server.replace('122429 tick(s)','122428 tick(s)'),metrics,2)).toThrow();
+  const missing=metrics.map(r=>r.type==='sample'?{...r,processes:r.processes.slice(0,-1)}:r);
+  // A missing descendant cannot be hidden by recomputing a smaller summary.
+  expect(()=>auditMetrics(agent,server,missing,2)).toThrow(/process count/);
+  const badAge=structuredClone(metrics);badAge.find(r=>r.phase==='dig' && r.processes).age=0;
+  expect(()=>auditMetrics(agent,server,badAge,2)).toThrow();
 });

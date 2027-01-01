@@ -17,7 +17,7 @@ describe('resource evidence contracts',()=>{
     for(const change of [{nonce:'1'.repeat(64)},{tick:199},{at:2251},{at:2099},{pos:[3,70,-9]},{entity:4},{ground:false},{dimension:'other'},{probe:false}])expect(()=>verifyProbe(publicKey,signed(change),anchor)).toThrow();
     expect(()=>verifyProbe(publicKey,{...signed(),payload:'{}'},anchor)).toThrow();
   });
-  it('captures the actual node process in a tree without guessing its CPU mask',()=>{
+  it.skipIf(process.platform!=='linux')('captures the actual node process in a tree without guessing its CPU mask',()=>{
     const state=tree([process.pid]);
     const root=state.find((p:{pid:number})=>p.pid===process.pid);
     expect(root.rss).toBeGreaterThan(0);expect(root.start).toBeGreaterThan(0);

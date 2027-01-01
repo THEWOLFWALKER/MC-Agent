@@ -131,8 +131,14 @@ export function auditMetrics(log,journal,metrics,round){
       // Age was measured before subtracting the shared monotonic epoch.
       if(frame)assert.ok(Math.abs(r.age-(r.ms-frame.sent))<1e-6);
       else assert.equal(r.age,null);
-      assert.ok(!frame || frame.ms<=r.ms);assert.ok(r.processes.length>=5);
-      assert.deepEqual(r.processes.slice(0,3).map(v=>v.pid),metrics[1].processes.slice(0,3).map(v=>v.pid));
+      assert.ok(!frame || frame.ms<=r.ms);
+      // This particular field run had exactly three roots and three children.
+      // This is an evidence invariant, not a global limit on future adapters.
+      assert.equal(r.processes.length,6,'captured process count');
+      const ids=ps=>ps.map(({pid,ppid,start})=>[pid,ppid,start]);
+      assert.deepEqual(ids(r.processes),ids(metrics[1].processes));
+      const [agent,observer]=r.processes;
+      assert.deepEqual(r.processes.slice(3).map(p=>p.ppid),[agent.pid,agent.pid,observer.pid]);
       rows.push(r);continue;
     }
     if(r.type==='summary')continue;
