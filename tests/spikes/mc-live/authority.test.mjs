@@ -76,6 +76,48 @@ it('even the first stalled external query expires',async()=>{
   await expect(lab.runGatherExperiment(session('stalled'),scope=>scope.sample())).rejects.toThrow(/timeout/);
 },1200);
 
+function pathSession(defect){
+  const a=session();
+  const route={origin:[51,65,9],stand:[52,65,9]};
+  let index=0;
+  async function query(request){
+    const r=JSON.parse((await a.query(request)).payload);
+    const atStart=++index===1;
+    const column={support:'terracotta',feet:'air',head:'air'};
+    Object.assign(r,route,{corridor:{origin:{...column},stand:{...column}},pos:[atStart?51.5:52.5,65,9.5],rotation:[-90,0]});
+    if(defect==='missing')delete r.corridor.stand;
+    if(defect==='support')r.corridor.stand.support='lava';
+    if(defect==='adjacent')r.pos[0]=52.5;
+    if(!atStart && defect==='side')r.pos[2]=9.85;
+    if(!atStart && defect==='changed')r.corridor.origin.support='stone';
+    if(!atStart && defect==='misbound')r.stand=[52,65,8];
+    if(!atStart && defect==='speed')r.motion[0]=.1;
+    const payload=JSON.stringify(r);
+    return {payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
+  }
+  return {...a,route,query};
+}
+it('projects both signed corridor columns, maps game yaw to Motor, and refuses dispatch from start',async()=>{
+  const a=pathSession();
+  await lab.runGatherExperiment(a,async scope=>{
+    const sample=await scope.sample();
+    expect(sample.cells.size).toBe(7);expect(sample.pose.yaw).toBe(0);
+    expect(()=>scope.dispatch('early')).toThrow();
+  });
+});
+it.each(['missing','support','adjacent','side','changed','misbound','speed','no-walk'])('rejects invalid signed approach %s',async defect=>{
+  await expect(lab.runGatherExperiment(pathSession(defect),async scope=>{
+    await scope.sample();if(defect!=='no-walk')scope.walk();await scope.sample();scope.dispatch('unsafe');
+  })).rejects.toThrow();
+});
+it('permits only one bound walk, requiring a fresh server successor at the intended stand',async()=>{
+  await lab.runGatherExperiment(pathSession(),async scope=>{
+    await scope.sample();scope.walk();
+    const settled=await scope.sample();expect(settled.pose.x).toBe(52.5);
+    scope.dispatch('stand-checked');expect(()=>scope.walk()).toThrow();
+  });
+});
+
 it('a signature-boundary control accepts two separated samples; grants do not outlive the scope',async()=>{
   const a=session('post-control');
   const final=await lab.runGatherExperiment(a,async scope=>{

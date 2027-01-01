@@ -1,17 +1,18 @@
 // Imported only by the operator's private launcher. No CLI, reconnect, key,
 // command transport or attempt counter is exposed to the player or model.
 import { setTimeout as wait } from 'node:timers/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { inspect, settings } from './candidate.mjs';
 import { labBundle } from './lab-bundle.mjs';
-import { reserveJoin, selectFace, joinReadiness } from './face.mjs';
+import { reserveJoin, selectApproach, joinReadiness, corridorPose, allowedMotion } from './face.mjs';
 import { capture, settled } from './wire.mjs';
 
 const check=(ok,reason)=>{if(!ok)throw Error(reason);};
 const inventoryPackets=new Set(['login','window_items','set_slot','set_player_inventory','set_cursor_item','open_window','respawn','transfer','start_configuration']);
 let opened=false;
-export async function agentField({root,port,log,reserve,query,permission}) {
+export async function agentField({root,port,log,reserve,query,permission,database}) {
   check(!opened && Number.isInteger(port) && port>1024 && port<=65535 && port!==25565 && typeof log==='function'
-    && typeof reserve==='function' && typeof query==='function' && permission instanceof AbortSignal && !permission.aborted,'lab-closed');
+    && typeof database==='string' && typeof reserve==='function' && typeof query==='function' && permission instanceof AbortSignal && !permission.aborted,'lab-closed');
   opened=true;
   const {api,Vec3}=await inspect(root);
   const {gather,sha256}=await labBundle();
@@ -84,14 +85,17 @@ export async function agentField({root,port,log,reserve,query,permission}) {
     const inventory=bot.inventory.items();
     check(inventory.length<=1 && (!inventory.length || inventory[0].slot===36),'inventory-scope');
     const before=inventory[0]?.count??0;
-    const selection=selectFace(origin,terrain,inventory[0]?.name);
+    const selection=selectApproach(origin,terrain,inventory[0]?.name);
     check(selection,'no-neighbour');
-    const {target,block}=selection;
+    const {target,block,stand}=selection;
+    const route={origin:selection.origin,stand};
+    const center=new Vec3(...stand).offset(.5,0,.5);
+    let turned=false,landed,walking=false,coastUntil=0;
     const point=new Vec3(...target);
     wire=capture(point,{before,block});
     for(const [name,p] of baseline)wire.receive(name,p);
     check(wire.ready && bot.registry.blocksByName.red_sand.defaultState===123 && bot.registry.itemsByName.red_sand.id===62,'missing-baseline');
-    log({stage:'selection',origin,target,block,entity:wire.player,before,mode:bot.game.gameMode,time:bot.time.timeOfDay,
+    log({stage:'selection',origin,route,target,block,entity:wire.player,before,mode:bot.game.gameMode,time:bot.time.timeOfDay,
       difficulty:report().difficulty,advancing:bot.time.doDaylightCycle});
     const audit=after=>{
       signal.throwIfAborted();
@@ -101,23 +105,69 @@ export async function agentField({root,port,log,reserve,query,permission}) {
         && bot.health===20 && report().ready && bot.time.doDaylightCycle===true
         && Number.isFinite(day?.rate) && day.rate>0 && Number.isSafeInteger(day.totalTicks) && day.totalTicks>=0 && day.totalTicks%24000<12500
         && Number.isInteger(bot.time.timeOfDay) && bot.time.timeOfDay>=0 && bot.time.timeOfDay<12500
-        && bot.entity.onGround && position().distanceTo(origin)<.025 && clear(),'changed-session');
-      check(!Object.values(bot.entities).some(e=>e.id!==bot.entity.id && e.position.distanceTo(origin)<8),'interference');
+        && bot.entity.onGround && corridorPose(position(),route) && (walking || (landed?position().distanceTo(center)<=.2:position().distanceTo(origin)<.025))
+        && (clear() || walking && !bot.targetDigBlock && ['back','left','right','sprint','sneak','jump'].every(k=>!bot.getControlState(k))),'changed-session');
+      check(!Object.values(bot.entities).some(e=>e.id!==bot.entity.id && e.position.distanceTo(position())<8),'interference');
       const now=bot.inventory.items();
       const count=before+Number(after);
       check(count ? now.length===1 && now[0].name===block && now[0].slot===36 && now[0].count===count : !now.length,'wrong-inventory');
       if(after)check(terrain(...target)==='air' && stopped && wire.summary().complete,'no-confirmation');
       else {
-        const current=selectFace(position(),terrain,now[0]?.name);
-        check(current?.block===block && point.equals(new Vec3(...current.target)) && bot.canDigBlock(bot.blockAt(point)),'target-changed');
+        const current=selectApproach(origin,terrain,now[0]?.name);
+        check(current?.block===block && point.equals(new Vec3(...current.target)) && current.stand.every((n,i)=>n===stand[i])
+          && bot.canDigBlock(bot.blockAt(point)),'target-changed');
       }
     };
+    async function move(plan,dispatch,valid){
+      const intent=plan.intent;
+      check(!issued && !landed && !walking && allowedMotion(intent,route),'wrong-edge');
+      if(intent.kind==='turn'){
+        check(!turned && reserve('turn')===true,'turn-spent');
+        turned=true;dispatch();valid();
+        await bot.lookAt(new Vec3(position().x+5*(stand[0]-route.origin[0]),position().y+1.62,
+          position().z+5*(stand[2]-route.origin[2])),true);
+        await wait(90,undefined,{signal});valid();return;
+      }
+      check(reserve('walk')===true,'walk-spent');
+      const dx=stand[0]-route.origin[0],dz=stand[2]-route.origin[2];
+      const remaining=()=>(center.x-position().x)*dx+(center.z-position().z)*dz;
+      const forward=()=>-Math.sin(bot.entity.yaw)*dx-Math.cos(bot.entity.yaw)*dz;
+      check(forward()>.997,'wrong-heading');
+      const samples=[];
+      dispatch();valid();walking=true;
+      try{
+        await new Promise((resolve,reject)=>{
+          const finish=error=>{
+            release();bot.off('physicsTick',tick);clearTimeout(timer);signal.removeEventListener('abort',abort);
+            if(error)reject(error);else resolve();
+          };
+          const abort=()=>finish(Error('motion-aborted'));
+          // Physics is emitted by a timer created before the authority
+          // scope; bind only this short-lived listener to the active run.
+          const tick=AsyncLocalStorage.bind(()=>{
+            try{
+              valid();
+              check(bot.getControlState('forward') && forward()>.997 && samples.length<6,'hold-limit');
+              samples.push({pos:position().clone(),remaining:remaining(),ground:bot.entity.onGround});
+              if(remaining()<=.33)finish();
+              else if(samples.length===6)abort();
+            }catch(error){finish(error);}
+          });
+          const timer=setTimeout(abort,380);
+          signal.addEventListener('abort',abort,{once:true});bot.on('physicsTick',tick);
+          try{bot.setControlState('forward',true);}catch(error){finish(error);}
+        });
+        check(clear() && remaining()<=.33,'bad-release');
+        coastUntil=performance.now()+105;
+      }finally{
+        release();walking=false;log({stage:'released',samples,clear:clear(),pos:position().clone()});
+      }
+    }
     const wireComplete=()=>!signal.aborted && issued && stopped && clear() && wire.summary().complete;
     async function execute(stop,recheck){
       stop.throwIfAborted();
-      check(!issued && reserve('dig')===true,'attempt-spent');
-      // Aiming is a real input too: only after the gateway barrier. There is
-      // no walk branch, no item use and no second attempt on uncertainty.
+      check(landed && !walking && clear() && position().distanceTo(center)<=.2 && !issued && reserve('dig')===true,'attempt-spent');
+      // Mining aim only after the durable barrier; no second attempt.
       recheck();
       await bot.lookAt(point.offset(.5,.5,.5),true);
       await wait(100,undefined,{signal:stop});
@@ -134,10 +184,18 @@ export async function agentField({root,port,log,reserve,query,permission}) {
       stopped=true;
       audit(true);
     }
-    await gather({target,block,entity:wire.player,before,signal,wireComplete,execute,audit,release,log,
+    let last=0;
+    await gather({target,block,entity:wire.player,before,signal,wireComplete,execute,audit,release,log,route,move,database,
       query:async req=>{
         signal.throwIfAborted();
+        if(coastUntil && !landed){
+          if(performance.now()<coastUntil)await wait(coastUntil-performance.now(),undefined,{signal});
+          check(clear() && center.distanceTo(position())<=.2,'bad-coast');
+          landed=position().clone();
+        }
+        if(performance.now()-last<65)await wait(65-(performance.now()-last),undefined,{signal});
         const reply=await query(req,signal);
+        last=performance.now();
         log({stage:'witness',...reply});return reply;
       }});
     audit(true);

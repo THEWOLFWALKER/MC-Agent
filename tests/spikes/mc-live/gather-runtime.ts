@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync, lstatSync } from 'node:fs';
+import { SessionRuntime } from '../../../src/execution/session.js';
+import type { BodyContext } from '../../../src/contracts/index.js';
+import type { MotionPlan } from '../../../src/motor/contracts.js';
 import { SystemClock } from '../../../src/contracts/index.js';
 import { bodyContextKey } from '../../../src/contracts/context.js';
 import { SQLiteStore } from '../../../src/persistence/store.js';
@@ -19,8 +23,58 @@ type Options = Omit<Parameters<typeof runGatherExperiment>[0], 'body'> & {
   // address, user-supplied action, key, plugin or model is accepted here.
   audit(after: boolean): void;
   release(): void;
+  database?: string;
+  move?(plan: MotionPlan, dispatch:()=>void, valid:()=>void): Promise<void>;
   execute(signal: AbortSignal, recheck: () => void): Promise<void>;
 };
+
+function closedBridge(context:BodyContext):ClientBridgeCapabilities {
+  return {context,size:0,get position():never{return denied();}, get inventory():never{return denied();},
+    snapshot:denied,cell:denied,walk:denied,place:denied,setUi:denied};
+}
+
+// A second process, without a client or an observation producer. Recover a
+// real on-disk barrier cut or a terminal ledger and exercise actual dedupe.
+export async function reopen(path:string, context:BodyContext, request:{proposalId:string;skill:string;block:string;count:number}) {
+  check(lstatSync(path).isFile() && lstatSync(path).size>0,'missing-ledger');
+  const store=new SQLiteStore(path);
+  try {
+    const previous=store.getExecutionByProposal(request.proposalId);
+    const effects=store.listEffects(), row=effects[0];
+    check(previous && effects.length===1 && store.listExecutions().length===1 && previous.executionId===row.executionId
+      && previous.skillId==='gather_blocks' && previous.goalId==='agent' && request.skill===previous.skillId
+      && request.count===1 && row.intent.kind==='dig' && row.intent.block===request.block
+      && previous.proposalHash===JSON.stringify({args:{block:request.block,count:1,proposalId:request.proposalId,skill:request.skill},skillId:request.skill})
+      && bodyContextKey(previous.context as BodyContext)===bodyContextKey(context) && bodyContextKey(row.context)===bodyContextKey(context)
+      && store.getActionableExecution(previous.executionId,context),'ledger-mismatch');
+    const next={...context,connectionEpoch:randomUUID(),bodyEpoch:randomUUID()};
+    const bridge=closedBridge(next);
+    const recovered=new SessionRuntime(bridge,store).start();
+    const state=store.getEffect(row.effectId);
+    const clock=new SystemClock();
+    let dispatches=0;
+    const replay=(binding:BodyContext,args= request)=>new Executor(closedBridge(binding),store,
+      new InputArbiter(()=>clock.now(),()=>leaseContextEpoch(binding)),{clock,inputsEnabled:()=>false})
+      .start(previous.goalId,request.skill,args,()=>{dispatches++;return denied();});
+    const same=await replay(next);
+    const refused=async (attempt:Promise<unknown>,code:string)=>{
+      try{ await attempt;return false; }catch(e){return e instanceof Error && e.message===code;}
+    };
+    const scopeConflict=await refused(replay({...next,accountId:'other'}),'proposal-id-scope-conflict');
+    const contentConflict=await refused(replay(next,{...request,count:2}),'proposal-id-conflict');
+    const terminal=row.status==='confirmed';
+    check(recovered.recovered && (terminal || row.status==='may-have-dispatched')
+      && recovered.reconciled.length===(terminal?0:1)
+      && (terminal || recovered.suspendedExecutions?.includes(previous.executionId))
+      && same.status===(terminal?'succeeded':'suspended') && same.outcome===(terminal?'confirmed':'ambiguous')
+      && state.status===(terminal?'confirmed':'ambiguous'),'unexpected-recovery');
+    check(scopeConflict && contentConflict && !dispatches && same.executionId===previous.executionId
+      && store.listExecutions().length===1 && store.listEffects().length===1
+      && store.getEffect(row.effectId).revision===state.revision,'dedupe-failed');
+    return {stage:'reopen',recovered,executionId:same.executionId,proposalId:same.proposalId,status:same.status,outcome:same.outcome,
+      effectId:row.effectId,before:row.status,effectStatus:state.status,revision:state.revision,dispatches,scopeConflict,contentConflict};
+  } finally {store.close();}
+}
 
 export async function gather(input: Options) {
   const { target, block, signal, log, audit, release, execute, wireComplete } = input;
@@ -31,11 +85,48 @@ export async function gather(input: Options) {
   let frame: WorldObservation | undefined;
   let authority: Parameters<Parameters<typeof runGatherExperiment>[1]>[0];
   let command: string | undefined;
-  const store = new SQLiteStore(':memory:');
+  const {database,route,move}=input;
+  if(route){
+    check(database && move,'missing-walk-ledger');
+    writeFileSync(database,'',{flag:'wx',mode:0o600});
+  }
+  const store = new SQLiteStore(route ? database! : ':memory:');
+  let ownerToken:string|undefined, lease:string|undefined;
+  let walked=false;
   const body: BodyAdapter = {
     context, clock, source:'observed-server',
-    capabilities:{ threeDimensional:true, walk:false, turn:true, stop:true, jump:'none', jumpMaxRise:0, stepUp:false, controlledDrop:false },
-    submit:async()=>denied(), release:async()=>release(),
+    capabilities:{ threeDimensional:true, walk:!!route, turn:true, stop:true, jump:'none', jumpMaxRise:0, stepUp:false, controlledDrop:false },
+    reportsMotionDispatch:true,
+    async submit(plan,onDispatch){
+      const receipt={accepted:true,commandId:plan.commandId,observedRevision:plan.observationRef};
+      check(route && move && (!ownerToken || ownerToken===plan.ownerToken && lease===plan.leaseId),'wrong-motion-owner');
+      if(plan.intent.kind==='stop'){
+        release();
+        // MotionController compares the last controller read with peek()
+        // AFTER release. A cached pre-stop sample cannot prove final rest.
+        if(walked && !command && !signal.aborted){
+          frame=await authority.sample();
+          audit(false);
+          log({stage:'stop-witness',commandId:plan.commandId,revision:frame.revision});
+        }
+        return receipt;
+      }
+      check(onDispatch && !command && !walked,'unexpected-motion');
+      const valid=()=>{
+        signal.throwIfAborted();audit(false);
+        check(frame && witnessedStand(body) && frame.revision===plan.observationRef && frame.worldRevision===plan.worldRevision
+          && bodyContextKey(context)===bodyContextKey(plan.context) && clock.now()<plan.deadline,'motion-expired');
+      };
+      valid();
+      ownerToken=plan.ownerToken; lease=plan.leaseId;
+      await move(plan,()=>{
+        valid();onDispatch();
+        if(plan.intent.kind==='walk'){authority.walk();walked=true;}
+        log({stage:'motion',intent:plan.intent,commandId:plan.commandId,revision:plan.observationRef});
+      },valid);
+      return receipt;
+    },
+    async release(owner){if(!ownerToken || ownerToken===owner)release();},
     peek() { check(frame,'no-frame'); return frame; },
     async observe(options) {
       options?.signal?.throwIfAborted(); signal.throwIfAborted();
@@ -54,8 +145,12 @@ export async function gather(input: Options) {
         && pos.x===x && pos.y===y && pos.z===z && material===block,'unexpected-request');
       const stop = AbortSignal.any([signal,options.signal]);
       const valid = () => { stop.throwIfAborted(); check(clock.now()<options.deadline!, 'dig-deadline'); };
-      valid(); audit(false);
-      options.beforeDispatch(); // the real gateway must persist the barrier before the first input
+      valid(); audit(false);check(!route || walked,'walk-required');
+      if(route){
+        const p=frame?.pose,v=frame?.velocity;
+        check(p && v && Math.hypot(p.x-route.stand[0]-.5,p.z-route.stand[2]-.5)<=.2 && Math.hypot(v.x,v.z)<.02,'not-settled');
+      }
+      options.beforeDispatch(); // before the first mining input
       const rows=store.listEffects();
       const row=rows[0];
       check(rows.length===1 && row.status==='may-have-dispatched' && row.evidence?.commandId===options.commandId
@@ -63,6 +158,7 @@ export async function gather(input: Options) {
         && bodyContextKey(row.context)===bodyContextKey(context),'missing-dispatch-barrier');
       command=options.commandId;
       log({stage:'barrier',row});
+      if(route)writeFileSync(database!+'.barrier',store.db.serialize(),{flag:'wx',mode:0o600,flush:true});
       authority.dispatch(command);
       stop.addEventListener('abort',release,{once:true});
       try {
@@ -79,8 +175,7 @@ export async function gather(input: Options) {
     },
   };
   // No planar facade can manufacture observations or substitute for a failed 3D call.
-  const bridge: ClientBridgeCapabilities = {context,size:0,get position():never{return denied();}, get inventory():never{return denied();},
-    snapshot:denied,cell:denied,walk:denied,place:denied,setUi:denied};
+  const bridge=closedBridge(context);
   attachBodyAdapter(bridge,body);
   try {
     return await runGatherExperiment({...input,body},async scope=>{
@@ -93,7 +188,7 @@ export async function gather(input: Options) {
       const lifecycle=new SkillLifecycle(undefined,{now:()=>clock.now()});
       const router=new ToolRouter(bridge,store,undefined,executor,undefined,()=>clock.now(),admission,{lifecycle,observationAvailable:active});
       frame=await scope.sample();
-      const request={skill:'gather_blocks',block,count:1};
+      const request={skill:'gather_blocks',block,count:1,...(route?{proposalId:randomUUID()}:{})};
       log({stage:'request',request,context,entity:input.entity,target});
       const output=await router.invoke({id:randomUUID(),name:'start_skill',arguments:JSON.stringify(request)},{owner,signal});
       const effects=store.listEffects(), executions=lifecycle.list();

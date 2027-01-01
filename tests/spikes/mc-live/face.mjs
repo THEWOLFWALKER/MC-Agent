@@ -50,3 +50,34 @@ export function selectFace(p, read, held) {
   const distance=({target:[a,,b]})=>Math.hypot(a+.5-p.x,b+.5-p.z);
   return options.sort((a,b)=>distance(a)-distance(b))[0];
 }
+
+// The body only walks one cardinal edge. The reach may turn at the stand;
+// this never authorizes a diagonal walk or an initially adjacent dig.
+export function selectApproach(p, read, held) {
+  const x=Math.floor(p.x), y=p.y, z=Math.floor(p.z);
+  const origin=[x,y,z];
+  const safe=(a,b)=>solid(read(a,y-1,b)) && read(a,y,b)==='air' && read(a,y+1,b)==='air'
+    && axes.every(([dx,dz])=>[0,1].every(dy=>{
+      const name=read(a+dx,y+dy,b+dz);
+      return name==='air' || solid(name);
+    }));
+  if(!origin.every(Number.isSafeInteger) || Math.hypot(p.x-x-.5,p.z-z-.5)>.18 || !safe(x,z))return;
+  for(const [dx,dz] of axes){
+    const stand=[x+dx,y,z+dz];
+    if(!safe(stand[0],stand[2]))continue;
+    const face=selectFace({x:stand[0]+.5,y,z:stand[2]+.5},read,held);
+    if(face && Math.abs(face.target[0]-x)+Math.abs(face.target[2]-z)===2)return {origin,stand,...face};
+  }
+}
+
+export function corridorPose(p,{origin:[x,y,z],stand:[a,,b]}) {
+  const forward=(p.x-x-.5)*(a-x)+(p.z-z-.5)*(b-z);
+  const side=(p.x-x-.5)*(b-z)-(p.z-z-.5)*(a-x);
+  return p.y===y && Math.abs(side)<.2 && forward>=-.2 && forward<=1.2;
+}
+
+export function allowedMotion(intent,{origin:[x,,z],stand:[a,y,b]}) {
+  if(intent.kind==='turn')return intent.targetYaw===Math.atan2(b-z,a-x)*180/Math.PI;
+  const d=intent.direction, t=intent.toward;
+  return intent.kind==='walk' && d?.x===a-x && d.y===0 && d.z===b-z && t?.x===a && t.y===y && t.z===b;
+}

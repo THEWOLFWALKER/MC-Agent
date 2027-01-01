@@ -7,8 +7,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
-const pin='MCowBQYDK2VwAyEAAouAt44P+p8HfqBfVCvBmo4s3dujFcji9u9LGEwD2a0=';
+const pin='MCowBQYDK2VwAyEAr8LyjpWNPbdBtL+Mji/bymgd1ed50iMTk2UfWwhNrUY=';
 export async function labBundle(){
+  if(!/^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$/.test(pin))throw Error('lab-closed');
   const file=name=>fileURLToPath(new URL(name,import.meta.url));
   const authority=file('../../../src/motor/experimental-gather.ts');
   const disabled='const experimentalPin: string | undefined = undefined;';
@@ -24,5 +25,5 @@ export async function labBundle(){
   const targetModule={exports:{}};
   new Function('module','require',text)(targetModule,createRequire(import.meta.url));
   if(typeof targetModule.exports.gather!=='function')throw Error('lab-entry');
-  return {gather:targetModule.exports.gather,sha256:createHash('sha256').update(text).digest('hex')};
+  return {gather:targetModule.exports.gather,reopen:targetModule.exports.reopen,sha256:createHash('sha256').update(text).digest('hex')};
 }
