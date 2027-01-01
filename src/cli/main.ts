@@ -10,7 +10,8 @@ import { placeOne, sendChat, navigateTo } from '../skills/skills.js';
 import { ProtocolSession, OfflineProtocolBridge, LoopbackFixtureTransport, minecraftDataSummary } from '../bridge/protocol/session.js';
 import { createRawTcpRelay } from '../bridge/relay/raw.js';
 import net from 'node:net';
-import { createRuntime } from '../execution/factory.js';
+import { createRuntime, createMinecraftRuntime, type RuntimeFactoryOptions } from '../execution/factory.js';
+import { connectMinecraft, minecraftProfile, requireCandidateSettings } from '../adapters/minecraft/candidate.js';
 import { redact } from '../diagnostics/redaction.js';
 import { acceptStreamCursor, parseStreamCursor } from '../diagnostics/stream-cursor.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -568,8 +569,6 @@ export type ServeStartupFields = {
   provider?: ServeProviderReport;
 };
 
-import { connectMinecraft, minecraftProfile, requireCandidateSettings } from '../adapters/minecraft/candidate.js';
-
 /** Startup JSON. A generated pairing code is disclosed only to an interactive TTY. */
 export function buildServeStartupDocument(fields: ServeStartupFields, options: { generatedPairingCode?: string; isTty: boolean }): string {
   const emitGeneratedCode = Boolean(options.generatedPairingCode) && options.isTty;
@@ -635,15 +634,14 @@ export async function runServe(options: { db?: string; host?: string; port?: str
     note = { scopeKey: canonicalScopeKey(scope.scope), text: await readWorkspaceNote(process.stdin) };
   } else if (scopeFields.some(field => field !== undefined)) throw new Error('workspace-note-stdin-required');
   const clientOffline = profile === 'client-offline' ? createClientOfflineBridge(profileConfig) : undefined;
-  const candidate = profile === minecraftProfile ? await connectMinecraft(requireCandidateSettings(profileConfig)) : undefined;
-  let runtime: ReturnType<typeof createRuntime>;
-  try {
-    runtime = options.loopbackPlayer ? createLoopbackPlayer(db, { disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect }).runtime : createRuntime({
-    profile: profile as 'simulated' | 'simulated-3d' | 'client-offline' | typeof minecraftProfile, db,
+  const runtimeOptions: RuntimeFactoryOptions & { db: string } = {
+    profile: profile as RuntimeFactoryOptions['profile'], db,
     allowModelNetwork, modelProvider: provider, model: options.model, baseUrl: options.baseUrl, apiKey,
-    ...clientOffline, ...candidate,
-  });
-  } catch (error) { await candidate?.body.shutdown(); throw error; }
+    ...clientOffline,
+  };
+  const runtime = options.loopbackPlayer ? createLoopbackPlayer(db, { disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect }).runtime
+    : profile === minecraftProfile ? await createMinecraftRuntime(runtimeOptions, () => connectMinecraft(requireCandidateSettings(profileConfig)))
+    : createRuntime(runtimeOptions);
   let server: ReturnType<typeof createControlServer> | undefined;
   try {
     if (provider && (!runtime.providerMetadata.configured || !runtime.providerMetadata.networkEnabled)) {

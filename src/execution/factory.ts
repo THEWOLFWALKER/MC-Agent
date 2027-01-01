@@ -263,7 +263,29 @@ function resolveProvider(options: RuntimeFactoryOptions): ResolvedProvider {
   };
 }
 
+/** Login itself can displace a live player. Take the same store lock before
+ * opening the socket and hand it to the ordinary shutdown lifecycle, without
+ * releasing it between connect and construction. */
+export async function createMinecraftRuntime(options: RuntimeFactoryOptions & { db: string },
+  connect: () => ReturnType<typeof import('../adapters/minecraft/candidate.js').connectMinecraft>): Promise<RuntimeAssembly> {
+  if (!options.db || options.db === ':memory:' || options.store) throw new Error('candidate-requires-persistent-store');
+  const owner = new RuntimeOwnershipLock(options.db, options.lockOptions);
+  owner.acquire();
+  let session: Awaited<ReturnType<typeof connect>> | undefined;
+  try {
+    session = await connect();
+    return assembleRuntime({ ...options, ...session, profile: minecraftProfile }, owner);
+  } catch (error) {
+    try { await session?.body.shutdown(); } finally { owner.release(); }
+    throw error;
+  }
+}
+
 export function createRuntime(options: RuntimeFactoryOptions = {}): RuntimeAssembly {
+  return assembleRuntime(options);
+}
+
+function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwnershipLock): RuntimeAssembly {
   const profile = options.profile ?? 'simulated';
   const gameBundle = (options.adapterRegistry ?? createTargetRegistry()).resolve(
     options.gameBundleId ?? TARGET_BUNDLE_ID,
@@ -273,7 +295,7 @@ export function createRuntime(options: RuntimeFactoryOptions = {}): RuntimeAssem
   if (profile === 'unsupported') throw new Error('unsupported-profile');
   const providedBody = options.body ?? options.bridge;
   const candidate = profile === minecraftProfile;
-  if (candidate && (!providedBody || !options.bodyAdapter || !approvedMinecraft(providedBody, options.bodyAdapter)
+  if (candidate && (!claimed?.held || !providedBody || !options.bodyAdapter || !approvedMinecraft(providedBody, options.bodyAdapter)
     || options.autoReconnect || options.bridgeService || options.clientLifecycle)) throw new Error('candidate-session-required');
   if (!candidate && (approvedMinecraft(providedBody) || approvedMinecraft(options.bodyAdapter))) throw new Error('candidate-profile-required');
   if (profile === 'client-offline') {
@@ -311,7 +333,7 @@ export function createRuntime(options: RuntimeFactoryOptions = {}): RuntimeAssem
     ? injectedDb !== options.db : canonicalDatabaseFilePath(injectedDb) !== canonicalDatabaseFilePath(options.db))) throw new Error('runtime-store-path-mismatch');
   const dbPath = options.db ?? (injectedDb && injectedDb !== ':memory:' ? injectedDb : ':memory:');
   const ownsStore = options.store === undefined;
-  const ownership = dbPath !== ':memory:' ? new RuntimeOwnershipLock(dbPath, options.lockOptions) : undefined;
+  const ownership = claimed ?? (dbPath !== ':memory:' ? new RuntimeOwnershipLock(dbPath, options.lockOptions) : undefined);
   // Acquire cross-process ownership before touching the shared store so a second instance fails
   // closed instead of racing migrations. Releasing is only allowed for the record we wrote.
   ownership?.acquire();

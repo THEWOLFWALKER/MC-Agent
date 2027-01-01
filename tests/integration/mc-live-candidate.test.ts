@@ -1,6 +1,10 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RuntimeOwnershipLock } from '../../src/execution/ownership.js';
 import { parseProfileConfig } from '../../src/config/profile.js';
-import { createRuntime } from '../../src/execution/factory.js';
+import { createRuntime, createMinecraftRuntime } from '../../src/execution/factory.js';
 import { FakeClientBridge } from '../../src/bridge/fake/index.js';
 import { observationBinding } from '../../src/motor/observation-authority.js';
 import { PlayerInventory, singleGain } from '../../src/adapters/minecraft/inventory.js';
@@ -36,4 +40,16 @@ it('rejects partial inventory and unrelated gains, and never leaks components', 
   expect(singleGain(before, inventory.read()!, 'spruce_log')).toBe(true);
   expect(() => inventory.update({ windowId: 0, stateId: 2, slot: 36, item })).toThrow();
   expect(() => inventory.reset({ ...first, carriedItem: item })).toThrow();expect(inventory.read()).toBeUndefined();
+});
+it('acquires the canonical DB lock before any network attempt and frees it after startup failure', async () => {
+  const db = join(mkdtempSync(join(tmpdir(), 'mc-owner-')), 'player.sqlite');
+  const owner = new RuntimeOwnershipLock(db); owner.acquire();
+  const connect = vi.fn(async () => { throw new Error('connection-refused'); });
+  try {
+    await expect(createMinecraftRuntime({ db }, connect)).rejects.toThrow();
+    expect(connect).not.toHaveBeenCalled();
+  } finally { owner.release(); }
+  await expect(createMinecraftRuntime({ db }, connect)).rejects.toThrow('connection-refused');
+  expect(connect).toHaveBeenCalledTimes(1);
+  const reopened = createRuntime({ db }); expect(reopened.ownership?.held).toBe(true); await reopened.close();
 });
