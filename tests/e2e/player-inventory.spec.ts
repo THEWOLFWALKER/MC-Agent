@@ -43,6 +43,42 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
 const consoleOnly=['goals','places','effects?limit=100','executions'];
+for(const scenario of ['mixed','offhand','two','logs','missing','stale','pair','revoked']) test(`workbench stock: ${scenario}`,async({page})=>{
+  const f=await fixture(page);f.config.setupManaged=true;
+  const oak=(count:number)=>({item:'oak_planks',count});
+  const birch=(count:number)=>({item:'birch_planks',count});
+  const offhand=scenario==='offhand'?oak(1):null;
+  if(scenario!=='missing') f.sample.equipment={head:null,chest:null,legs:null,feet:null,offhand};
+  f.sample.items=scenario==='mixed'?[oak(2),birch(2)]:scenario==='two'?[oak(4),birch(7)]
+    :scenario==='logs'?[{item:'oak_log',count:8}]:[oak(4)];
+  f.status.inventory=f.sample.items.reduce((n,i)=>n+i.count,0);
+  await f.pair();await page.getByRole('button',{name:'View inventory'}).click();
+  const check=page.getByRole('button',{name:'Check planks for one crafting table'});
+  const report=page.getByRole('region',{name:'Plank counts'});
+  await expect(page.locator('.inventory li')).toHaveCount(f.sample.items.length);
+  await expect(report).toHaveCount(0);
+  if(scenario==='missing') {await expect(check).toHaveCount(0);return;}
+  await expect(check).toBeVisible({timeout:1100});
+  if(scenario==='pair') await page.evaluate(()=>sessionStorage.clear());
+  await check.click();
+  if(scenario==='pair') {await expect(report).toHaveCount(0);return;}
+  await expect(report).toContainText('Not a recipe or unlock check');
+  if(scenario==='mixed') {await expect(report).toContainText('oak_planks: 2 · need 2');await expect(report).toContainText('birch_planks: 2 · need 2');}
+  if(scenario==='offhand') {
+    await expect(report).toContainText('oak_planks: 3 · need 1');
+    await page.getByRole('button',{name:'Refresh inventory'}).click();
+    await expect(report).toHaveCount(0);await expect(check).toBeVisible({timeout:1000});
+    await check.click();await expect(report).toContainText('oak_planks: 3 · need 1');
+  }
+  if(scenario==='two') {await expect(report).toContainText('oak_planks: 4 · need 0');await expect(report).toContainText('birch_planks: 7 · need 0');}
+  if(scenario==='logs') await expect(report).toContainText('No listed planks');
+  if(scenario==='stale'||scenario==='revoked') {
+    if(scenario==='stale') await page.evaluate(()=>{const now=Date.now();Date.now=()=>now+10500;});
+    else await page.evaluate(()=>sessionStorage.clear());
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  } else await page.getByRole('button',{name:'Hide inventory'}).click();
+  await expect(report).toHaveCount(0);expect(f.calls).toEqual(['/api/v1/pair',...Array(scenario==='offhand'?2:1).fill('/api/v1/status?view=inventory')]);
+});
 for (const order of ['crossed','normal','failed','twice']) test(`first bag pairing: HTTP and initial snapshot ${order}`,async({page})=>{
   const f=await fixture(page);
   Object.assign(f.config,{setupManaged:true,firstBag:true});
@@ -318,6 +354,7 @@ test('unconfirmed manual checks survive same-scope polling and expire without re
     await expect(page.getByText('Checking inventory…')).toBeVisible({timeout:1000});
   } finally {release();}
   await expect(page.locator('.inventory li')).toContainText('stone');
+  await expect(page.getByRole('button',{name:'Check planks for one crafting table'})).toHaveCount(0);
   expect(reads).toBe(1);
   await page.getByRole('button',{name:'Refresh inventory'}).click();await expect(page.locator('.inventory li')).toContainText('dirt');
   await expect(page.locator('.inventory li')).toHaveCount(0);

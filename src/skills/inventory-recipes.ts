@@ -1,16 +1,15 @@
 import { z } from 'zod';
 import type { CraftStack, InventoryRecipe } from '../motor/contracts.js';
+import { boards, tableGrid, woods } from './board-stock.js';
 
 // Local validation rules only. A rule is NOT evidence that the attached body
 // has unlocked or can execute it. The observed workspace must also offer it.
-const woods = ['oak', 'birch', 'spruce', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry', 'pale_oak'];
-const boards = woods.map(wood => `${wood}_planks`);
-type Rule = { inputs: string[]; output: number; width: number; height: number };
+type Rule = { inputs: readonly string[]; output: number; width: number; height: number };
 const rules = new Map<string, Rule>(woods.map(wood => [`${wood}_planks`, {
   inputs: [`${wood}_log`, `${wood}_wood`, `stripped_${wood}_log`, `stripped_${wood}_wood`], output: 4, width: 1, height: 1,
 }]));
 rules.set('stick', { inputs: boards, output: 4, width: 1, height: 2 });
-rules.set('crafting_table', { inputs: boards, output: 1, width: 2, height: 2 });
+rules.set('crafting_table', { inputs: boards, output: 1, ...tableGrid });
 
 export const itemId = z.string().max(128).regex(/^[a-z][a-z0-9_]*$/);
 export const craftGoal = z.object({ target: itemId.refine(id => rules.has(id)), ingredient: itemId.optional(), minimum: z.number().int().min(1).max(2304).optional() });

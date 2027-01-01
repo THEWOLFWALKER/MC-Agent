@@ -1,6 +1,7 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, equipmentSlots, firstBagKey, hasPairToken, inventorySnapshot, inventoryKey, inventoryProfile, inventoryScope, proposalWindow, type InventoryItem, type InventorySnapshot, type Status } from './api';
 import { Icon } from './onboarding/ui';
+import { boardStock } from '../../src/skills/board-stock';
 
 const lifetime = 10_000;
 export function bagLeaseLeft(limit:number,wall:number,mono:number,now=Date.now(),tick=performance.now()) {
@@ -10,7 +11,7 @@ export function bagLeaseLeft(limit:number,wall:number,mono:number,now=Date.now()
 }
 type Failure = 'unknown' | 'lost' | 'denied' | 'expired';
 type View = { state: 'loading' | Failure } | ({ state: 'complete'; queried: number } & InventorySnapshot);
-type Request = { key: string; dedicated: boolean; managed: boolean; loading: boolean; controller: AbortController; timeout: number; expired?: () => boolean };
+type Request = { key: string; dedicated: boolean; managed: boolean; loading: boolean; controller: AbortController; timeout: number; expired?: () => boolean; boardLease?: Lease };
 
 type Lease = { scope: string; wall: number; mono: number; samePair: () => boolean };
 type Sample = Lease & { revision: string; items: InventoryItem[] };
@@ -105,6 +106,7 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
   useLayoutEffect(() => { variant.current = { compare, firstBag }; }, [compare, firstBag]);
   const check = useCallback((next: Status, profile: unknown) => {
     const { compare, firstBag } = variant.current;
+    if (active.current?.boardLease && !remaining(active.current.boardLease)) active.current.boardLease=undefined;
     if (active.current?.expired?.()) return invalidate('expired');
     const nextKey = profile !== inventoryProfile ? undefined : !firstBag ? inventoryKey(next) : firstBagAccess(next);
     const unknownPoll = firstBag && !inventoryKey(next);
@@ -161,6 +163,7 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     const request: Request = { key, dedicated: compare, managed, loading: true, controller: new AbortController(), timeout: window.setTimeout(() => {
       if (active.current === request) invalidate('expired');
     }, lifetime) };
+    if (scope && hasPairToken()) request.boardLease={scope,wall:queried,mono:start,samePair:proposalWindow()};
     active.current = request;
     setView({ state: 'loading' });
     try {
@@ -191,8 +194,12 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
   const total = view?.state === 'complete' && active.current?.key === key && key
     ? view.items.reduce((sum, row) => sum + row.count, 0) : undefined;
   const changes = scope && total !== undefined ? history.changes() : undefined;
+  const sample = active.current;
+  const canCountBoards = () => !!scope && !!key && !!sample && active.current===sample && sample.key===key
+    && !sample.loading && view?.state==='complete' && !!view.equipment && !view.injuryLease
+    && !document.hidden && sample.boardLease?.scope===scope && remaining(sample.boardLease)>0;
   return { view, total, load, close, invalidate, check, changes, managed: compare && managed && !uncertain,
-    firstBag, uncertain, injured, readable: !!key && view?.state !== 'denied' };
+    firstBag, uncertain, injured, canCountBoards, readable: !!key && view?.state !== 'denied' };
 }
 
 const names = new Map<string, [string, string]>([
@@ -208,8 +215,12 @@ const names = new Map<string, [string, string]>([
 
 export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof useInventory>; zh: boolean }) {
   const { view, close, load, changes } = inventory;
+  const [counted, setCounted] = useState<View>();
+  React.useEffect(()=>{setCounted(undefined);},[view]);
   const tr = (cn: string, en: string) => zh ? cn : en;
   const equipment = view?.state === 'complete' ? view.equipment : undefined;
+  const canCount = inventory.canCountBoards?.();
+  const stock = canCount && counted===view && view?.state==='complete' ? boardStock(view.items,equipment) : undefined;
   const vitalsTitle = tr('最近收到的生命/饥饿值（非实时）','Last received health and hunger (not live)');
   const equipmentTitle = tr('装备槽和副手槽','Equipment and offhand slots');
   const labels = { head:tr('头部槽','Head slot'), chest:tr('胸部槽','Chest slot'), legs:tr('腿部槽','Legs slot'), feet:tr('脚部槽','Feet slot'), offhand:tr('副手槽','Offhand slot') };
@@ -235,6 +246,16 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
       <p role="status">{view.state === 'complete'
         ? <>{tr('上次核验快照 · 查询时间 ', 'Last verified snapshot · Queried at ')}<time dateTime={new Date(view.queried).toISOString()}>{new Date(view.queried).toLocaleTimeString(zh ? 'zh-CN' : 'en')}</time>{!view.items.length && tr(' · 背包为空', ' · Inventory is empty')}</>
         : inventory.uncertain && view.state !== 'loading' ? tr('未能确认有效清单，请回设置页停止玩家。','No verified inventory. Return to setup and select Stop.') : messages[view.state]}</p>
+      {canCount && <button className="text-action" aria-expanded={!!stock}
+        onClick={()=>setCounted(!stock && inventory.canCountBoards() ? view : undefined)}>
+        {tr('算一张工作台还差多少木板','Check planks for one crafting table')}</button>}
+      {stock && <section aria-label={tr('木板数量','Plank counts')} aria-live="polite">
+        <strong>{tr('本地按 4 块同种木板计算','Local estimate: 4 planks of one kind')}</strong>
+        <p className="muted">{tr('只算查询时主背包和热栏中的 9 种木板，逐种计算，不混用、不折算原木。不核验配方或解锁状态，不执行合成。',
+          'Nine supported plank types in the main inventory and hotbar at query time. No mixing or log conversion. Not a recipe or unlock check. Nothing is crafted.')}</p>
+        {!stock.length && <p>{tr('未见这 9 种木板，按任一种还差 4 块。','No listed planks. Need 4 of a single supported type.')}</p>}
+        {stock.map(({item,have,missing})=><div key={item}><code>{item}</code>{tr(`：已有 ${have} · 还差 ${missing}`,`: ${have} · need ${missing}`)}</div>)}
+      </section>}
       {inventory.managed && view.state === 'complete' && equipment && <section className="vitals" aria-label={vitalsTitle}>
         <strong>{vitalsTitle}</strong>
         <div className="kv-row"><span className="kv-key">{tr('生命值','Health')}</span><span className="kv-value">{view.vitals?.health ?? tr('未知','Unknown')}</span></div>
