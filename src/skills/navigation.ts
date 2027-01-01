@@ -79,7 +79,7 @@ class BodyOperationInterrupted extends Error {
 }
 
 /** Bound adapter calls even if the implementation ignores the supplied signal. */
-async function bodyOperation<T>(
+export async function bodyOperation<T>(
   clock: Clock, signal: AbortSignal | undefined, name: string,
   operation: (options: ObserveOptions) => Promise<T>, timeoutMs = 1_000,
 ): Promise<T> {

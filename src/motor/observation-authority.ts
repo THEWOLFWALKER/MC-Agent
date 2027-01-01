@@ -43,6 +43,11 @@ export function registerObservationProducer(body: BodyPort, clock: Clock, source
     sample(binding: Binding, frame: Omit<WorldObservation, 'bindingGeneration'>): WorldObservation {
       const value = Object.freeze({ ...frame, bindingGeneration: binding.id,
         context: Object.freeze({ ...frame.context }), pose: Object.freeze({ ...frame.pose }), velocity: Object.freeze({ ...frame.velocity }),
+        craftInventory: frame.craftInventory && Object.freeze({ ...frame.craftInventory,
+          recipes: Object.freeze([...frame.craftInventory.recipes]),
+          cursor: frame.craftInventory.cursor && Object.freeze({ ...frame.craftInventory.cursor }),
+          slots: Object.freeze(frame.craftInventory.slots.map(stack => stack === null ? null : Object.freeze({ ...stack }))),
+        }),
         entity: frame.entity && Object.freeze({ ...frame.entity }),
         window: frame.window && Object.freeze(frame.window.open
           ? { ...frame.window, pos: Object.freeze({ ...frame.window.pos }) } : { ...frame.window }),

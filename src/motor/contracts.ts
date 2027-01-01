@@ -26,6 +26,7 @@ export type BodyCapabilities = {
   jumpMaxRise: number;
   stepUp: boolean;
   controlledDrop: boolean;
+  inventoryCraft?: boolean;
 };
 /** Capabilities that are actually implemented and may be planned against today. */
 export const SIMULATED_BODY_CAPABILITIES: BodyCapabilities = { threeDimensional: true, turn: true, walk: true, stop: true, jump: 'short', jumpMaxRise: 1, stepUp: false, controlledDrop: false };
@@ -55,6 +56,18 @@ export type InventoryObservation =
   | { evidence: 'complete'; count: number }
   | { evidence: 'missing' | 'unknown'; reason?: string };
 
+export type InventoryRecipe = Readonly<{ target: string; ingredient: string; minimum?: number }>;
+export type CraftStack = Readonly<{ item: string; count: number }>;
+/** Player window: result 0, grid 1..4, equipment 5..8/45, storage 9..44. */
+export type CraftInventory = {
+  origin: 'observed' | 'prediction'; revision: string; windowId: number;
+  /** Changes on every menu transition, even when the numerical id returns to zero. */
+  windowGeneration: string;
+  /** Available output ids observed in the current workspace, not guessed from stock. */
+  workspace: string; recipes: readonly string[];
+  cursor: CraftStack | null; slots: readonly (CraftStack | null)[];
+};
+
 export type WorldObservation = {
   context: BodyContext;
   /** Dimension is explicit and never derived from a 2D coordinate. */
@@ -82,6 +95,7 @@ export type WorldObservation = {
    * inventory as unavailable, never as zero.
    */
   inventoryEvidence?: InventoryObservation;
+  craftInventory?: CraftInventory;
   /**
    * Which binding generation produced this frame (a reconnect or a new
    * simulated body produces a new value). Two frames with different
@@ -199,6 +213,12 @@ export interface BodyPort {
  */
 export interface BodyWritePort extends InputSink {
   /** Resolving only indicates dispatch. Invoke beforeDispatch immediately before input. */
+  /** One 2x2 transaction. Both callbacks are mandatory synchronous gates, not receipts.
+   * Call beforeDispatch before any input, beforeTake with the observed final grid
+   * immediately before taking the result. Stop on throw/abort; never resume/retry. */
+  craftInventory?(recipe: InventoryRecipe, options: ObserveOptions & {
+    commandId: string; beforeDispatch(): void; beforeTake(preview: WorldObservation): void;
+  }): Promise<void>;
   place?(pos: BlockPos, block: string, options: DigOptions): Promise<void>;
   interact?(pos: BlockPos, options: DigOptions): Promise<void>;
   attack?(entityId: number, options: DigOptions): Promise<void>;
