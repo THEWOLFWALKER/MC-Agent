@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
-import type { ProfileConfig } from '../../config/profile.js';
+import { parseProfileConfig, type ProfileConfig } from '../../config/profile.js';
 import type { ClientBridgeCapabilities } from '../../bridge/capabilities.js';
 import { SystemClock, type BodyContext } from '../../contracts/index.js';
 import { bodyContextKey } from '../../contracts/context.js';
@@ -12,9 +12,11 @@ import { RuntimeOwnershipLock } from '../../execution/ownership.js';
 import type { BodyAdapter, BodyPort, ObservedCell, WorldObservation } from '../../motor/contracts.js';
 import type { Binding } from '../../motor/observation-authority.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
+import { DropEvidence, expectedDrop, samePoint, selectTarget } from './harvest.js';
 
 export const minecraftProfile = 'minecraft-26.1-candidate';
 export function requireCandidateSettings(config?: ProfileConfig) {
+  config = parseProfileConfig(config, 'serve');
   check(config?.profile === minecraftProfile && config.allowMinecraftUpstream === true && config.targetHost === '127.0.0.1'
     && config.targetPort && config.targetPort >= 1024 && config.candidate && isAbsolute(config.candidate.root)
     && Object.keys(config).every(k => ['candidate','profile','targetHost','targetPort','allowMinecraftUpstream','allowModelNetwork'].includes(k)), 'configuration');
@@ -42,7 +44,7 @@ function loadCandidate(root: string) {
   return { api: load('mineflayer'), data };
 }
 
-type Session = { body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean };
+type Session = { body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; budget(block?: string): number };
 const sessions = new WeakMap<object, Session>();
 const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList }>();
 export function approvedMinecraft(body?: object, adapter?: object) {
@@ -50,6 +52,7 @@ export function approvedMinecraft(body?: object, adapter?: object) {
   return !!s && (!adapter || s.body === body && s.adapter === adapter);
 }
 export const minecraftReady = (body: object) => sessions.get(body)?.ready() === true;
+export const minecraftBudget = (body: object, block?: string) => sessions.get(body)?.budget(block) ?? 0;
 export function minecraftBinding(frame: WorldObservation, body?: BodyPort, context?: BodyContext): Binding | undefined {
   const s = samples.get(frame)?.session;
   if (!s || body && body !== s.adapter || context && bodyContextKey(context) !== s.binding.context
@@ -71,8 +74,11 @@ function frozenCells(cells: Map<string, ObservedCell>): ReadonlyMap<string, Obse
 export async function connectMinecraft(settings: ReturnType<typeof requireCandidateSettings>) {
   const { username, world, port } = settings;
   check(Number.isInteger(port) && port >= 1024 && port <= 65535 && /^[a-zA-Z0-9_]{3,16}$/.test(username)
-    && /^[a-zA-Z0-9_.-]{1,64}$/.test(world) && settings.maxDigs === 0, 'read-only');
+    && /^[a-zA-Z0-9_.-]{1,64}$/.test(world) && Number.isInteger(settings.maxDigs) && settings.maxDigs >= 0 && settings.maxDigs <= 16, 'settings');
   const { api, data } = loadCandidate(settings.root);
+  const materials = new Set(settings.materials);
+  check(!settings.maxDigs || materials.size > 0 && [...materials].every(b => data.blocksByName[b] && data.itemsByName[expectedDrop(b) ?? '']), 'invalid-material');
+  let remaining = settings.maxDigs, sequence = 0, proof: DropEvidence | undefined, lastCommandId: string | undefined;
   const clock = new SystemClock(), context = Object.freeze({ serverProfileId: minecraftProfile, accountId: username,
     worldGenerationId: world, dimension: 'minecraft:overworld', connectionEpoch: randomUUID(), bodyEpoch: randomUUID() });
   const binding = Object.freeze({ context: bodyContextKey(context), observer: Object.freeze({}), id: randomUUID() });
@@ -87,6 +93,14 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   let ended = false, invalid = false, spawned = false, positioned = false, identified = false, entity: number | undefined;
   let lastWire = -Infinity, revision = 0, worldRevision = 0;
   const invalidate = () => { invalid = true; };
+  // Use only the protocol's two dig packets below: bot.dig would also predict air locally.
+  const send = bot._client.write.bind(bot._client);
+  bot._client.write = (name: string, p: unknown) => {
+    if (['block_dig','use_item','use_entity','block_place','window_click','close_window','chat','chat_message','chat_command','set_creative_slot'].includes(name)) {
+      invalidate(); return;
+    }
+    return send(name, p);
+  };
   bot.on('end', () => { ended = true; invalidate(); owner.release(); });
   for (const key of ['error','death','respawn','kicked']) bot.on(key, invalidate);
   bot.on('forcedMove', () => { if (positioned) invalidate(); positioned = true; });
@@ -106,6 +120,10 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       }
       if (name === 'window_items') inventory.reset(p);
       if (name === 'set_slot') inventory.update(p);
+      if (proof) {
+        check(name !== 'window_items', 'inventory-rebased');
+        proof.accept(name, p, inventory.read()!);
+      }
       if (['map_chunk','block_change','multi_block_change','unload_chunk'].includes(name)) worldRevision++;
       revision++; lastWire = clock.now();
     } catch { invalidate(); }
@@ -138,15 +156,79 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       velocity: Object.freeze({ x: velocity.x, y: velocity.y, z: velocity.z }), supported: true, support: 'supported',
       freshness: 'current', gap: false, worldRevision: String(worldRevision), revision: String(revision), observedAt: clock.now(),
       threeDimensional: true, coordinateMapping: 'world-xyz', cells: frozenCells(cells), bindingGeneration: binding.id,
-      inventoryEvidence: Object.freeze({ evidence: 'complete', count: quantity(slots) }) });
+      inventoryEvidence: Object.freeze({ evidence: 'complete', count: quantity(slots) }), lastCommandId });
     samples.set(frame, { session, slots }); return current = frame;
   }
   const deny = (): never => { throw Error('candidate-operation-unavailable'); };
+  function safe() {
+    if (!ready()) return false;
+    const day = bot.time?.clocks?.overworld, pos = bot.entity.position, floor = pos.floored();
+    return bot.time.doDaylightCycle && day?.rate > 0 && day.totalTicks % 24000 < 12500
+      && Math.abs(pos.x-floor.x-0.5) < 0.19 && Math.abs(pos.z-floor.z-0.5) < 0.19 && pos.y === floor.y
+      && !Object.values<any>(bot.entities).some(e => e.id !== entity && e.position.distanceTo(pos) < 6);
+  }
+  function budget(block?: string) { return safe() && (!block || materials.has(block)) ? remaining : 0; }
+  function choose(block: string, finishing = false) {
+    if (finishing ? !safe() : !budget(block)) return;
+    const frame = adapter.peek!(), pos = bot.entity.position, eye = pos.offset(0,bot.entity.eyeHeight,0), root = pos.floored();
+    const choices = [...frame.cells.values()].filter(c => c.block === block).map(c => {
+      const point = root.offset(c.pos.x-root.x,c.pos.y-root.y,c.pos.z-root.z);
+      const delta = point.offset(0.5,0.5,0.5).minus(eye), distance = delta.norm();
+      const hit = bot.world.raycast(eye, delta.normalized(), 3);
+      const adjacent = Math.abs(point.x-root.x)+Math.abs(point.z-root.z) === 1 && point.y === root.y;
+      const reachable = adjacent && hit && Number.isInteger(hit.face) && samePoint(hit.position,point) && hit.name === block
+        && bot.blockAt(point.offset(0,1,0),false)?.name === 'air'
+        && bot.blockAt(point.offset(0,-1,0),false)?.boundingBox === 'block'
+        && [[1,0],[-1,0],[0,1],[0,-1]].every(([x,z]) => {
+          const neighbor = bot.blockAt(point.offset(x,0,z),false);
+          return neighbor && !/water|lava|fire|torch|ladder|cactus/.test(neighbor.name);
+        });
+      return { block, distance, reachable: !!reachable, point, face: hit?.face, hit };
+    });
+    return selectTarget(choices, block, inventory.read()!);
+  }
+  const harvest: Pick<BodyAdapter,'findBlock'|'digBlock'> = {
+    async findBlock(block) {
+      const point = choose(block)?.point;
+      if (point) return { x: point.x, y: point.y, z: point.z };
+    },
+    async digBlock(spot, block, options) {
+      const hit = choose(block), slots = inventory.read(), item = expectedDrop(block);
+      check(hit && samePoint(hit.point, spot) && item && slots && options?.beforeDispatch && options.beforeFinish && options.commandId && !proof, 'target-not-authorized');
+      check(slots.length < 36 || slots.some(s => s.item === item && s.count < 64), 'inventory-full');
+      const origin = bot.entity.position.clone();
+      const duration = bot.digTime(hit.hit) + 150;
+      const signal = options.signal, deadline = Math.min(options.deadline ?? Infinity, clock.now()+7000);
+      check(duration > 0 && duration < 5000 && clock.now()+duration < deadline && !signal?.aborted, 'unsafe-duration');
+      const packet = (status: number) => send('block_dig', { status, location: hit.point, face: hit.face, sequence: ++sequence });
+      options.beforeDispatch();
+      remaining--; lastCommandId = undefined;
+      try {
+        packet(0);
+        await delay(duration, undefined, { signal });
+        const live = safe() && !signal?.aborted && clock.now() < deadline;
+        const currentHit = choose(block, true);
+        check(live && currentHit && samePoint(hit.point,currentHit.point) && hit.face === currentHit.face && samePoint(origin,bot.entity.position)
+          && JSON.stringify(slots) === JSON.stringify(inventory.read()), 'unsafe-finish');
+        options.beforeFinish();
+        proof = new DropEvidence(spot, entity!, data.itemsByName[item].id, item, slots);
+        packet(2);
+        while (!proof.complete(inventory.read()!)) {
+          check(ready() && clock.now() < deadline, 'effect-unconfirmed');
+          await delay(25, undefined, { signal });
+        }
+        check(ready() && !signal?.aborted && clock.now() < deadline, 'effect-expired');
+        lastCommandId = options.commandId;
+        return { accepted: true, commandId: options.commandId, collected: 1, items: [item] };
+      } catch (error) { invalidate(); bot.quit('uncertain-effect'); throw error; }
+      finally { proof = undefined; }
+    },
+  };
   const adapter: BodyAdapter = Object.freeze({ context, source: 'observed-server', clock,
     capabilities: Object.freeze({ threeDimensional: true, walk: false, turn: false, stop: false, jump: 'none', jumpMaxRise: 0, stepUp: false, controlledDrop: false }),
     async observe(options?: { signal?: AbortSignal }) { options?.signal?.throwIfAborted(); return sample(); },
     peek() { return current && current.revision === String(revision) && clock.now() - current.observedAt < 400 && ready() ? current : sample(); },
-    submit: deny, release: async () => {} });
+    submit: deny, release: async () => {}, ...(remaining ? harvest : {}) });
   const body: ClientBridgeCapabilities & { shutdown(): Promise<void> } = {
     context, size: 0, get position() { const { x,z } = sample().pose; return { x: Math.floor(x), y: Math.floor(z) }; },
     get inventory() { const slots = inventory.read(); check(ready() && slots, 'no-inventory'); return quantity(slots); },
@@ -154,11 +236,11 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       position: this.position, inventory: this.inventory, cells: {}, ui: 'gameplay', source: 'observed-server', fields: {}, freshness: 'current', gap }; },
     cell: () => 'unknown', walk: deny, place: deny, setUi: deny, shutdown,
   };
-  const session: Session = { body, adapter, binding, ready };
+  const session: Session = { body, adapter, binding, ready, budget };
   try {
     const limit = clock.now() + 12000;
     while (!ready()) { check(!invalid && clock.now() < limit, 'join-failed'); await delay(50); }
     sample(); sessions.set(body, session); sessions.set(adapter, session);
-    return { body, bodyAdapter: adapter, clock, inputsEnabled: false };
+    return { body, bodyAdapter: adapter, clock, inputsEnabled: remaining > 0 };
   } catch (error) { await shutdown(); throw error; }
 }

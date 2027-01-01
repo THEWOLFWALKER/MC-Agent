@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const JsonObject = z.record(z.unknown());
 export const CommandNameSchema = z.enum([
+  'operator.observe', 'operator.gather',
   'workspace.consult', 'workspace.consult.cancel', 'goal.set', 'goal.revise', 'message', 'chat', 'arm', 'disarm', 'pause', 'resume', 'recover', 'stop', 'cancel', 'save', 'quit',
 ]);
 export type CommandName = z.infer<typeof CommandNameSchema>;
@@ -13,6 +14,10 @@ export const CommandRequestSchema = z.object({
   expectedRevision: z.number().int().nonnegative().optional(),
 }).strict();
 export type CommandRequest = z.infer<typeof CommandRequestSchema>;
+const operatorScope = z.object({ connectionEpoch: z.string().uuid(), bodyEpoch: z.string().uuid() }).strict();
+export const OperatorObserve = operatorScope.extend({ view: z.enum(['inventory','world']) });
+export const OperatorGather = operatorScope.extend({ block: z.string().regex(/^[a-z0-9_]{1,64}$/), count: z.number().int().min(1).max(16),
+  minimum: z.number().int().min(1).max(1024).optional() });
 
 export const GoalSetPayloadSchema = z.object({ goalId: z.string().min(1), text: z.string().min(1), status: z.enum(['active', 'paused', 'completed', 'canceled']).optional() }).strict();
 export const GoalRevisePayloadSchema = z.object({ goalId: z.string().min(1), change: z.string().min(1), expectedRevision: z.number().int().nonnegative().optional() }).strict();

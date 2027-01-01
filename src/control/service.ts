@@ -9,6 +9,8 @@ import { collectDoctorReport, type DoctorOptions, type DoctorReport } from '../d
 import { bodyStateFromObservation, legacyBodyStateView, currentBodyObservation, observationInventory, planarInventory, type BodyStateView, type WorldObservation } from '../motor/contracts.js';
 import { ProviderTurnIncomplete } from '../providers/session.js';
 import { CheckpointTurnIncomplete } from '../agent/router.js';
+import { OperatorObserve, OperatorGather } from './dto.js';
+import { minecraftProfile, minecraftReady, minecraftBudget } from '../adapters/minecraft/candidate.js';
 import { restoreCheckpoint } from '../providers/checkpoint.js';
 import {
   CancelPayloadSchema, ChatPayloadSchema, CommandRequestSchema, GoalRevisePayloadSchema, GoalSetPayloadSchema,
@@ -422,6 +424,7 @@ export class ControlService {
     }
   }
 
+  private manualGather = false;
   async command(input: unknown, workspaceAuthorized?: () => boolean): Promise<CommandResult> {
     const parsed = CommandRequestSchema.safeParse(input);
     if (!parsed.success) return { requestId: typeof (input as any)?.requestId === 'string' ? (input as any).requestId : 'invalid', command: 'message', state: 'rejected', code: 'invalid-command', payloadHash: canonicalPayloadHash(input) };
@@ -432,6 +435,13 @@ export class ControlService {
     // Once closed the store is gone; refuse every command rather than touching a closed DB.
     if (this.closed) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'runtime-closed', payloadHash };
     const context = { ...this.runtime.bridge.context };
+    if (request.command === 'operator.observe' || request.command === 'operator.gather') {
+      const p = (request.command === 'operator.observe' ? OperatorObserve : OperatorGather).safeParse(request.payload);
+      if (!workspaceAuthorized?.() || this.runtime.runtimeProfile !== minecraftProfile || !p.success
+        || p.data.connectionEpoch !== context.connectionEpoch || p.data.bodyEpoch !== context.bodyEpoch) {
+        return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'operator-scope-unavailable', payloadHash };
+      }
+    }
     const scope = this.commandScope();
     const requestJsonHash = canonicalPayloadHash(request);
     const contextStatus = resolveStableScope(context).status === 'resolved' ? 'resolved' : 'unresolved';
@@ -524,6 +534,28 @@ export class ControlService {
     const claimKey = `${receipt.scope}:${request.requestId}`;
     const payload = request.payload;
     switch (request.command) {
+      case 'operator.observe':
+      case 'operator.gather': {
+        const { command, requestId } = request;
+        const reject = (code: string): CommandResult => ({ requestId, command, state: 'rejected', code, payloadHash: '' });
+        if (this.paused || this.pausing || this.stopping || this.runtime.session.state !== 'running'
+          || !this.runtime.observationAvailable() || !minecraftReady(this.runtime.bridge)) return reject('candidate-not-ready');
+        const ctx = { signal: this.abortSignal, owner: this.runtime.ownerId };
+        if (command === 'operator.observe') {
+          const name = OperatorObserve.parse(payload).view === 'inventory' ? 'get_inventory' : 'query_local_world';
+          const result = await this.runtime.router.invoke({ id: requestId, name, arguments: '{}' }, ctx);
+          return { requestId, command, state: result.ok ? 'terminal' : 'rejected', result, payloadHash: '' };
+        }
+        const { block, count, minimum } = OperatorGather.parse(payload);
+        if (this.manualGather) return reject('operator-busy');
+        if (!this.runtime.inputsEnabled || !minecraftBudget(this.runtime.bridge, block)) return reject('candidate-input-disabled');
+        this.manualGather = true;
+        try {
+          const args = { skill: 'gather_blocks', block, count, minimum };
+          const result = await this.runtime.router.invoke({ id: requestId, name: 'start_skill', arguments: JSON.stringify(args) }, ctx);
+          return { requestId, command, state: result.ok ? 'terminal' : 'unknown', result, payloadHash: '' };
+        } finally { this.manualGather = false; }
+      }
       case 'workspace.consult':
       case 'workspace.consult.cancel':
         throw new Error('workspace-consult-unavailable'); // Never enters the durable command runner.

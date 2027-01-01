@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { minecraftInventory } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, minecraftBudget, minecraftInventory } from '../adapters/minecraft/candidate.js';
+import { expectedDrop } from '../adapters/minecraft/harvest.js';
+import { quantity } from '../adapters/minecraft/inventory.js';
 import { craftSample, canCraft } from '../skills/inventory-craft.js';
 import { craftGoal, craftParameters, offeredTargets, resolveCraft } from '../skills/inventory-recipes.js';
 import { raceAbort } from '../providers/shared.js';
@@ -92,7 +94,8 @@ const argsByTool: Record<string, z.ZodTypeAny> = {
     z.object({ skill: z.literal('explore_area'), radius: z.number().int().nonnegative().max(32), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('dig_one'), x: z.number().int().finite(), y: z.number().int().finite(), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('collect_nearby'), proposalId: z.string().optional() }).strict(),
-    z.object({ skill: z.literal('gather_blocks'), block: z.string().min(1), count: z.number().int().min(1).max(16).optional(), proposalId: z.string().optional() }).strict(),
+    z.object({ skill: z.literal('gather_blocks'), block: z.string().min(1), count: z.number().int().min(1).max(16).optional(),
+      minimum: z.number().int().min(1).max(1024).optional(), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('return_to_place'), placeId: z.string().min(1), proposalId: z.string().optional() }).strict(),
   ]),
   get_execution: z.object({ executionId: z.string() }), cancel_execution: z.object({ executionId: z.string() }),
@@ -168,7 +171,7 @@ export class ToolRouter {
         const movement = body.capabilities.threeDimensional && body.capabilities.walk;
         if (id === 'navigate_to' || id === 'explore_area' || id === 'return_to_place') return movement;
         // missingSkillCapability already checked walking or a signed, stationary lab stand.
-        if (id === 'gather_blocks') return Boolean(body.findBlock && body.digBlock);
+        if (id === 'gather_blocks') return Boolean(body.findBlock && body.digBlock && (!approvedMinecraft(body) || minecraftBudget(body)));
       }
       if (id === 'look_at') return Boolean(this.bridge.lookAt);
       if (id === 'dig_one') return Boolean(this.bridge.dig);
@@ -406,6 +409,21 @@ export class ToolRouter {
         }
         case 'start_skill': {
           const skill = String(args.skill);
+          if (skill === 'gather_blocks' && (approvedMinecraft(this.bridge) || args.minimum !== undefined)) {
+            const body = getAttachedBodyAdapter(this.bridge), block = String(args.block), item = expectedDrop(block);
+            const count = Number(args.count ?? 1);
+            if (!call.id?.trim() || !body || !item || !approvedMinecraft(this.bridge,body) || !this.admission || !this.observationAvailable() || !minecraftBudget(body,block))
+              return { callId: call.id, name: call.name, ok: false, error: 'candidate-input-disabled' };
+            const slots = minecraftInventory(await this.observeBody(body, admissionContext.signal));
+            if (!slots) return { callId: call.id, name: call.name, ok: false, error: 'inventory-unavailable' };
+            if (typeof args.minimum === 'number') {
+              const needed = args.minimum - quantity(slots,item);
+              if (needed <= 0) return { callId: call.id, name: call.name, ok: true, result: { skipped: 'inventory-sufficient', item, collected: 0 } };
+              args.count = Math.min(count,needed);
+            }
+            if (minecraftBudget(body, block) < Number(args.count ?? count))
+              return { callId: call.id, name: call.name, ok: false, error: 'candidate-input-disabled' };
+          }
           const implementation = skillImplementations[skill as keyof typeof skillImplementations];
           if (!implementation || !this.executor || !this.store) return { callId: call.id, name: call.name, ok: false, error: 'unsupported-skill' };
           if (skill === 'explore_area' && !getAttachedBodyAdapter(this.bridge)) {
@@ -438,7 +456,7 @@ export class ToolRouter {
           // execution exists. Prepared intent is persisted before dispatch; only a confirmed outcome settles it.
           // collect_nearby mutates inventory and therefore needs the same durable barrier as dig/chat/place.
           const sideEffect = findSkill(skill)?.writes === true;
-          const run = await this.runWriteSkill(skill, args, executeArgs, sideEffect, admissionContext);
+          const run = await this.runWriteSkill(skill, args, executeArgs, sideEffect, admissionContext, call.id);
           if (!run.ok) {
             this.events?.publish(`tool.${call.name}`, { callId: call.id, result: run.result }, false);
             return { callId: call.id, name: call.name, ok: false, result: run.result, error: run.error };
@@ -565,6 +583,7 @@ export class ToolRouter {
     executeArgs: unknown,
     sideEffect: boolean,
     admissionContext: { goalId?: string; goalRevision?: number; owner?: string; signal?: AbortSignal; markMutation?: () => void },
+    callId?: string,
   ): Promise<{ ok: boolean; result?: unknown; error?: string }> {
     const implementation = skillImplementations[skill as keyof typeof skillImplementations];
     if (!implementation || !this.executor || !this.store || !this.gateway) return { ok: false, error: 'unsupported-skill' };
@@ -590,6 +609,11 @@ export class ToolRouter {
     // them for the unique (execution_id, logical_action_id, action_ordinal) index.
     const logicalActionId = nextId('action');
     const perDig = skill === 'gather_blocks';
+    const liveDig = perDig && approvedMinecraft(this.bridge);
+    const stable = resolveStableScope(admittedContext);
+    if (liveDig && (stable.status !== 'resolved' || !callId?.trim())) return { ok: false, error: 'missing-dig-identity' };
+    const digKey = liveDig && stable.status === 'resolved'
+      ? createHash('sha256').update(JSON.stringify([canonicalScopeKey(stable.scope),callId])).digest('hex') : undefined;
     const effects: ManagedEffect[] = [];
     const intentFor = (ordinal: number, target?: { x: number; y: number; z?: number }) =>
       skill === 'craft_inventory' ? { kind: 'craft', recipe: args.recipe } : ({
@@ -607,7 +631,8 @@ export class ToolRouter {
     let singlePrepared = false;
 
     const prepareEffectOnce = (executionId: string, ordinal: number, target?: { x: number; y: number; z?: number }): ManagedEffect => {
-      const effectId = perDig ? nextId('effect') : (singleEffectId ??= nextId('effect'));
+      const effectId = digKey ? `gather:${digKey}:${ordinal}` : perDig ? nextId('effect') : (singleEffectId ??= nextId('effect'));
+      if (digKey && this.store!.getEffect(effectId)) throw new Error('dig-call-already-recorded');
       const prepared = gateway.prepareEffect({ effectId, executionId, intent: intentFor(ordinal, target), logicalActionId, actionOrdinal: perDig ? ordinal : 0 });
       if ('effectId' in prepared) { effects.push(prepared); if (!perDig) singlePrepared = true; return prepared; }
       if (prepared.status === 'invalid') throw new Error(prepared.reason);
@@ -617,6 +642,11 @@ export class ToolRouter {
       const watchLease = (abortSignal: AbortSignal) => {
         const refusal = watch(abortSignal);
         if (refusal) return refusal;
+        const last = effects.at(-1);
+        if (liveDig && last?.status === 'may-have-dispatched') {
+          const row = this.store!.getEffect(last.effectId);
+          if (row?.status !== 'may-have-dispatched' || row.revision !== last.revision || row.executionId !== lease.owner) return 'dig-barrier-revoked';
+        }
         // A composite craft can still be awaiting the result slot when recovery
         // revokes its barrier. Fence the take itself, not just final settlement.
         if (skill === 'craft_inventory' && effects[0]?.status === 'may-have-dispatched') {

@@ -56,11 +56,17 @@ const LEGACY_PLANAR_SKILL_CODES: Readonly<Record<string, string>> = {
 };
 
 /** Missing capability of the concrete body for a skill, if any. */
+import { approvedMinecraft } from '../adapters/minecraft/candidate.js';
 export function missingSkillCapability(body: ClientBridgeCapabilities, skillId: string): string | undefined {
   // When a 3D adapter is attached it is the body for movement/gather skills. The
   // legacy bridge methods must not gate those skills: a real production bridge
   // does not implement the planar walk/digBlock/findPlace surface.
   const adapter = getAttachedBodyAdapter(body);
+  if (approvedMinecraft(body)) {
+    if (['observe_ui','wait_for_condition'].includes(skillId)) return;
+    if (skillId === 'gather_blocks' && adapter?.findBlock && adapter.digBlock && approvedMinecraft(body, adapter)) return;
+    return 'candidate-capability-unavailable';
+  }
   if (skillId === 'craft_inventory') return craftSample(body) ? undefined : 'inventory-craft-unavailable';
   if (skillId === 'place_block' || skillId === 'interact' || skillId === 'attack') {
     const method = skillId === 'place_block' ? 'place' : skillId;

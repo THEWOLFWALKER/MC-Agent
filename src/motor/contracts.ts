@@ -134,7 +134,7 @@ export function observationSupport(observation: Pick<WorldObservation, 'supporte
  * races the promise so a non-cooperative adapter cannot stall the control loop.
  */
 export type ObserveOptions = { signal?: AbortSignal; deadline?: number };
-export type DigOptions = ObserveOptions & { commandId?: string; beforeDispatch?: () => void };
+export type DigOptions = ObserveOptions & { commandId?: string; beforeDispatch?: () => void; beforeFinish?: () => void };
 
 export type MotionDirection = { x: number; y: number; z: number };
 /**

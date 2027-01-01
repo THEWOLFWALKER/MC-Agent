@@ -3,6 +3,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeOwnershipLock } from '../../src/execution/ownership.js';
+import { createControlServer } from '../../src/server/index.js';
+import { DropEvidence, expectedDrop, selectTarget } from '../../src/adapters/minecraft/harvest.js';
 import { parseProfileConfig } from '../../src/config/profile.js';
 import { createRuntime, createMinecraftRuntime } from '../../src/execution/factory.js';
 import { FakeClientBridge } from '../../src/bridge/fake/index.js';
@@ -52,4 +54,43 @@ it('acquires the canonical DB lock before any network attempt and frees it after
   await expect(createMinecraftRuntime({ db }, connect)).rejects.toThrow('connection-refused');
   expect(connect).toHaveBeenCalledTimes(1);
   const reopened = createRuntime({ db }); expect(reopened.ownership?.held).toBe(true); await reopened.close();
+});
+
+it('never forwards unpaired or simulated operator commands, including parallel and repeated requests', async () => {
+  const runtime = createRuntime({ profile: 'simulated-3d' }); const app = createControlServer(runtime);
+  const invoke = vi.spyOn(runtime.router, 'invoke');
+  const payload = { command: 'operator.gather', requestId: 'operator-1', payload: { ...runtime.bridge.context, block: 'dirt', count: 1 } };
+  try {
+    await runtime.start();
+    expect((await app.inject({ method: 'POST', url: '/api/v1/commands', payload })).statusCode).toBe(403);
+    const answers = await Promise.all([payload, payload, { ...payload, requestId: 'operator-2' }].map(p => runtime.control.command(p, () => true)));
+    expect(answers.every(a => a.state === 'rejected')).toBe(true);
+    expect(invoke).not.toHaveBeenCalled();
+  } finally { await app.close(); await runtime.close(); }
+});
+
+it('replans over reachable terrain and skips an already satisfied material floor', () => {
+  expect(expectedDrop('grass_block')).toBe('dirt'); expect(expectedDrop('spruce_log')).toBe('spruce_log');
+  expect(expectedDrop('furnace')).toBeUndefined(); expect(expectedDrop('gravel')).toBeUndefined();
+  const one = { block: 'grass_block', distance: 1, reachable: true }, two = { ...one, distance: 2 };
+  expect(selectTarget([two, one], 'grass_block', [], 1)).toBe(one);
+  expect(selectTarget([two, { ...one, reachable: false }], 'grass_block', [], 1)).toBe(two);
+  expect(selectTarget([two], 'grass_block', [{ item: 'dirt', slot: 12, count: 1 }], 1)).toBeUndefined();
+  expect(selectTarget([one], 'oak_log', [], 1)).toBeUndefined();
+});
+
+it('requires the actual player to pick up that newly spawned stack and the exact named slot gain', () => {
+  const target = { x: 4, y: 90, z: 7 }, gain = [{ slot: 13, count: 1, item: 'dirt' }];
+  const spawn = { ...target, type: 71, entityId: 10 }, take = { collectedEntityId: 10, collectorEntityId: 5, pickupItemCount: 1 };
+  const meta = (id: number) => ({ entityId: 10, metadata: [{ key: 8, type: 'item_stack', value: { itemId: id, itemCount: 1 } }] });
+  const begin = () => new DropEvidence(target, 5, 28, 'dirt', []);
+  expect(() => begin().accept('collect', take, [])).toThrow();
+  const d = begin(); d.accept('spawn_entity', spawn, []);
+  expect(() => d.accept('entity_metadata', meta(55), [])).toThrow();
+  const ready = () => { const e = begin(); e.accept('spawn_entity', spawn, []); e.accept('entity_metadata', meta(28), []);
+    e.accept('block_change', { location: target, type: 0 }, []); return e; };
+  expect(() => ready().accept('collect', { ...take, collectorEntityId: 7 }, [])).toThrow();
+  const ok = ready(); ok.accept('collect', take, []); expect(ok.complete(gain)).toBe(false);
+  ok.accept('set_slot', { slot: 13 }, gain); expect(ok.complete(gain)).toBe(true);
+  expect(ok.complete([{ ...gain[0], item: 'oak_log' }])).toBe(false);
 });

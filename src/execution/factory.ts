@@ -34,7 +34,7 @@ import { SessionSupervisor, type ClientLifecycleAdapter } from '../autonomous/se
 import type { ProviderMetadata } from '../control/dto.js';
 import { navigate } from '../skills/navigation.js';
 import type { MotorFactory } from '../motor/controller.js';
-import { approvedMinecraft, minecraftProfile, minecraftReady } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, minecraftProfile, minecraftReady, minecraftBudget } from '../adapters/minecraft/candidate.js';
 
 export type RuntimeProfile = 'simulated' | 'simulated-3d' | 'client-offline' | 'unsupported' | typeof minecraftProfile;
 export type RuntimeNavPort = { navigate: typeof navigate };
@@ -356,7 +356,7 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
     // A failure here must fail construction (and release ownership) rather than replay accepted.
     store.recoverPendingReceipts();
     const events = options.events ?? new EventHub(1024, store, bridge.context);
-    const inputsEnabled = (!bodyAdapter || simulatedProfile && registeredObservationProducer(bodyAdapter, 'simulated'))
+    const inputsEnabled = candidate ? options.inputsEnabled === true && !!bodyAdapter?.digBlock : (!bodyAdapter || simulatedProfile && registeredObservationProducer(bodyAdapter, 'simulated'))
       && (options.inputsEnabled ?? simulatedProfile);
     const sessionSupervisor = new SessionSupervisor(events, options.clientLifecycle, options.maxRecoveryAttempts, async (context, signal) => {
       const identity = leaseContextEpoch(context);
@@ -375,7 +375,7 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
       && (!sessionSupervisor.managed || sessionSupervisor.state === 'ready');
     const controlOpen = (): boolean => !recovering && observationAvailable() && (!sessionSupervisor.managed || session.state === 'running')
       && (!bridgeService || bridgeService.status().admissionOpen)
-      && (simulatedProfile || gameBundle.assess(['protocol.decode', 'control.motion']).available);
+      && (simulatedProfile || candidate && inputsEnabled && session.state === 'running' || gameBundle.assess(['protocol.decode', 'control.motion']).available);
     const arbiter = new InputArbiter(() => clock.now(), () => leaseContextEpoch(bridge.context));
     // A 3D navigation skill advances virtual time while it plans/executes bounded steps; the
     // legacy 1s default would abort legitimate routes. Progress still renews the watchdog, and
@@ -524,7 +524,7 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
         catch { /* A previously active interlock and held ownership still fence takeover. */ }
       },
       ...(bridgeService ? { bridgeService, startBridgeService } : {}),
-      dependencies, ownerId: session.ownerId, inputsEnabled, ownership, observationAvailable,
+      dependencies, ownerId: session.ownerId, get inputsEnabled() { return inputsEnabled && (!candidate || minecraftBudget(bridge) > 0); }, ownership, observationAvailable,
       cancelOwnedExecutions() { executor.cancelAll('operator-interrupt'); },
       async whenActionsSettle() { await Promise.all([executor.whenIdle(), loop.whenIdle()]); },
       start(): Promise<void> {

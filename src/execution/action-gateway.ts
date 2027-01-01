@@ -256,6 +256,9 @@ function matches(intent: WorldIntent, pos?: { x: number; y: number; z: number })
 
 /** Persist only the target projection, not an entire cell map or a transferable grant. */
 type Sample = NonNullable<ReturnType<typeof sample>>;
+import { minecraftInventory } from '../adapters/minecraft/candidate.js';
+import { expectedDrop } from '../adapters/minecraft/harvest.js';
+import { quantity } from '../adapters/minecraft/inventory.js';
 function sample(bridge: ClientBridgeCapabilities, intent: WorldIntent, frame?: WorldObservation) {
   const body = getAttachedBodyAdapter(bridge);
   if (!body) {
@@ -271,7 +274,10 @@ function sample(bridge: ClientBridgeCapabilities, intent: WorldIntent, frame?: W
   const target = frame.cells.get(`${intent.x},${intent.y},${intent.z}`);
   if (intent.kind !== 'attack' && !matches(intent, target?.pos)) return;
   const inventory = observationInventory(frame);
+  const slots = minecraftInventory(frame), item = expectedDrop(intent.block);
+  if (slots && (!item || intent.kind !== 'dig')) return;
   return { planar: false as const, context: frame.context, revision: frame.revision, observedAt: frame.observedAt,
+    ...(slots && item ? { drop: { item, count: quantity(slots,item) } } : {}),
     bindingGeneration: frame.bindingGeneration, lastCommandId: frame.lastCommandId, worldRevision: frame.worldRevision,
     inventory: inventory.status === 'complete' ? inventory.count : undefined,
     cell: target?.cell, block: target?.block, cellRevision: target?.revision,
@@ -299,6 +305,10 @@ function verified(intent: WorldIntent, before: Sample, after: Sample, collected?
     if (intent.kind === 'interact') return after.window?.open === true && matches(intent, after.window.pos)
       && advances(before.window?.revision, after.window.revision);
     if (!advances(before.worldRevision, after.worldRevision) || !advances(before.cellRevision, after.cellRevision)) return false;
+    if (before.drop || after.drop) {
+      if (!before.drop || !after.drop || collected !== 1 || before.drop.item !== after.drop.item
+        || after.drop.count !== before.drop.count + 1 || after.inventory !== (before.inventory ?? NaN) + 1) return false;
+    }
   }
   if (intent.kind === 'place') return after.cell === 'blocked' && after.block === intent.block;
   if (intent.kind !== 'dig' || after.cell !== 'free') return false;

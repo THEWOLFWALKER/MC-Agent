@@ -319,7 +319,8 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
   if (!isReal3DObservation(observation) || !initial.ok) return result('failed', initial.reason ?? 'legacy-observation-not-3d');
 
   const binding = observationBinding(observation, body, context);
-  const stand = standingPosition(observation, target);
+  const live = !!minecraftBinding(observation, body, context);
+  const stand = live ? poseBlock(observation.pose) : standingPosition(observation, target);
   if (!stand) return result('failed', 'no-supported-standing-cell');
   const current = poseBlock(observation.pose);
   if (stand.x !== current.x || stand.y !== current.y || stand.z !== current.z) {
@@ -353,7 +354,7 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
   let evidence: Record<string, unknown> = {};
   // The isolated witness needs time for a server pickup, not an older frame.
   // Freeze the count while the baseline is current, immediately at dispatch.
-  const witnessed = gatherBinding(beforeDig, body, context) === binding;
+  const witnessed = live || gatherBinding(beforeDig, body, context) === binding;
   let witnessedCount: number | undefined;
   try {
     const receipt = await bodyOperation(clock, options.signal, 'dig-dispatch', request => {
@@ -369,14 +370,17 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
         if (dispatched) throw new Error('dig-already-dispatched');
         if (witnessed) {
           const inventory = observationInventory(beforeDig);
-          if (inventory.status !== 'complete' || gatherBinding(beforeDig, body, context) !== binding)
+          if (inventory.status !== 'complete' || (live ? minecraftBinding : gatherBinding)(beforeDig, body, context) !== binding)
             throw new BodyOperationInterrupted('failed', 'dig-baseline-unavailable');
           witnessedCount = inventory.count;
         }
         settle = options.beginEffect?.(spot, { commandId, baseline: beforeDig });
         dispatched = true;
       };
-      return digBlock(spot, block, { ...request, commandId, beforeDispatch });
+      return digBlock(spot, block, { ...request, commandId, beforeDispatch, ...(live ? { beforeFinish() {
+        const reason = stopped();
+        if (reason || !settle || !dispatched) throw new Error(reason ?? 'dig-barrier-unavailable');
+      } } : {}) });
     }, witnessed ? 8_000 : undefined);
     if (!dispatched) return result('failed', 'dig-not-dispatched');
     evidence = { commandId: receipt.commandId };
@@ -454,8 +458,9 @@ function verifyGatherSuccessor(
     beforeRevision: before.revision, afterRevision: after.revision,
   };
   if (!observedFree) return { status: 'partial', reason: 'target-not-observed-free', collected, items, observedFree, evidence };
+  const original = before.cells.get(key)?.block;
   if (witnessedCount !== undefined && (inventoryDelta !== 1 || collected !== 1 || items.length !== 1
-      || items[0] !== before.cells.get(key)?.block || after.lastCommandId !== receipt.commandId)) {
+      || items[0] !== (minecraftBinding(after) ? expectedDrop(original) : original) || after.lastCommandId !== receipt.commandId)) {
     return { status: 'ambiguous', reason: 'witnessed-collection-mismatch', collected: 0, items: [], observedFree, evidence };
   }
   if (collected === 0 || items.length < collected) return { status: 'partial', reason: 'collection-not-observed', collected, items, observedFree, evidence };
@@ -463,6 +468,8 @@ function verifyGatherSuccessor(
   return { status: 'confirmed', collected, items, observedFree, evidence };
 }
 
+import { minecraftBinding } from '../adapters/minecraft/candidate.js';
+import { expectedDrop } from '../adapters/minecraft/harvest.js';
 function standingPosition(observation: WorldObservation, target: BlockPos): BlockPos | undefined {
   const world = worldFromObservation(observation);
   const origin = poseBlock(observation.pose);
