@@ -7,8 +7,9 @@ import {reserveJoin,joinReadiness} from '../face.mjs';
 import {settled} from '../wire.mjs';
 import {bundle,publicKey} from './bundle.mjs';
 import {proofs,edgeOf} from './proofs.mjs';
-import {requireThat as check,inventory} from './wood.mjs';
-import {planRise,drive,edgeSafe} from './step.mjs';
+import {requireThat as check} from './wood.mjs';
+import {planRise,drive} from './step.mjs';
+import {flightWindow,installWatch,sessionGuard,passive} from './landing.mjs';
 import {craftOnce} from './craft.mjs';
 
 let opened=false;
@@ -21,6 +22,20 @@ export async function woodField({root,port,log,reserve,query,permission,database
   const ctl=new AbortController(),signal=AbortSignal.any([ctl.signal,permission,AbortSignal.timeout(115000)]);
   const cancel=()=>ctl.abort();reserveJoin(signal,reserve);
   const bot=api.createBot({...settings,host:'127.0.0.1',port});
+  let passiveMode=true;
+  const rawWrite=bot._client.write,trace=[];
+  bot._client.write=function(name,p){
+    if(passiveMode){
+      if(['position','position_look','look','flying'].includes(name)){
+        if(trace.length>=320){cancel();return;}
+        trace.push({name,x:p.x,y:p.y,z:p.z,yaw:p.yaw,pitch:p.pitch,onGround:p.onGround});
+      }
+      if(['block_dig','block_place','use_item','use_entity','window_click','arm_animation'].includes(name)){
+        cancel();return;
+      }
+    }
+    return rawWrite.call(this,name,p);
+  };
   const release=()=>{bot.clearControlStates?.();bot.jumpQueued=false;bot.stopDigging?.();};
   signal.addEventListener('abort',release,{once:true});process.on('SIGINT',cancel);process.on('SIGTERM',cancel);
   const ready=joinReadiness(),baseline=[];
@@ -55,23 +70,33 @@ export async function woodField({root,port,log,reserve,query,permission,database
       }
     }catch{cancel();}
   });
-  const clear=()=>!bot.targetDigBlock&&['forward','back','left','right','sprint','sneak','jump'].every(k=>!bot.getControlState(k));
+  const clear=()=>!bot.targetDigBlock&&!bot.jumpQueued&&['forward','back','left','right','sprint','sneak','jump'].every(k=>!bot.getControlState(k));
   const pos=()=>bot.entity.position;
   const read=(...xyz)=>bot.blockAt(new Vec3(...xyz),false)?.name;
-  const still=async stop=>{
-    release();const origin=pos().clone(),start=performance.now(),samples=[];
-    const tick=()=>samples.push({ms:performance.now()-start,grounded:bot.entity.onGround,clear:clear(),
+  const still=async (stop,first=false)=>{
+    if(!first)release();const origin=pos().clone(),start=performance.now(),samples=[];
+    const tick=()=>samples.push({ms:performance.now()-start,grounded:bot.entity.onGround,clear:clear(),health:bot.health,
       speed:Math.hypot(bot.entity.velocity.x,bot.entity.velocity.z),distance:origin.distanceTo(pos())});
     bot.on('physicsTick',tick);
-    try{await wait(550,undefined,{signal:stop});}finally{bot.off('physicsTick',tick);}
-    check(clear()&&settled(samples,performance.now()-start),'unsettled');
+    try{await wait(first?1200:550,undefined,{signal:stop});}finally{bot.off('physicsTick',tick);}
+    check(clear()&&(first?passive:settled)(samples,performance.now()-start),'unsettled');
+    if(first)log({stage:'passive',samples});
     log({stage:'stationary',ticks:samples.length,pos:pos().clone()});
   };
   let watch;
+  const descent=[];
+  const passiveTick=()=>{
+    if(!positioned)return;
+    const {position,velocity,onGround}=bot.entity;
+    descent.push({position:position.clone(),velocity:velocity.clone(),onGround,clear:clear()});
+    if(!clear()||descent.length>220)cancel();
+  };
+  bot.on('physicsTick',passiveTick);
   try{
     const until=performance.now()+10000;
     while(!report().ready){check(performance.now()<until,'join-timeout');await wait(50,undefined,{signal});}
-    log({stage:'ready',...report(),day:bot.time.timeOfDay});await still(signal);
+    log({stage:'ready',...report(),day:bot.time.timeOfDay});await still(signal,true);
+    bot.off('physicsTick',passiveTick);log({stage:'unaided',descent});
     const p=pos().clone();const observed=new Map();
     const selection=planRise([p.x,p.y,p.z],(...xyz)=>{const b=read(...xyz);observed.set(String(xyz),b??null);return b;});
     log({stage:'search',position:p,observed:Object.fromEntries(observed),selection});check(selection,'no-safe-tree');
@@ -81,32 +106,14 @@ export async function woodField({root,port,log,reserve,query,permission,database
     check(wire.ready&&bot.registry.blocksByName[block].defaultState===(wood==='oak'?137:143)
       &&bot.registry.itemsByName[block].id===(wood==='oak'?134:136),'missing-baseline');
     log({stage:'selection',entity:wire.player,mode:bot.game.gameMode,difficulty:report().difficulty,block,target,path,before:0});
-    const validate=proofs({...selection,entity:wire.player,publicKey});
+    const validate=proofs({...selection,entity:wire.player,publicKey,passiveStart:true});
     let edge=0,last=0,requested=0,walking=false,unconfirmed=false;
     function fresh(){signal.throwIfAborted();check(performance.now()-requested<=500,'expired-input');}
+    const flight=flightWindow();
     function safe(phase){
-      signal.throwIfAborted();const day=bot.time.clocks[bot.game.dimension];
-      const route=edgeOf(path,edge);
-      check(wire.ready&&bot._client.username===settings.username&&bot.entity.id===wire.player&&bot.version==='26.1'
-        &&bot.protocolVersion===775&&bot.game.dimension==='overworld'&&bot.game.gameMode==='survival'&&!bot.currentWindow
-        &&bot.health===20&&report().ready&&bot.time.doDaylightCycle===true&&!bot.entity.isInWater&&!bot.entity.isInLava
-        &&Number.isFinite(day?.rate)&&day.rate>0&&Number.isSafeInteger(day.totalTicks)&&day.totalTicks>=0&&day.totalTicks%24000<12500
-        &&Number.isInteger(bot.time.timeOfDay)&&bot.time.timeOfDay>=0&&bot.time.timeOfDay<12500
-        &&edgeSafe(route,read)&&(walking||bot.entity.onGround&&!bot.getControlState('jump')
-          &&Math.min(pos().distanceTo(center(route.origin)),pos().distanceTo(center(route.stand)))<=.2)
-        &&!['sneak','back','left','right','sprint'].some(k=>bot.getControlState(k))
-        &&(walking?!bot.targetDigBlock:!bot.getControlState('forward')&&(unconfirmed||clear())),'changed-session');
-      check(!Object.values(bot.entities).some(e=>e.id!==bot.entity.id&&e.position.distanceTo(pos())<8
-        &&!(unconfirmed&&e.name==='item'&&e.position.distanceTo(center(target))<2)),'interference');
-      check(read(target[0],target[1]+1,target[2])===block&&read(target[0],target[1]+2,target[2])===block,'changed-trunk');
-      if(!unconfirmed)check(read(...target)===(stopped?'air':block),'target-changed');
-      if(stopped)check(wire.summary().complete&&pos().distanceTo(center(end))<=.2,'pickup-changed');
-      if(phase){
-        const items=bot.inventory.items().map(i=>({item:i.name,count:i.count,slot:i.slot>=36?i.slot-36:i.slot}));
-        check(inventory(phase,wood,items)&&!bot.inventory.selectedItem&&bot.inventory.slots.slice(0,9).every(i=>!i),'wrong-inventory');
-      }
+      sessionGuard({bot,signal,wire,username:settings.username,report,flight,route:edgeOf(path,edge),read,walking,
+        clear,unconfirmed,center,target,block,stopped,end,wood,phase});
     }
-    watch=()=>{try{safe();}catch(e){log({stage:'guard',error:e.message});cancel();}};
     const witness=async (phase,nonce=randomBytes(32).toString('hex'))=>{
       if(performance.now()-last<70)await wait(70-(performance.now()-last),undefined,{signal});
       safe(phase);const req={nonce,phase,...edgeOf(path,edge),target,wood};
@@ -116,10 +123,12 @@ export async function woodField({root,port,log,reserve,query,permission,database
       check(pos().distanceTo(new Vec3(...r.pos))<.025,'anchor-mismatch');return {r,reply};
     };
     const observe=async phase=>(await witness(phase)).r;
-    safe('walk');bot.on('physicsTick',watch);
+    safe('walk');watch=installWatch(bot,safe,log,cancel);
     for(edge=0;edge<Math.max(1,path.length-1);edge++){
       const {origin,stand}=edgeOf(path,edge);const aim=center(stand);
+      if(edge===0){await observe('walk');await wait(275,undefined,{signal});}
       const f=await observe('walk');check(pos().distanceTo(center(origin))<=.2,'wrong-start');
+      if(edge===0){check(clear()&&trace.length,'passive-motion');log({stage:'passive-end',trace});passiveMode=false;}
       if(path.length===1)break;
       check(reserve('turn'+edge)===true&&Date.now()-f.at<=500,'spent-turn');
       fresh();await bot.lookAt(aim.offset(0,1.62,0),true);await wait(120,undefined,{signal});
@@ -129,7 +138,7 @@ export async function woodField({root,port,log,reserve,query,permission,database
       check(Date.now()-before.at<=500&&pos().distanceTo(center(origin))<=.18,'motion-start');
       walking=true;
       try{
-        await drive({bot,route:{origin,stand},signal,reserve,edge,release,log,
+        await drive({bot,flight,route:{origin,stand},signal,reserve,edge,release,log,
           safe:()=>{safe('walk');check(heading()>.97,'heading');},fresh:()=>{safe('walk');fresh();}});
       }finally{release();walking=false;}
       check(pos().distanceTo(aim)<=.18,'hold-limit');await wait(300,undefined,{signal});await still(signal);
@@ -171,7 +180,7 @@ export async function woodField({root,port,log,reserve,query,permission,database
       active:value=>{menu=value;}});
     safe('postTable');log({stage:'complete',wood,steps:path.length-1});
   }finally{
-    if(watch)bot.off('physicsTick',watch);release();closing=true;if(!ended)bot.end('lab-stop');
+    bot.off('physicsTick',passiveTick);if(watch)bot.off('physicsTick',watch);release();closing=true;if(!ended)bot.end('lab-stop');
     for(let i=0;i<100&&!ended;i++)await wait(20);if(!ended)bot._client.socket?.destroy();
     process.off('SIGINT',cancel);process.off('SIGTERM',cancel);
     log({stage:'closed',issued,ended,stopped,evidence:wire?.summary(),aborted:signal.aborted});check(ended&&!signal.aborted,'uncertain-close');

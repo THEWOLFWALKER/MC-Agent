@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import {planRise,edgeSafe,progress,drive} from './step.mjs';
 import {EventEmitter} from 'node:events';
+import {flightWindow} from './landing.mjs';
 const terrain=JSON.parse(gunzipSync(readFileSync(new URL('./wood-terrain.json.gz',import.meta.url))));
 const read=(x,y,z)=>terrain.columns[[x,z]]?.[y-terrain.y0];
 it('recomputes a six-edge path from observed cells; one rise budget, no supplied waypoints',()=>{
@@ -32,7 +33,7 @@ it('does not continue forward on revocation between takeoff and first air sample
   const ctl=new AbortController(),keys={jump:false,forward:false},writes=[];
   const bot=Object.assign(new EventEmitter(),{health:20,getControlState:k=>keys[k],setControlState(k,v){keys[k]=v;writes.push([k,v]);},
     entity:{position:{x:.5,y:4.42,z:.5},velocity:{x:0,y:.33,z:0},onGround:false,isCollidedHorizontally:false}});
-  const motion=drive({bot,route,signal:ctl.signal,reserve:()=>true,edge:1,safe(){},fresh(){if(writes.length)ctl.abort();},
+  const motion=drive({bot,route,signal:ctl.signal,reserve:()=>true,edge:1,flight:flightWindow(),safe(){},fresh(){if(writes.length)ctl.abort();},
     release(){keys.jump=keys.forward=false;},log(){}});
   bot.emit('physicsTick');await expect(motion).rejects.toThrow();
   expect(keys).toEqual({jump:false,forward:false});expect(writes).not.toContainEqual(['forward',true]);

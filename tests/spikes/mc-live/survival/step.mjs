@@ -48,7 +48,7 @@ export function progress({origin:[a,b,c],stand:[u,v,w]},samples){
   return ground&&d+2.15*advance>=.9?'coast':'advance';
 }
 
-export async function drive({bot,route,signal,reserve,edge,safe,fresh,release,log}){
+export async function drive({bot,route,signal,reserve,edge,safe,fresh,release,log,flight}){
   const rise=route.origin[1]!==route.stand[1];
   check(reserve('walk'+edge)===true&&(!rise||reserve('jump')===true),'spent-motion');
   const samples=[];
@@ -57,7 +57,7 @@ export async function drive({bot,route,signal,reserve,edge,safe,fresh,release,lo
     await new Promise((resolve,reject)=>{
       function done(error){
         clearTimeout(timeout);bot.off('physicsTick',tick);signal.removeEventListener('abort',abort);
-        release();if(error)reject(error);else resolve();
+        flight.close();release();if(error)reject(error);else resolve();
       }
       const abort=()=>done(Error('motion-revoked'));
       const tick=()=>{
@@ -72,6 +72,7 @@ export async function drive({bot,route,signal,reserve,edge,safe,fresh,release,lo
           const launch=rise&&samples.length===1;
           check(sample.jump===launch&&sample.forward===(!launch&&!coast),'changed-control');
           const action=progress(route,samples);
+          if(sample.ground)flight.close();
           if(launch){bot.setControlState('jump',false);fresh();signal.throwIfAborted();bot.setControlState('forward',true);}
           if(action==='landed')return done();
           if(action==='coast'&&!coast){coast=true;bot.setControlState('forward',false);}
@@ -79,7 +80,7 @@ export async function drive({bot,route,signal,reserve,edge,safe,fresh,release,lo
         }catch(e){done(e);}
       };
       const timeout=setTimeout(abort,1450);signal.addEventListener('abort',abort,{once:true});bot.on('physicsTick',tick);
-      try{fresh();bot.setControlState(rise?'jump':'forward',true);}catch(e){done(e);}
+      try{fresh();signal.throwIfAborted();if(rise)flight.open(route);bot.setControlState(rise?'jump':'forward',true);}catch(e){done(e);}
     });
   }finally{release();log({stage:'released',edge,rise,samples,clear:!bot.getControlState('forward')&&!bot.getControlState('jump')});}
 }

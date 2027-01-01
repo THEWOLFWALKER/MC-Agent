@@ -15,7 +15,7 @@ const frame=column.extend({nonce:z.string().regex(/^[0-9a-f]{64}$/),origin:vec,s
 export function edgeOf(path,edge){
   return {edge,origin:path[edge],stand:path[edge+1]??path[edge]};
 }
-export function proofs({publicKey,target,path,wood,entity}){
+export function proofs({publicKey,target,path,wood,entity,passiveStart=false}){
   const spent=new Set(),columns=new Map();
   let previous,stage=0,visits=0,firstTick=0,failed=false,anchor,begin;
   const lastEdge=Math.max(0,path.length-2);
@@ -37,7 +37,7 @@ export function proofs({publicKey,target,path,wood,entity}){
     check(index>=stage&&index<=stage+1&&(!previous?edge===0&&index===0:edge===previous.edge||edge===previous.edge+1&&index===0)
       &&(!index||edge===lastEdge),'order');
     if(stage!==index||previous?.edge!==edge){
-      if(previous&&!stage)check((path.length===1||visits>=3)&&equal(previous.pos.map(Math.floor),previous.stand)
+      if(previous&&!stage)check((visits>=(path.length===1?1:3)+Number(passiveStart&&previous.edge===0))&&equal(previous.pos.map(Math.floor),previous.stand)
         &&Math.hypot(...r.pos.map((v,i)=>v-previous.pos[i]))<.025,'unconfirmed-edge');
       if(stage>=3)check(visits>=2&&previous.tick-firstTick>=4,'unsettled');
       firstTick=r.tick;visits=0;stage=index;
@@ -51,7 +51,9 @@ export function proofs({publicKey,target,path,wood,entity}){
     }
     const foot=[Math.floor(x),y,Math.floor(z)];
     check(columns.get(String(foot))===r.support&&Math.hypot(r.motion[0],r.motion[2])<.02&&r.motion[1]>=-.10&&r.motion[1]<=.01
-      &&equal(foot,!index&&visits<=2?r.origin:r.stand)&&Math.hypot(x-foot[0]-.5,z-foot[2]-.5)<=.2,'unstable');
+      &&equal(foot,!index&&visits<=2+Number(passiveStart&&edge===0)?r.origin:r.stand)&&Math.hypot(x-foot[0]-.5,z-foot[2]-.5)<=.2,'unstable');
+    if(passiveStart&&!index&&!edge&&visits===2)check(r.tick-previous.tick>=4&&equal(previous.rotation,r.rotation)
+      &&Math.hypot(...r.pos.map((v,i)=>v-previous.pos[i]))<.025,'unstable-baseline');
     if(visits===1&&!stage)check(equal(foot,r.origin)&&(!previous||equal(previous.pos.map(Math.floor),r.origin)),'skipped-edge');
     if(index){
       anchor??=r.pos;
