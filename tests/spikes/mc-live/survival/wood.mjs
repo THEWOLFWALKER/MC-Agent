@@ -53,13 +53,13 @@ export function recipe(options,wood,phase){
       :!r.ingredients&&r.inShape?.length===2&&r.inShape.every(row=>row.length===2&&row.every(i=>item(i,input,1)))));
   requireThat(allowed.length===1,'non-unique-recipe');return allowed[0];
 }
-export function order(phase){
-  return phase==='postPlanks'?[[36,0],[4,1],[0,0],[9,0]]:[[9,0],[1,1],[2,1],[3,1],[4,1],[0,0],[9,0]];
+export function order(phase,recovered=false){
+  return phase==='postPlanks'?[[36,0],[4,1],[0,0],[9,0]]:[[recovered?36:9,0],[1,1],[2,1],[3,1],[4,1],[0,0],[9,0]];
 }
 // Client predictions constrain the packet we let through, never confirm a
 // transaction. Java 26.1 uses optional HashedSlot; encode empty as absent.
-export function clickGuard(wood,phase){
-  const [input,cost,out,gain]=spec(wood,phase),steps=order(phase);
+export function clickGuard(wood,phase,recovered=false){
+  const [input,cost,out,gain]=spec(wood,phase),steps=order(phase,recovered);
   let n=0,failed=false;
   const normalize=(v,id,count)=>{
     requireThat(v?.itemCount===count&&v.components?.length===0&&v.removeComponents?.length===0
