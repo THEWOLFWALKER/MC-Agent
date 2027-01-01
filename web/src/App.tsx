@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GoalPanel } from './onboarding/GoalPanel';
 import { InventoryView, useInventory } from './InventoryView';
 import { PlayerReadonly, useQuestion } from './PlayerReadonly';
+import { PlayerCommission, useCommission } from './PlayerCommission';
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
@@ -156,12 +157,17 @@ export default function App() {
   const inventory = useInventory(activeTab === 'overview' && candidate && !pairingRequired, inventoryConnected,
     capabilities?.profile === inventoryProfile ? status : undefined);
   const { invalidate: clearInventory, check: checkInventory } = inventory;
-  const questionMode = config?.playerReadonly !== undefined;
+  const commissionMode = config?.playerCommission !== undefined;
+  const questionMode = !commissionMode && config?.playerReadonly !== undefined;
+  const dedicated = commissionMode || questionMode;
+  const commission = useCommission(activeTab === 'overview' && commissionMode, inventoryConnected && !busy,
+    inventory.view?.state === 'denied' || pairingRequired, status, capabilities, provider, config);
+  const { check: checkCommission, revoke: revokeCommission, deny: denyCommission } = commission;
   const question = useQuestion(activeTab === 'overview' && questionMode, inventoryConnected && !busy,
     status, capabilities, provider, config, inventory.view?.state === 'denied');
   const { check: checkQuestion, revoke: revokeQuestion, reject: rejectQuestion } = question;
-  const interrupt = useCallback(() => { revokeQuestion(); clearInventory(); }, [clearInventory, revokeQuestion]);
-  useEffect(() => { if (question.denied) clearInventory('denied'); }, [question.denied, clearInventory]);
+  const interrupt = useCallback(() => { revokeCommission(); revokeQuestion(); clearInventory(); }, [clearInventory, revokeQuestion, revokeCommission]);
+  useEffect(() => { if (question.denied || commission.rejected) clearInventory('denied'); }, [question.denied, commission.rejected, clearInventory]);
   const worldCells = (status?.context as { cells?: Record<string, string> } | undefined)?.cells ?? {};
 
   const applySnapshot = useCallback((snapshot: Snapshot) => {
@@ -189,6 +195,7 @@ export default function App() {
       if (generation !== refreshGeneration.current) return;
       checkInventory(nextStatus, nextCapabilities.profile);
       checkQuestion(nextStatus, nextCapabilities, nextProvider, nextConfig);
+      checkCommission(nextStatus, nextCapabilities, nextProvider, nextConfig);
       if (resync && resync === inventoryResync.current && inventoryResynced(resync.scope, nextStatus, nextCapabilities.profile)) {
         inventoryResync.current = undefined;
         setInventoryBlocked(false);
@@ -204,7 +211,7 @@ export default function App() {
       if (isAuthError(cause)) { setPairingRequired(true); setReadError('This browser could not read the current status.'); }
       else setReadError('The latest data could not be read. Previously loaded values may be out of date.');
     } finally { refreshingRef.current = false; setRefreshing(false); }
-  }, [checkInventory, checkQuestion, interrupt]);
+  }, [checkInventory, checkQuestion, checkCommission, interrupt]);
 
   useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2500); return () => clearInterval(timer); }, [refresh]);
 
@@ -228,6 +235,7 @@ export default function App() {
           const next = { ...snapshot, executions: snapshot.executionsTotal };
           checkInventory(next, snapshot.capabilities?.profile ?? snapshot.context?.serverProfileId);
           checkQuestion(next, snapshot.capabilities, snapshot.provider);
+          checkCommission(next, snapshot.capabilities, snapshot.provider);
         }
         // An accepted snapshot supersedes reads already in flight, including from a retired boot.
         refreshGeneration.current++;
@@ -245,20 +253,23 @@ export default function App() {
       },
     }, cursor.current);
     return stop;
-  }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion]);
+  }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion, checkCommission]);
 
   const submitPair = async () => {
     setPairError(undefined);
     try {
       await pair(pairCode.trim());
       question.pairedAgain();
+      commission.pairedAgain();
       setPairingRequired(false); setPairCode(''); setStreamEpoch(previous => previous + 1); await refresh();
     } catch (cause) { setPairError('Pairing could not be completed'); }
   };
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
+    if (commissionMode && !['pause', 'resume', 'stop'].includes(command)) return;
     if (command === 'pause' || command === 'stop') {
       revokeQuestion();
+      revokeCommission();
       clearInventory('unknown');
       turnGeneration.current++;
       setReply(previous => previous && { ...previous, message: 'Interruption requested. Check runtime status and Tasks before continuing.' });
@@ -266,7 +277,7 @@ export default function App() {
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision);
-      if (result.status === 401 || result.status === 403) { rejectQuestion(); clearInventory('denied'); }
+      if (result.status === 401 || result.status === 403) { denyCommission(); rejectQuestion(); clearInventory('denied'); }
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
       if (command === 'message' || command === 'chat') setConversation(previous => [...previous.slice(-40), { role: 'you', text: String(payload.text ?? ''), state }]);
       if (result.status === 401) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
@@ -278,7 +289,7 @@ export default function App() {
       if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh, clearInventory, revokeQuestion, rejectQuestion]);
+  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, revokeCommission, denyCommission]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -304,7 +315,7 @@ export default function App() {
 
   const submitTurn = async (input: string) => {
     const text = input.trim();
-    if (questionMode || !text || !ready || busy || turnPending) return;
+    if (dedicated || !text || !ready || busy || turnPending) return;
     const generation = ++turnGeneration.current;
     const current = () => generation === turnGeneration.current;
     const report = (message: string) => { if (current()) setReply({ goal: text, message }); };
@@ -338,17 +349,18 @@ export default function App() {
     } finally { setTurnPending(false); void refresh(); }
   };
   const candidateBlock = target.live && !ready ? target.modelReason ?? target.bodyReason ?? 'Select the model and connection in Overview' : undefined;
-  const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock;
+  const commissionBlock = commissionMode ? tr('单次委托模式', 'One-time commission mode') : undefined;
+  const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : commissionBlock ?? (turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock);
   const gameInput = status?.gameInput;
   const actionReasons = {
     goal: busy ? 'A command is in flight' : writeBlock ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required' : undefined),
     revise: busy ? 'A command is in flight' : writeBlock ?? (!activeGoal ? 'No active goal to revise' : undefined),
     pause: busy ? 'A command is in flight' : blocked ?? (status?.paused ? 'Runtime is already paused' : undefined),
     resume: busy ? 'A command is in flight' : blocked ?? (!status?.paused && !sessionRecoverable ? 'Runtime is not paused and has no recoverable failure' : undefined),
-    recover: busy ? 'A command is in flight' : blocked ?? (!sessionRecoverable ? `No recoverable failure (session: ${value(sessionState)})` : undefined),
+    recover: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!sessionRecoverable ? `No recoverable failure (session: ${value(sessionState)})` : undefined),
     stop: busy ? 'A command is in flight' : blocked,
-    save: busy ? 'A command is in flight' : blocked,
-    cancel: busy ? 'A command is in flight' : blocked ?? (!selected ? 'Select an execution first' : terminalStatuses.includes(selected.status) ? `Selected execution is already ${selected.status}` : undefined),
+    save: busy ? 'A command is in flight' : commissionBlock ?? blocked,
+    cancel: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!selected ? 'Select an execution first' : terminalStatuses.includes(selected.status) ? `Selected execution is already ${selected.status}` : undefined),
     message: busy ? 'A command is in flight' : writeBlock ?? (!message.trim() ? 'Message text is required' : undefined),
   };
   const unavailable = Object.entries(actionReasons).filter(([, reason]) => reason).map(([action, reason]) => `${action}: ${reason}`);
@@ -359,7 +371,7 @@ export default function App() {
   };
   const simulated = capabilities?.profile === 'simulated' || capabilities?.profile === 'simulated-3d';
   const bodyStatus = blocked ? translate(blocked, zh) : simulated ? (activeTab === 'overview' ? translate(headline, zh) : tr('离线模拟', 'Offline simulation'))
-    : status?.paused ? tr('已暂停', 'Paused') : ready ? tr('允许游戏操作', 'Game actions enabled')
+    : status?.paused ? tr('已暂停', 'Paused') : commissionMode ? tr('独立角色 · 单次授权', 'Independent player · One-time approval') : ready ? tr('允许游戏操作', 'Game actions enabled')
     : target.key ? tr('等待确认', 'Awaiting confirmation') : target.body ? tr('模型未就绪', 'Model not ready')
     : target.live && capabilities?.inputsEnabled === false ? tr('仅观察', 'Read only') : tr('游戏未就绪', 'Game not ready');
   const dimension = !blocked && dimensionLabel(status?.context?.dimension, zh);
@@ -369,14 +381,14 @@ export default function App() {
     ? executions.filter(item => item.status === 'running' && (!currentGoal || currentGoal.goal_id === item.goal_id)) : [];
   const first = running[0];
   const issue = blocked || status?.paused || sessionRecoverable || target.readOnly ? undefined : target.bodyReason;
-  const mode = config?.playerReadonly;
-  const modelNotice = questionMode && <div className="panel notice">
-    {provider?.configured === false && provider.networkEnabled === false && mode?.provider === 'openai'
+  const mode = commissionMode ? config?.playerCommission : config?.playerReadonly;
+  const modelNotice = dedicated && <div className="panel notice">
+    {!(commissionMode && config?.playerReadonly !== undefined) && provider?.configured === false && provider.networkEnabled === false && mode?.provider === 'openai'
       && mode.endpointHost === 'laneai.dev' && mode.model === playerModel ? <>
         <strong>{tr('通用模型已关闭', 'General model off')}</strong><br />
-        {tr('只读提问 · 每题需单独授权外发', 'Read-only questions · Permission required for each question')}<br />
+        {commissionBlock ?? tr('只读提问 · 每题需单独授权外发', 'Read-only questions · Permission required for each question')}<br />
         {tr('外发至 ', 'Sent externally to ')}laneai.dev · {playerModel}
-      </> : tr('模型配置不一致，已停用只读提问。', 'Model settings conflict. Read-only questions are disabled.')}
+      </> : commissionMode ? tr('模型配置不一致，已停用委托。', 'Model settings conflict. Commission disabled.') : tr('模型配置不一致，已停用只读提问。', 'Model settings conflict. Read-only questions are disabled.')}
   </div>;
   return (
     <div className="app">
@@ -431,8 +443,8 @@ export default function App() {
               <h2>{tr('服务状态', 'Runtime status')}</h2>
               <p className="notice" role="status">{tr('离线模拟 · 未连接真实游戏', 'Offline fixture · contract-ready. Real game body unavailable.')}</p>
             </section>}
-            {sessionRecoverable && <p className="notice" role="alert">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
-            {questionMode ? <PlayerReadonly entry={question} zh={zh} /> : <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
+            {sessionRecoverable && !commissionMode && <p className="notice" role="alert">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
+            {commissionMode ? <PlayerCommission entry={commission} zh={zh} /> : questionMode ? <PlayerReadonly entry={question} zh={zh} /> : <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
               text={draft} edit={setDraft} ready={ready} busy={busy || turnPending} submit={() => void submitTurn(draft)}
               response={reply} modelName={provider?.model} bodyIssue={issue}
               activeGoal={!blocked ? currentGoal?.spec?.text ?? currentGoal?.text : undefined}
@@ -445,7 +457,7 @@ export default function App() {
               {modelNotice}
               <div className="hero-meta">
                 <span>profile {value(capabilities?.profile)}</span>
-                {!questionMode && <span>provider {value(provider?.provider)}</span>}
+                {!dedicated && <span>provider {value(provider?.provider)}</span>}
                 <span>session {value(sessionState)} ({value(status?.session?.recoveryAttempts)}/{value(status?.session?.recoveryBudget)})</span>
                 {clientState && <span>client {clientState}</span>}
                 <span>updated {value(lastUpdated)}</span>
@@ -485,7 +497,7 @@ export default function App() {
                 <button disabled={Boolean(actionReasons.save)} title={actionReasons.save ? translate(actionReasons.save, zh) : (zh ? undefined : 'Save checkpoint')} onClick={() => void run('save', {})}>{tr('保存检查点', 'Save checkpoint')}</button>
                 <button className="danger-quiet" disabled={Boolean(actionReasons.stop)} title={actionReasons.stop ? translate(actionReasons.stop, zh) : (zh ? undefined : 'Stop runtime')} onClick={() => setConfirmStop(true)}>{tr('停止', 'Stop')}</button>
               </div>
-              {gameInput && <>
+              {gameInput && !commissionMode && <>
                 <p className="notice" role="status">Game input {gameInput.allowed ? 'armed' : 'disarmed'}{gameInput.reasons.length ? ` · ${gameInput.reasons.join(', ')}` : ''}</p>
                 <div className="actions">
                   <button disabled={Boolean(busy || blocked || status?.paused || gameInput.allowed)} onClick={() => void run('arm', {})}>{tr('允许游戏输入', 'Arm game input')}</button>
@@ -604,7 +616,7 @@ export default function App() {
             <h2>{tr('模型与配置', 'Provider and config')}</h2>
             {modelNotice}
             <div className="kv">
-              {questionMode ? <div className="kv-row"><span className="kv-key">{tr('通用模型网络', 'General model network')}</span>
+              {dedicated ? <div className="kv-row"><span className="kv-key">{tr('通用模型网络', 'General model network')}</span>
                 <span className="kv-value">{provider?.networkEnabled === undefined ? '—' : provider.networkEnabled ? tr('已启用', 'enabled') : tr('已关闭', 'disabled')}</span>
               </div> : <>
               <div className="kv-row"><span className="kv-key">{tr('模型服务', 'Provider')}</span><span className="kv-value">{value(provider?.provider)}</span></div>

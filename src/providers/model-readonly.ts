@@ -6,6 +6,7 @@ import { OBSERVATION_MAX_AGE_MS } from '../motor/observation-authority.js';
 import { assertSyntheticWirePair, runSyntheticSession, type SyntheticResult, type SyntheticScenario } from '../agent/synthetic-qa.js';
 import { isDeepStrictEqual } from 'node:util';
 import { expectedPlayerWire, validPlayerCall } from './player-readonly.js';
+import { commissionBody, commissionDecision } from './player-commission.js';
 import type { ModelProvider, ToolCall } from './scripted/index.js';
 import { FetchTransport, OpenAIProvider } from './openai/index.js';
 import { parseToolArguments, ProviderRequestRunner, validateResponseStop, type HttpTransport } from './shared.js';
@@ -316,6 +317,32 @@ function playerCredential(config: ReadonlyModelOptions) {
 export function validatePlayerReadonly(config: ReadonlyModelOptions): void {
   try { playerCredential(config); }
   catch (error) { throw new Error(redactReadonlyFailure(error)); }
+}
+
+/** The caller must durably spend the commission before entry. No tool execution or follow-up. */
+export async function proposeDirtGain(config: ReadonlyModelOptions, question: string, authorized: () => boolean,
+  signal: AbortSignal): Promise<'proposed' | 'declined'> {
+  try {
+    if (arguments.length !== 4 || !(signal instanceof AbortSignal) || signal.aborted) throw new Error('invalid-request');
+    const deadline = performance.now() + MAX_TIMEOUT_MS;
+    const { baseUrl, model } = READONLY_PROVIDER;
+    const body = commissionBody(question, model, MAX_OUTPUT_TOKENS);
+    if (Buffer.byteLength(JSON.stringify(body)) > 32768) throw new Error('invalid-request');
+    const transport = new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES });
+    const runner = new ProviderRequestRunner({ timeoutMs: MAX_TIMEOUT_MS, maxRetriesPerRequest: 0 });
+    const check = () => {
+      if (signal.aborted || authorized() !== true || signal.aborted || performance.now() >= deadline) throw new Error('revoked');
+    };
+    const raw = await runner.run(async active => {
+      const key = playerCredential(config);
+      check(); // credential and TLS validation may have consumed the remaining authorization
+      return transport.post(`${baseUrl}/chat/completions`, body, { authorization: `Bearer ${key}` }, active);
+    }, signal);
+    syntheticEnvelope.parse(raw); // fixed model, usage consistency, exactly one assistant and no provider error
+    const result = commissionDecision(raw);
+    check();
+    return result;
+  } catch { throw new Error('commission-provider-failed'); }
 }
 
 /** One non-replayable question. The owner of the live sample must reauthorize every POST. */

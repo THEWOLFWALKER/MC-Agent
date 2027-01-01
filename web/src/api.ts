@@ -44,6 +44,7 @@ export type Capabilities = {
   limitations?: string[];
 };
 export type Config = { provider?: Provider; profile?: string; pairing?: boolean; cliAccess?: string;
+  playerCommission?: { provider: string; model: string; endpointHost: string };
   playerReadonly?: { provider: string; model: string; endpointHost: string } };
 export type EventRecord = { seq: string; eventId: string; kind: string; payload?: unknown; durable?: boolean };
 export type EventRead = { events: EventRecord[]; gap: boolean; next: string; scannedCursor: string; availableFrom: string };
@@ -97,7 +98,7 @@ export function inventoryResynced(scope: string | undefined, status: Status, pro
   return !!scope && profile === inventoryProfile && inventoryScope(status.context) === scope && !!inventoryKey(status);
 }
 
-function currentPlayer(status?: Status): string | undefined {
+export function currentPlayer(status?: Status): string | undefined {
   const c = status?.context, frame = status?.observation;
   if (c?.serverProfileId !== inventoryProfile || status?.state !== 'running' || status.session?.state !== 'running'
     || (status.session.clientState !== undefined && status.session.clientState !== 'ready')
@@ -151,6 +152,7 @@ export function hasPairToken(): boolean {
 export const validQuestion = (value: string) => !!value.trim() && new TextEncoder().encode(value.trim()).length <= 1024;
 
 export function questionScope(status?: Status, caps?: Capabilities, provider?: Provider, config?: Config) {
+  if (config?.playerCommission !== undefined) return;
   const mode = config?.playerReadonly;
   if (mode?.provider !== 'openai' || mode.model !== playerModel || mode.endpointHost !== 'laneai.dev'
     || config?.pairing !== true || config.profile !== inventoryProfile || caps?.profile !== inventoryProfile
@@ -170,7 +172,66 @@ export function playerAnswer(value: unknown): PlayerAnswer | undefined {
   return { state: 'answered', text: result.text, reads: result.reads, requests: result.requests };
 }
 
+type Cell = { x: number; y: number; z: number };
+export type CommissionPlan = { block: 'dirt' | 'grass_block'; target: Cell; from: Cell; stand: Cell; dirtBefore: number };
+export type CommissionPreview = { state: 'preview'; requestId: string; previewId: string; expiresAt: number; plan: CommissionPlan };
+export type CommissionRecord = { state: 'ready' | 'pending' | 'declined' | 'no-target' | 'unknown' | 'observed' | 'unavailable'; requestId?: string; plan?: CommissionPlan };
+
+const uuid = (id: unknown) => typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id);
+const exact = (value: unknown, keys: string[]) => !!value && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+function commissionPlan(plan: CommissionPlan) {
+  if (!exact(plan, ['block', 'target', 'from', 'stand', 'dirtBefore']) || !['dirt', 'grass_block'].includes(plan.block)
+    || !Number.isSafeInteger(plan.dirtBefore) || plan.dirtBefore < 0 || plan.dirtBefore >= 41 * 64) return false;
+  const { target, from, stand } = plan;
+  if (![target, from, stand].every(cell => exact(cell, ['x', 'y', 'z']) && Object.values(cell).every(Number.isSafeInteger))
+    || [from, stand].some(cell => cell.x === target.x && cell.z === target.z)) return false;
+  const distance = Math.abs(from.x - stand.x) + Math.abs(from.z - stand.z);
+  const dx = Math.abs(target.x - stand.x), dz = Math.abs(target.z - stand.z), dy = target.y - stand.y;
+  if (dy !== 0 && dy !== 1) return false;
+  // Only an in-place dig may be diagonal, and only at foot level. Actual
+  // exposure, footing and sight lines remain the local skill's responsibility.
+  if (distance === 0) return from.y === stand.y && (dx + dz === 1 || (dy === 0 && dx === 1 && dz === 1));
+  return distance === 1 && (from.y === stand.y || from.y - stand.y === 1) && dx + dz === 1;
+}
+
+export function commissionPreview(raw: unknown, requestId: string, now: number): CommissionPreview | undefined {
+  const p = raw as CommissionPreview;
+  if (exact(p, ['state', 'requestId', 'previewId', 'plan', 'expiresAt']) && p.state === 'preview'
+    && uuid(p.requestId) && p.requestId === requestId && uuid(p.previewId) && Number.isSafeInteger(p.expiresAt)
+    && p.expiresAt > now && p.expiresAt <= now + 60000 && commissionPlan(p.plan)) return p;
+}
+
+export function commissionRecord(raw: unknown, expected?: string): CommissionRecord | undefined {
+  const r = raw as CommissionRecord;
+  if (!expected && (r?.state === 'ready' || r?.state === 'unavailable') && exact(r, ['state'])) return r;
+  if (!uuid(r?.requestId) || (expected && expected !== r.requestId)) return;
+  if (!['pending', 'declined', 'no-target', 'unknown', 'observed'].includes(r.state)) return;
+  if (r.state !== 'declined' && r.state !== 'no-target' && exact(r, ['state', 'requestId', 'plan']) && r.plan && commissionPlan(r.plan)) return r;
+  if (r.state !== 'observed' && exact(r, ['state', 'requestId'])) return r;
+}
+
+type CommissionPost = { requestId: string; source: Record<string, unknown> } & (
+  { path: 'propose'; question: string } | { path: 'approve'; previewId: string } | { path: 'cancel' });
+
 export const api = {
+  commission: async (signal?: AbortSignal, post?: CommissionPost): Promise<unknown> => {
+    if (!csrfToken || !hasPairToken() || signal?.aborted) throw new ApiError('pair-required', 401, undefined);
+    const init: RequestInit = { signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
+    if (post) {
+      if (!inventoryScope(post.source) || !uuid(post.requestId)) throw Error('invalid-context');
+      const context = Object.fromEntries(inventoryFields.map(field => [field, post.source[field]]));
+      const permission = post.path === 'propose' ? { question: post.question, allowDisclosure: true }
+        : post.path === 'approve' ? { previewId: post.previewId, allowAction: true } : {};
+      init.method = 'POST';
+      init.keepalive = post.path === 'cancel';
+      init.headers = { 'content-type': 'application/json', 'x-csrf-token': csrfToken };
+      init.body = JSON.stringify({ requestId: post.requestId, context, ...permission });
+    }
+    const response = await fetch(`/api/v1/player-commission${post ? `/${post.path}` : ''}`, init);
+    if (response.status !== 200) throw new ApiError('commission-refused', response.status, undefined);
+    return response.json();
+  },
   askPlayer: async (question: string, source: Record<string, unknown>, signal: AbortSignal) => {
     if (!hasPairToken() || !csrfToken || !validQuestion(question) || !inventoryScope(source) || signal.aborted) throw Error('not-ready');
     const context = Object.fromEntries(inventoryFields.map(field => [field, source[field]]));

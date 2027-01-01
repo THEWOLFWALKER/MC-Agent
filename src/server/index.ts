@@ -3,7 +3,7 @@ import fastifyCookie from '@fastify/cookie';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import type { RuntimeAssembly } from '../execution/factory.js';
+import { isCommissionRuntime, type RuntimeAssembly } from '../execution/factory.js';
 import type { ControlService } from '../control/service.js';
 import { CommandRequestSchema } from '../control/dto.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,7 +12,11 @@ import { parseStreamCursor, streamCursor } from '../diagnostics/stream-cursor.js
 import type { ReadonlyModelOptions } from '../providers/model-readonly.js';
 import { admitPlayerReadonly, registerPlayerReadonly } from './player-readonly.js';
 
+import { admitCommission, type CommissionOption } from './commission-admission.js';
+import { registerPlayerCommission } from './player-commission.js';
+
 export type ControlServerOptions = {
+  playerCommission?: CommissionOption;
   playerReadonly?: ReadonlyModelOptions;
   host?: string;
   heartbeatMs?: number;
@@ -116,6 +120,10 @@ export function generatePairingCode(): string {
 export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlService, options: ControlServerOptions = {}): FastifyInstance {
   const runtime = 'control' in runtimeOrControl && 'store' in runtimeOrControl ? runtimeOrControl as RuntimeAssembly : undefined;
   const control = runtime?.control ?? runtimeOrControl as ControlService;
+  if ((isCommissionRuntime(runtimeOrControl) || isCommissionRuntime(control)) && !options.playerCommission)
+    throw new Error('player-commission-configuration-invalid');
+  const commission = options.playerCommission === undefined ? undefined : admitCommission(runtime, options);
+  if (commission) options = { ...options, webRoot: commission.root };
   const player = options.playerReadonly === undefined ? undefined : admitPlayerReadonly(runtime, options);
   if (player) options = { ...options, webRoot: player.root };
   const app = Fastify({ logger: false, bodyLimit: options.maxBodyBytes ?? 1024 * 1024, exposeHeadRoutes: false });
@@ -160,7 +168,7 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     return Boolean(auth && options.cliBearer && safeEqual(auth.replace(/^Bearer /, ''), options.cliBearer));
   };
   const hostOk = (request: FastifyRequest) => {
-    if (player) {
+    if (player || commission) {
       const match = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::([1-9]\d{0,4}))?$/i.exec(request.headers.host ?? '');
       return Boolean(match && (!match[1] || Number(match[1]) <= 65535));
     }
@@ -176,6 +184,13 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     if (!expected.includes(origin) && origin !== options.allowedOrigin) { void reply.code(403).send({ error: { code: 'origin-not-allowed' } }); return false; }
     return true;
   };
+  if (commission) app.addHook('onRequest', async (request, reply) => {
+    if (!isLoopback(request) || !hostOk(request) || request.headers.authorization !== undefined
+      || (request.headers.origin !== undefined && request.headers.origin !== `http://${request.headers.host}`)
+      || (request.method === 'POST' && !request.headers.origin)) {
+      return reply.header('Cache-Control', 'no-store').code(403).send({ state: 'unknown', code: 'player-authorization-required' });
+    }
+  });
   const sweepSessions = () => {
     if (!pairing) return;
     const at = now();
@@ -267,8 +282,16 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const { profile, serverProfileId, runtimeProfile } = control.capabilities();
     return redact({ provider: control.provider(), profile, serverProfileId, runtimeProfile, pairing: Boolean(pairing),
       cliAccess: options.cliBearer ? 'configured' : 'not-configured',
+      ...(commission ? { playerCommission: { provider: commission.config.provider, model: commission.config.model, endpointHost: new URL(commission.config.baseUrl).hostname } } : {}),
       ...(player ? { playerReadonly: { provider: player.config.provider, model: player.config.model, endpointHost: new URL(player.config.baseUrl).hostname } } : {}) });
   });
+  if (commission) registerPlayerCommission(app, commission.runtime, { config: commission.config, port: commission.port }, (request, write) => {
+    if (!isLoopback(request) || !hostOk(request) || request.headers.authorization !== undefined
+      || ((write || request.headers.origin !== undefined) && request.headers.origin !== `http://${request.headers.host}`)) return;
+    const session = sessionOf(request);
+    const csrf = request.headers['x-csrf-token'];
+    if (session && (!write || typeof csrf === 'string' && safeEqualHashes(hash(csrf), session.csrfHash))) return session;
+  }, now);
   if (player) registerPlayerReadonly(app, player.runtime, player.config, request => {
     if (!isLoopback(request) || !hostOk(request) || request.headers.authorization !== undefined
       || request.headers.origin !== `http://${request.headers.host}`) return;
@@ -318,8 +341,8 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
       const requestId = !isConsult && typeof (request.body as { requestId?: unknown })?.requestId === 'string' ? (request.body as { requestId: string }).requestId : 'invalid';
       return reply.code(400).send({ requestId, command: 'invalid', state: 'rejected', code: 'invalid-command' });
     }
-    if (player && !['pause', 'resume', 'stop', 'quit'].includes(parsed.data.command)) {
-      return reply.code(403).send({ state: 'rejected', code: 'player-readonly-command-disabled' });
+    if ((commission || player) && !['pause', 'resume', 'stop', 'quit'].includes(parsed.data.command)) {
+      return reply.code(403).send({ state: 'rejected', code: commission ? 'player-commission-command-disabled' : 'player-readonly-command-disabled' });
     }
     try {
       const result = await control.command(parsed.data, isConsult || operator ? workspaceAuthorized : undefined);

@@ -1,4 +1,8 @@
 import { canonicalDatabaseFilePath } from '../persistence/database-path.js';
+import { assertCommissionDatabase, assertOrdinaryDatabase, commissionLedger, hasCommissionMarker } from '../persistence/player-commission.js';
+import { closeSync, existsSync, lstatSync, openSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
+import { connectMinecraft, isCommissionBody, isCommissionPort, type DirtOncePort, type requireCandidateSettings } from '../adapters/minecraft/candidate.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createModelContextProvider } from '../agent/model-context.js';
 import { createTargetRegistry, TARGET_BUNDLE_ID, TARGET_GAME } from '../compat/target.js';
@@ -263,6 +267,55 @@ function resolveProvider(options: RuntimeFactoryOptions): ResolvedProvider {
   };
 }
 
+const commissionOwners = new WeakMap<RuntimeAssembly | ControlService, { port: DirtOncePort; owns: () => boolean }>();
+export function isCommissionRuntime(subject: RuntimeAssembly | ControlService, port?: DirtOncePort) {
+  const binding = commissionOwners.get(subject);
+  // Even a revoked assembly cannot be remounted as an ordinary server.
+  return Boolean(binding && (port === undefined || binding.port === port && binding.owns()));
+}
+
+/** Only the dedicated path may reserve a commission store. Failed starts never delete or reset it. */
+export async function createCommissionRuntime(db: string, settings: ReturnType<typeof requireCandidateSettings>, initialize: boolean) {
+  const invalid = () => new Error('player-commission-configuration-invalid');
+  const file = canonicalDatabaseFilePath(db);
+  const parent = lstatSync(dirname(file));
+  if (db.split(sep).includes('..') || file !== resolve(db) || /(?:-wal|-shm|-journal|\.owner\.lock)$/i.test(file)
+    || parent.uid !== process.getuid?.() || (parent.mode & 0o022)
+    || typeof initialize !== 'boolean' || settings.maxDigs !== 1 || settings.materials.length !== 2
+    || !settings.materials.includes('grass_block') || !settings.materials.includes('dirt')) throw invalid();
+  const scope: StableScope = { serverProfileId: minecraftProfile, accountId: settings.username, worldGenerationId: settings.world, dimensionId: 'minecraft:overworld' };
+  const owner = new RuntimeOwnershipLock(file);
+  owner.acquire();
+  let session: Awaited<ReturnType<typeof connectMinecraft>> | undefined;
+  let bound: DirtOncePort | undefined;
+  try {
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const side = lstatSync(file + suffix, { throwIfNoEntry: false });
+      if (side && (initialize || !side.isFile() || side.nlink !== 1 || side.uid !== process.getuid?.() || (side.mode & 0o077))) throw invalid();
+    }
+    if (initialize) {
+      closeSync(openSync(file, 'wx', 0o600));
+      const store = new SQLiteStore(file);
+      try { commissionLedger(store, owner, scope).initialize(); } finally { store.close(); }
+    }
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600) throw invalid();
+    assertCommissionDatabase(file, scope);
+    session = await connectMinecraft(settings, { kind: 'commission', bind(port) {
+      if (bound) throw invalid();
+      bound = port;
+    } });
+    const actual = resolveStableScope(session.body.context);
+    if (!bound || !isCommissionPort(bound, session.body, session.bodyAdapter) || actual.status !== 'resolved'
+      || canonicalScopeKey(actual.scope) !== canonicalScopeKey(scope)) throw invalid();
+    const runtime = assembleRuntime({ db: file, ...session, profile: minecraftProfile }, owner, bound);
+    return { runtime, port: bound };
+  } catch (error) {
+    try { await session?.body.shutdown(); } finally { owner.release(); }
+    throw error;
+  }
+}
+
 /** Login itself can displace a live player. Take the same store lock before
  * opening the socket and hand it to the ordinary shutdown lifecycle, without
  * releasing it between connect and construction. */
@@ -276,7 +329,9 @@ export async function createMinecraftRuntime(options: RuntimeFactoryOptions & { 
   owner.acquire();
   let session: Awaited<ReturnType<typeof connect>> | undefined;
   try {
+    if (existsSync(owner.databasePath)) assertOrdinaryDatabase(owner.databasePath);
     session = await connect();
+    if (isCommissionBody(session.body)) throw new Error('candidate-commission-required');
     return assembleRuntime({ ...options, ...session, profile: minecraftProfile }, owner);
   } catch (error) {
     try { await session?.body.shutdown(); } finally { owner.release(); }
@@ -288,7 +343,7 @@ export function createRuntime(options: RuntimeFactoryOptions = {}): RuntimeAssem
   return assembleRuntime(options);
 }
 
-function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwnershipLock): RuntimeAssembly {
+function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwnershipLock, commission?: DirtOncePort): RuntimeAssembly {
   const profile = options.profile ?? 'simulated';
   const gameBundle = (options.adapterRegistry ?? createTargetRegistry()).resolve(
     options.gameBundleId ?? TARGET_BUNDLE_ID,
@@ -345,12 +400,17 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
   let persistControlInterlock = Boolean(ownership && (bridgeService || options.clientLifecycle || shutdown || !simulatedProfile));
   let store: SQLiteStore;
   try {
+    if (!commission && ownership && !claimed && !options.store && existsSync(ownership.databasePath)) assertOrdinaryDatabase(ownership.databasePath);
     store = options.store ?? new SQLiteStore(ownership?.databasePath ?? dbPath);
   } catch (error) {
-    ownership?.release();
+    if (!claimed) ownership?.release();
     throw error;
   }
   try {
+    if (commission) {
+      commissionLedger(store, ownership!, bridge.context).read();
+      if (store.listGoals().length) throw new Error('player-commission-goals-disabled');
+    } else if (hasCommissionMarker(store)) throw new Error('player-commission-database-reserved');
     const previousInterlock = ownership ? store.getRuntimeInterlock() : undefined;
     if (previousInterlock && previousInterlock.status !== 'clean') throw new Error('runtime-control-interlock-unclean');
     if (ownership && store.hasReadyTurnCheckpoint()) persistControlInterlock = true;
@@ -435,7 +495,7 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
     const goalManager = new GoalManager(store, session.events, () => bridge.context);
     // The scheduler's wake hook really advances one decision turn through the same AgentLoop.
     const scheduler = new TaskScheduler(session.events, async (reason, _generation, signal) => {
-      if (control.pausedValue || control.stoppingValue || !observationAvailable()) return;
+      if (commission || control.pausedValue || control.stoppingValue || !observationAvailable()) return;
       // Use the actual active goal (and its revision) so user goals can progress; without one
       // there is nothing to drive and the wake is a no-op.
       const active = goalManager.activeForScope(bridge.context)[0];
@@ -634,13 +694,20 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
 
       },
     } as RuntimeAssembly;
+    if (commission) {
+      const ledger = commissionLedger(store, ownership!, bridge.context);
+      const binding = { port: commission, owns: () => assembly.ownership === ownership && assembly.store === store
+        && assembly.control === control && assembly.bridge === bridge && ledger.owns() };
+      commissionOwners.set(assembly, binding);
+      commissionOwners.set(control, binding);
+    }
     control.attach(assembly);
     if (persistControlInterlock) store.setRuntimeInterlock('active');
     if (options.bridgeService?.autostart && startBridgeService) void startBridgeService().catch(() => undefined);
     return assembly;
   } catch (error) {
     // Construction failed after ownership was taken: never leak the shared store or its lock.
-    ownership?.release();
+    if (!claimed) ownership?.release();
     if (ownsStore) { try { store.close(); } catch { /* preserve the original failure */ } }
     throw error;
   }

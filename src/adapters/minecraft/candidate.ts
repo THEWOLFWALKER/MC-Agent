@@ -14,7 +14,11 @@ import type { Binding } from '../../motor/observation-authority.js';
 import { CraftingWindow } from './crafting-window.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
 import { DropEvidence, expectedDrop, samePoint, selectTarget, adjacentExposure, aimDirection } from './harvest.js';
-import { approach, clearPath, terrain, walkCell, footing } from './step.js';
+import { approach, approachTarget, clearPath, terrain, walkCell, footing } from './step.js';
+import { Commission, type DirtOncePort } from './commission.js';
+import { CommissionInventory } from './commission-inventory.js';
+import type { CommissionPlan } from '../../persistence/player-commission.js';
+export type { DirtOncePort } from './commission.js';
 import type { BlockPos } from '../../motor/types.js';
 
 export const minecraftProfile = 'minecraft-26.1-candidate';
@@ -50,6 +54,13 @@ function loadCandidate(root: string) {
 
 type Session = { currentRevision(): string; body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
 const sessions = new WeakMap<object, Session>();
+const ports = new WeakMap<object, Session>();
+const commissionBodies = new WeakSet<object>();
+export const isCommissionBody = (body:object):boolean => commissionBodies.has(body);
+export function isCommissionPort(port:unknown,body:object,adapter:object):boolean {
+  const s=port && typeof port==='object' ? ports.get(port) : undefined;
+  return !!s && s.body===body && s.adapter===adapter && sessions.get(body)===s && sessions.get(adapter)===s;
+}
 const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList; crafting: ReturnType<CraftingWindow['summary']> }>();
 export function approvedMinecraft(body?: object, adapter?: object) {
   const s = body && sessions.get(body);
@@ -82,8 +93,10 @@ function frozenCells(cells: Map<string, ObservedCell>): ReadonlyMap<string, Obse
   return view;
 }
 
-export async function connectMinecraft(settings: ReturnType<typeof requireCandidateSettings>) {
+export async function connectMinecraft(settings: ReturnType<typeof requireCandidateSettings>, mode?:{kind:'commission';bind:(port:DirtOncePort)=>void}) {
   const { username, world, port } = settings;
+  if (mode!==undefined) check(mode?.kind==='commission' && typeof mode.bind==='function' && settings.maxDigs===1
+    && settings.materials.length===2 && settings.materials.includes('dirt') && settings.materials.includes('grass_block'),'commission-settings');
   check(Number.isInteger(port) && port >= 1024 && port <= 65535 && /^[a-zA-Z0-9_]{3,16}$/.test(username)
     && /^[a-zA-Z0-9_.-]{1,64}$/.test(world) && Number.isInteger(settings.maxDigs) && settings.maxDigs >= 0 && settings.maxDigs <= 16, 'settings');
   const { api, data } = loadCandidate(settings.root);
@@ -94,6 +107,8 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     worldGenerationId: world, dimension: 'minecraft:overworld', connectionEpoch: randomUUID(), bodyEpoch: randomUUID() });
   const binding = Object.freeze({ context: bodyContextKey(context), observer: Object.freeze({}), id: randomUUID() });
   const inventory = new PlayerInventory(id => data.items[id]?.name);
+  const tools = mode && new CommissionInventory(id => data.items[id]?.name);
+  let commission: Commission | undefined;
   const crafting = new CraftingWindow(id => data.items[id]?.name);
   const owner = new RuntimeOwnershipLock(join(settings.root, `.minecraft-${username.toLowerCase()}`));
   owner.acquire();
@@ -104,10 +119,16 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   })();
   let ended = false, invalid = false, spawned = false, positioned = false, identified = false, entity: number | undefined;
   let lastWire = -Infinity, revision = 0, worldRevision = 0;
-  const invalidate = () => { invalid = true; crafting.accept('end', undefined); };
+  const invalidate = () => { invalid = true; commission?.port.revoke(); crafting.accept('end', undefined); };
   // Use only the protocol's two dig packets below: bot.dig would also predict air locally.
   const send = bot._client.write.bind(bot._client);
   bot._client.write = (name: string, p: unknown) => {
+    // Mineflayer mirrors held_item_slot via setQuickBarSlot. Never permit an
+    // independent outbound selection; the inbound packet is authoritative.
+    if (tools && name==='held_item_slot') {
+      if (tools.handIndex===undefined || (p as {slotId?:number})?.slotId!==tools.handIndex) invalidate();
+      return;
+    }
     if (['block_dig','use_item','use_entity','block_place','window_click','close_window','chat','chat_message','chat_command','set_creative_slot'].includes(name)) {
       invalidate(); return;
     }
@@ -136,6 +157,10 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       } else if (identified && entity !== undefined) crafting.accept(name, p);
       if (name === 'window_items') inventory.reset(p);
       if (name === 'set_slot') inventory.update(p);
+      if (tools && identified && entity!==undefined) {
+        tools.accept(name,p);
+        if (!tools.valid) commission?.port.revoke();
+      }
       if (proof) {
         check(name !== 'window_items', 'inventory-rebased');
         proof.accept(name, p, inventory.read()!);
@@ -192,11 +217,22 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   function safe(walking = false) {
     if (!connected()) return false;
     const day = bot.time?.clocks?.overworld, pos = bot.entity.position, floor = pos.floored();
+    if (mode) {
+      const {velocity:v,effects}=bot.entity;
+      if (!day || !Number.isFinite(day.rate) || !Number.isFinite(day.totalTicks) || day.totalTicks<0
+        || !Number.isFinite(bot.food) || bot.food>20 || !bot.entities || !effects || typeof effects!=='object'
+        || Array.isArray(effects) || Object.keys(effects).length || ![pos.x,pos.y,pos.z,v?.x,v?.y,v?.z].every(Number.isFinite)
+        || (!walking && (Math.hypot(v.x,v.z)>=.025 || Math.abs(v.y)>.1))) return false;
+    }
     return bot.time.doDaylightCycle && day?.rate > 0 && day.totalTicks % 24000 < 12500
       && (walking || ready() && Math.abs(pos.x-floor.x-0.5) < 0.19 && Math.abs(pos.z-floor.z-0.5) < 0.19 && pos.y === floor.y)
-      && !Object.values<any>(bot.entities).some(e => e.id !== entity && e.position.distanceTo(pos) < 6);
+      && !Object.values<any>(bot.entities).some(e => {
+        if (e?.id===entity) return false;
+        const distance=e?.position?.distanceTo?.(pos);
+        return distance<6 || (!!mode && !Number.isFinite(distance));
+      });
   }
-  function budget(block?: string) { return safe() && (!block || materials.has(block)) ? remaining : 0; }
+  function budget(block?: string) { return (!mode || commission?.budget(block)) && safe() && (!block || materials.has(block)) ? remaining : 0; }
   const mobile = settings.allowApproach === true && remaining > 0;
   let start: BlockPos | undefined, routeOwner: string | undefined, running: AbortController | undefined, routeUsed = false;
   function openRoute(a: BlockPos, b: BlockPos) {
@@ -213,29 +249,38 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     check(mobile && !running && safe() && dispatch && plan.ownerToken && plan.leaseId && bodyContextKey(plan.context) === binding.context
       && current && current.revision === plan.observationRef && plan.observationRef === String(revision) && plan.worldRevision === String(worldRevision)
       && clock.now()-current.observedAt < 500 && (plan.intent.kind === 'walk' || plan.intent.kind === 'jump'), 'motion-gate');
-    const from = bot.entity.position.floored(), to = plan.intent.toward, cells = terrain(current), returning = !!start;
+    const from = bot.entity.position.floored(), to = Object.freeze({...plan.intent.toward}), cells = terrain(current), returning = !!start;
+    const initial=pointOf(bot.entity.position);
+    const move=commission?.beginMove(from,to,plan.ownerToken,plan.leaseId);
+    if (mode) check(move && stableTerrain(move.plan,move.dug) && visibleTarget(current,move.plan,move.dug),'commission-path');
     check(clearPath(from,to,cells) && openRoute(from,to), 'path-not-clear');
     if (start) check(routeOwner === plan.ownerToken && samePoint(start,to),'return-only');
     else check(!routeUsed && remaining && [...materials].some(material => {
       const next = approach(from,material,cells); return next && samePoint(next,to);
     }), 'route-not-approved');
     const active = new AbortController(); running = active; routeOwner = plan.ownerToken;
-    const guard = () => check(!active.signal.aborted && clock.now() < plan.deadline && safe(true) && openRoute(from,to), 'route-revoked');
+    const guard = (beforeFirstKey=false) => {
+      check(safe(!move || !beforeFirstKey) && (!move || !beforeFirstKey || samePoint(initial,bot.entity.position)) && openRoute(from,to)
+        && (!move || stableTerrain(move.plan,move.dug)), 'route-revoked');
+      move?.guard();
+      check(!active.signal.aborted && clock.now()<plan.deadline,'route-revoked');
+    };
     try {
-      guard(); dispatch(); routeUsed = true;
-      await walkCell(bot,plan,from,guard);
+      guard(true); dispatch(); routeUsed = true;
+      await walkCell(bot,{...plan,intent:{...plan.intent,toward:to}},from,guard);
       check(safe() && revision > Number(plan.observationRef),'motion-unsettled');
+      move?.landed();
       start = returning ? undefined : { x:from.x, y:from.y, z:from.z };
       lastCommandId = plan.commandId;
       return { accepted:true, commandId:plan.commandId, observedRevision:String(revision) };
     } catch (error) { invalidate(); bot.clearControlStates(); bot.quit('motion-interrupted'); throw error; }
     finally { running = undefined; }
   };
-  function choose(block: string, finishing = false) {
+  function choose(block: string, finishing = false, exact?:BlockPos) {
     if (finishing ? !safe() : !budget(block)) return;
     const frame = adapter.peek!(), pos = bot.entity.position, eye = pos.offset(0,bot.entity.eyeHeight,0), root = pos.floored();
     if (start && !openRoute(root, start)) return;
-    const choices = [...frame.cells.values()].filter(c => c.block === block && (!start || c.pos.x !== start.x || c.pos.z !== start.z) && adjacentExposure(root, c.pos, p => {
+    const choices = [...frame.cells.values()].filter(c => c.block === block && (!exact || samePoint(c.pos,exact)) && (!start || c.pos.x !== start.x || c.pos.z !== start.z) && adjacentExposure(root, c.pos, p => {
       const at = (dy: number) => frame.cells.get(`${p.x},${p.y+dy},${p.z}`);
       return at(0)?.cell === 'free' && at(1)?.cell === 'free' && at(-1)?.shape === 'full_cube';
     })).map(c => {
@@ -254,37 +299,120 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     });
     return selectTarget(choices, block, inventory.read()!);
   }
+  const pointOf=({x,y,z}:BlockPos)=>Object.freeze({x,y,z});
+  const cellKey=({x,y,z}:BlockPos)=>`${x},${y},${z}`;
+  let terrainSeal:string|undefined;
+  function visibleTarget(frame:WorldObservation,p:Readonly<CommissionPlan>,dug=false) {
+    const target=frame.cells.get(cellKey(p.target));
+    return target?.block===(dug?'air':p.block) && target.cell===(dug?'free':'blocked');
+  }
+  // Raw neighborhood reads are safety vetoes only. A target or route can only
+  // be proposed from the observed, ray-limited projection above.
+  function seal(p:Readonly<CommissionPlan>,dug=false) {
+    const {from,stand,target}=p;
+    if (![from,stand,target].every(c=>[c.x,c.y,c.z].every(Number.isSafeInteger))
+      || [from,stand].some(c=>target.x===c.x && target.z===c.z) || !openRoute(from,stand)
+      || Object.keys(bot.entity.effects??{}).length) return;
+    const root=bot.entity.position.floored();
+    const read=(p:BlockPos,x=0,y=0,z=0)=>bot.blockAt(root.offset(p.x-root.x+x,p.y-root.y+y,p.z-root.z+z),false);
+    const full=(b:any)=>b?.boundingBox==='block' && b.shapes?.length===1 && b.shapes[0].join(',')==='0,0,0,1,1,1';
+    const hit=read(target),below=read(target,0,-1);
+    if ((dug ? hit?.name!=='air' : hit?.name!==p.block || !full(hit) || hit.diggable!==true) || read(target,0,1)?.name!=='air'
+      || !full(below) || !footing(below.name)) return;
+    const around=[[1,0],[-1,0],[0,1],[0,-1]].map(([x,z])=>read(target,x,0,z));
+    if (around.some(b=>b?.name!=='air' && !(full(b) && (footing(b.name)||b.name==='crafting_table'||b.name==='furnace')))) return;
+    return JSON.stringify([read(from,0,-1),read(stand,0,-1),below,...around].map(b=>[b.name,b.stateId]));
+  }
+  function stableTerrain(p:Readonly<CommissionPlan>,dug=false) {
+    return !!terrainSeal && seal(p,dug)===terrainSeal;
+  }
+  function reachableFromStand(p:Readonly<CommissionPlan>) {
+    // The approved stand is centered; the actual post-walk ray must still
+    // independently hit the very same block from the final eye position.
+    const {stand,target}=p, pos=bot.entity.position;
+    const eye=pos.offset(stand.x+.5-pos.x,stand.y+bot.entity.eyeHeight-pos.y,stand.z+.5-pos.z);
+    const delta=pos.offset(target.x+.5-pos.x,target.y+.5-pos.y,target.z+.5-pos.z).minus(eye);
+    const hit=bot.world.raycast(eye,aimDirection(delta),delta.norm()+.01);
+    return hit?.name===p.block && hit.diggable===true && samePoint(hit.position,target)
+      && Number.isInteger(hit.face) && hit.face>=0 && hit.face<=5 && delta.norm()<=5.1;
+  }
+  function preview() {
+    if (!safe() || !remaining || !tools?.freeze()) return;
+    const frame=sample(),from=pointOf(bot.entity.position.floored());
+    const dirtBefore=quantity(inventory.read()!,'dirt');
+    for (const step of mobile?[false,true]:[false]) for (const block of ['dirt','grass_block'] as const) {
+      const next=step?approachTarget(from,block,terrain(frame)):undefined;
+      const target=step?next?.target:choose(block,true)?.point;
+      if (!target) continue;
+      const p=Object.freeze({block,target:pointOf(target),from,stand:pointOf(next?.stand??from),dirtBefore});
+      if (!visibleTarget(frame,p) || !reachableFromStand(p)) continue;
+      terrainSeal=seal(p);
+      if (terrainSeal) return p;
+    }
+  }
+  function revalidate(p:Readonly<CommissionPlan>) {
+    if (!safe() || !remaining || !stableTerrain(p) || !samePoint(bot.entity.position.floored(),p.from)) return false;
+    const frame=sample();
+    if (!visibleTarget(frame,p) || !reachableFromStand(p) || quantity(inventory.read()!,'dirt')!==p.dirtBefore) return false;
+    if (samePoint(p.from,p.stand)) return !!choose(p.block,true,p.target);
+    const next=approachTarget(p.from,p.block,terrain(frame));
+    return !!next && samePoint(next.stand,p.stand) && samePoint(next.target,p.target);
+  }
   const harvest: Pick<BodyAdapter,'findBlock'|'digBlock'> = {
     async findBlock(block) {
-      const point = choose(block)?.point;
+      const exact=commission?.lookup(block);
+      if (mode && !exact) return;
+      const point = choose(block,false,exact)?.point;
       if (point) return { x: point.x, y: point.y, z: point.z };
     },
     async digBlock(spot, block, options) {
-      const hit = choose(block), slots = inventory.read(), item = expectedDrop(block);
+      const grant=commission?.beginDig(bot.entity.position.floored(),spot,block);
+      if (mode) check(grant && remaining===1 && stableTerrain(grant.plan),'commission-dig');
+      const hit = choose(block,!!grant,grant?.plan.target), slots = inventory.read(), item = expectedDrop(block);
       check(hit && samePoint(hit.point, spot) && item && slots && options?.beforeDispatch && options.beforeFinish && options.commandId && !proof, 'target-not-authorized');
       check(slots.length < 36 || slots.some(s => s.item === item && s.count < 64), 'inventory-full');
       const origin = bot.entity.position.clone();
-      const duration = bot.digTime(hit.hit) + 150;
-      const signal = options.signal, deadline = Math.min(options.deadline ?? Infinity, clock.now()+7000);
+      const duration = (tools ? hit.hit.digTime(tools.toolId,false,false,false,[],{}) : bot.digTime(hit.hit)) + 150;
+      const signal = grant && options.signal ? AbortSignal.any([grant.signal,options.signal]) : grant?.signal ?? options.signal;
+      const deadline = Math.min(options.deadline ?? Infinity, clock.now()+7000);
       check(duration > 0 && duration < 5000 && clock.now()+duration < deadline && !signal?.aborted, 'unsafe-duration');
       const packet = (status: number) => send('block_dig', { status, location: hit.point, face: hit.face, sequence: ++sequence });
       options.beforeDispatch();
+      if (grant) {
+        check(!signal?.aborted && clock.now()+duration<deadline && stableTerrain(grant.plan) && samePoint(origin,bot.entity.position)
+          && choose(block,true,grant.plan.target)?.face===hit.face,'commission-start');
+        grant.start();
+        check(!signal?.aborted && clock.now()+duration<deadline,'commission-start-expired');
+      }
       remaining--; lastCommandId = undefined;
       try {
         packet(0);
         await delay(duration, undefined, { signal });
         const live = safe() && !signal?.aborted && clock.now() < deadline;
-        const currentHit = choose(block, true);
+        const currentHit = choose(block, true,grant?.plan.target);
         check(live && currentHit && samePoint(hit.point,currentHit.point) && hit.face === currentHit.face && samePoint(origin,bot.entity.position)
           && JSON.stringify(slots) === JSON.stringify(inventory.read()), 'unsafe-finish');
         options.beforeFinish();
-        proof = new DropEvidence(spot, entity!, data.itemsByName[item].id, item, slots);
+        if (grant) {
+          check(!signal?.aborted && clock.now()<deadline && stableTerrain(grant.plan) && samePoint(origin,bot.entity.position)
+            && choose(block,true,grant.plan.target)?.face===hit.face,'commission-finish');
+        }
+        proof = new DropEvidence(grant?.plan.target??spot, entity!, data.itemsByName[item].id, item, slots);
+        if (grant) {
+          grant.finish();
+          check(!signal?.aborted && clock.now()<deadline,'commission-finish-expired');
+          tools!.finish();
+        }
         packet(2);
         while (!proof.complete(inventory.read()!)) {
           check(ready() && clock.now() < deadline, 'effect-unconfirmed');
           await delay(25, undefined, { signal });
         }
         check(ready() && !signal?.aborted && clock.now() < deadline, 'effect-expired');
+        if (grant) {
+          check(tools?.collected && stableTerrain(grant.plan,true) && safe() && samePoint(origin,bot.entity.position),'commission-effect');
+          grant.collected();
+        }
         lastCommandId = options.commandId;
         return { accepted: true, commandId: options.commandId, collected: 1, items: [item] };
       } catch (error) { invalidate(); bot.quit('uncertain-effect'); throw error; }
@@ -310,6 +438,15 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     const limit = clock.now() + 12000;
     while (!ready()) { check(!invalid && clock.now() < limit, 'join-failed'); await delay(50); }
     sample(); sessions.set(body, session); sessions.set(adapter, session);
+    if (mode) {
+      commission=new Commission({
+        matches:(b,a)=>b===body && a===adapter && sessions.get(b)===session && sessions.get(a)===session,
+        valid:()=>!!tools?.valid && connected(),preview,ready:revalidate,
+        stop:()=>{if(running){running.abort();bot.clearControlStates()}},
+      });
+      commissionBodies.add(body);commissionBodies.add(adapter);
+      ports.set(commission.port,session);mode.bind(commission.port);
+    }
     return { body, bodyAdapter: adapter, clock, inputsEnabled: remaining > 0 };
   } catch (error) { await shutdown(); throw error; }
 }

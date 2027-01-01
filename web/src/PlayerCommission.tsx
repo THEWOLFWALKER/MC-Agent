@@ -1,0 +1,221 @@
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { api, ApiError, commissionPreview, commissionRecord, currentPlayer, hasPairToken, inventoryProfile, inventoryScope,
+  playerModel, type Capabilities, type CommissionPlan, type CommissionPreview, type CommissionRecord, type Config,
+  type Provider, type Status } from './api';
+
+// Reading the durable record requires the same paired player, not an available
+// dig, fresh live view or permission to issue another action.
+function readScope(status?: Status, caps?: Capabilities, provider?: Provider, config?: Config) {
+  const mode = config?.playerCommission;
+  if (config?.playerReadonly !== undefined || !config?.pairing || config.profile !== inventoryProfile || caps?.profile !== inventoryProfile
+    || mode?.provider !== 'openai' || mode.endpointHost !== 'laneai.dev' || mode.model !== playerModel
+    || !provider || [provider, caps.provider, config.provider].some(p => p !== undefined &&
+      (p?.configured !== false || p.networkEnabled !== false || (p.transport !== undefined && p.transport !== 'unavailable')))
+    || !hasPairToken()) return;
+  return inventoryScope(status?.context);
+}
+
+type Attempt = { requestId: string; source: Record<string, unknown>; controller: AbortController; acting: boolean };
+// During the approved return jump a live peek can briefly be missing. Only
+// the server checks physical motion; this must not waive an identity change.
+function stillRunning(s?: Status) {
+  return s?.state === 'running' && s.session?.state === 'running' && !s.closed && s.paused === false && s.stopping === false
+    && (s.session.clientState === undefined || s.session.clientState === 'ready')
+    && (!s.body?.context || inventoryScope(s.body.context) === inventoryScope(s.context));
+}
+type View = CommissionRecord | CommissionPreview | { state: 'checking' | 'proposing' | 'acting' };
+const valid = (text: string) => !!text.trim() && new TextEncoder().encode(text).length <= 1024;
+const forbidden = (error: unknown) => error instanceof ApiError && (error.status === 401 || error.status === 403);
+const coords = ({ x, y, z }: CommissionPlan['target']) => `(${x}, ${y}, ${z})`;
+const fingerprint = (p: CommissionPlan) => [p.block, coords(p.target), coords(p.from), coords(p.stand), p.dirtBefore].join(':');
+
+export function useCommission(visible: boolean, connected: boolean, denied: boolean, status?: Status, caps?: Capabilities,
+  provider?: Provider, config?: Config) {
+  const [rejected, reject] = useState(false);
+  const [view, show] = useState<View>({ state: 'checking' });
+  const [question, edit] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [interrupted, warn] = useState(false);
+  const permission = useRef<string>();
+  const current = useRef<Attempt>();
+  // Correlation only; never retain a ticket, prompt or consent for a retry.
+  const sent = useRef<{ scope: string; requestId: string; plan?: string }>();
+  const reading = useRef<AbortController>();
+  const identity = useRef<string>();
+  const lastConfig = useRef(config);
+  const deadline = useRef(0);
+  const scope = visible && !denied && !rejected ? readScope(status, caps, provider, config) : undefined;
+  const live = !!scope && connected && (view.state === 'acting' ? stillRunning(status) : currentPlayer(status) === scope);
+  const clear = useCallback(() => { permission.current = undefined; setConsent(false); }, []);
+  const revoke = useCallback(() => {
+    clear(); edit('');
+    const attempt = current.current;
+    if (!attempt) return;
+    current.current = undefined;
+    attempt.controller.abort();
+    warn(true); show({ state: 'unknown' });
+    // Never promise delivery: keepalive is best effort even during pagehide.
+    void api.commission(undefined, { path: 'cancel', requestId: attempt.requestId, source: attempt.source }).catch(() => {});
+  }, [clear]);
+  const invalidate = useCallback(() => {
+    reading.current?.abort(); reading.current = undefined;
+    revoke(); show({ state: 'checking' });
+  }, [revoke]);
+  const check = useCallback((next: Status, nextCaps?: Capabilities, nextProvider?: Provider, nextConfig?: Config) => {
+    if (!identity.current) return;
+    if (identity.current !== readScope(next, nextCaps, nextProvider, nextConfig ?? lastConfig.current)) invalidate();
+    else if (current.current?.acting ? !stillRunning(next) : currentPlayer(next) !== identity.current) revoke();
+  }, [invalidate, revoke]);
+  const lookup = useCallback(async () => {
+    if (!scope || current.current || reading.current) return;
+    const controller = new AbortController();
+    reading.current = controller;
+    clear(); show({ state: 'checking' });
+    try {
+      const expected = sent.current?.scope === scope ? sent.current : undefined;
+      const record = commissionRecord(await api.commission(controller.signal), expected?.requestId);
+      if (controller.signal.aborted) return;
+      const mismatch = expected && record && (expected.plan
+        ? record.state === 'declined' || record.state === 'no-target' || (record.plan && expected.plan !== fingerprint(record.plan))
+        : record.state === 'observed');
+      show(!record || mismatch ? { state: 'unknown' } : record);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (forbidden(error)) reject(true);
+      show({ state: 'unknown' });
+    } finally { if (reading.current === controller) reading.current = undefined; }
+  }, [scope, clear]);
+  useLayoutEffect(() => { lastConfig.current = config; }, [config]);
+  useLayoutEffect(() => {
+    identity.current = scope;
+    if (scope) void lookup();
+    return invalidate;
+  }, [scope, lookup, invalidate]);
+  useLayoutEffect(() => { if (!live) revoke(); }, [live, revoke]);
+  useLayoutEffect(() => {
+    if (!scope) return;
+    const hide = () => { if (document.hidden) revoke(); };
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', revoke);
+    return () => { document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', revoke); };
+  }, [scope, revoke]);
+  useLayoutEffect(() => {
+    if (view.state !== 'preview') return;
+    const timer = setTimeout(revoke, Math.min(deadline.current - performance.now(), view.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [view, revoke]);
+
+  const submit = async () => {
+    if (!live || !scope || !status?.context || !consent || !permission.current || document.hidden || reading.current) return;
+    if (!hasPairToken()) { revoke(); reject(true); return; }
+    const review = view.state === 'preview' ? view : undefined;
+    if (review) {
+      if (permission.current !== review.previewId || current.current?.requestId !== review.requestId) return;
+      if (Date.now() >= review.expiresAt || performance.now() >= deadline.current) return revoke();
+      sent.current = { scope, requestId: review.requestId, plan: fingerprint(review.plan) };
+      current.current.acting = true;
+    } else {
+      if (view.state !== 'ready' || current.current || permission.current !== question || !valid(question)) return;
+      current.current = { requestId: crypto.randomUUID(), source: status.context, controller: new AbortController(), acting: false };
+      sent.current = { scope, requestId: current.current.requestId };
+    }
+    const attempt = current.current;
+    const { requestId, source, controller } = attempt;
+    clear(); show({ state: review ? 'acting' : 'proposing' });
+    try {
+      const response = await api.commission(controller.signal, review
+        ? { requestId, source, path: 'approve', previewId: review.previewId }
+        : { requestId, source, path: 'propose', question });
+      if (current.current !== attempt) return;
+      if (!hasPairToken()) { revoke(); reject(true); return; }
+      const now = Date.now();
+      const preview = !review && commissionPreview(response, requestId, now);
+      if (preview) {
+        deadline.current = performance.now() + preview.expiresAt - now;
+        show(preview); return;
+      }
+      const record = commissionRecord(response, requestId);
+      if (!review) {
+        if (record?.state !== 'declined' && record?.state !== 'no-target') return revoke();
+        show(record);
+      } else {
+        const matched = record?.state === 'observed' && record.plan && fingerprint(record.plan) === fingerprint(review.plan);
+        show(matched ? record : { state: 'unknown' });
+      }
+    } catch (error) {
+      if (current.current !== attempt) return;
+      if (forbidden(error)) { revoke(); reject(true); return; }
+      if (!review) return revoke();
+      // Losing the approval response does not authorize another POST.
+      show({ state: 'unknown' });
+    }
+    current.current = undefined; edit('');
+  };
+  return { view, question, consent, scope, live, interrupted, submit, revoke, check, lookup, rejected,
+    deny: useCallback(() => { invalidate(); reject(true); }, [invalidate]),
+    pairedAgain: () => { invalidate(); reject(false); warn(false); },
+    change: (value: string) => { if (current.current) revoke(); else { clear(); edit(value); } },
+    allow: (value: boolean) => {
+      permission.current = value ? (view.state === 'preview' ? view.previewId : question) : undefined;
+      setConsent(value);
+    } };
+}
+
+export function PlayerCommission({ entry, zh }: { entry: ReturnType<typeof useCommission>; zh: boolean }) {
+  const tr = (cn: string, en: string) => zh ? cn : en;
+  const { view, scope, question, live, consent } = entry;
+  const state = scope ? view.state : 'unavailable';
+  const plan = 'plan' in view && view.plan;
+  const review = state === 'preview' && plan;
+  const moving = review && coords(review.from) !== coords(review.stand);
+  const title = tr('单次委托', 'One-time commission');
+  const label = {
+    checking: tr('正在查询委托记录…', 'Checking the commission record…'),
+    ready: tr('目标：背包里再多 1 块泥土。模型只判断意图，游戏操作需另行确认。', 'Goal: gain 1 more dirt. The model only checks intent. Game actions require separate approval.'),
+    proposing: tr('正在判断意图并检查附近方块…', 'Checking intent and nearby blocks…'),
+    preview: tr('请核对本次操作', 'Review this action'),
+    acting: tr('正在尝试采集，结果未确认。', 'Attempting collection. Outcome unconfirmed.'),
+    pending: tr('委托尚未结束。只能查询，不能再次授权。', 'Commission pending. Check the record without issuing another request.'),
+    unavailable: tr('委托不可用，请检查配对、模式与连接。', 'Commission unavailable. Check pairing, mode and connection.'),
+    unknown: tr('结果未确认。请查询委托记录，不要重复发送。', 'Outcome unconfirmed. Check the record instead of sending again.'),
+    declined: tr('模型未接受委托，未执行游戏操作。本次机会已用完。', 'Model declined. No game action. This attempt is spent.'),
+    'no-target': tr('没有安全的目标，未执行游戏操作。本次机会已用完。', 'No safe target. No game action. This attempt is spent.'),
+    observed: tr(`协议记录显示泥土 ${plan && plan.dirtBefore} → ${plan && plan.dirtBefore + 1}，已回到原位。未经过独立服侧核验。`,
+      `Protocol record: dirt ${plan && plan.dirtBefore} → ${plan && plan.dirtBefore + 1}, back at the start. Not independently verified on the server.`),
+  }[state];
+  return <section className="player-question" aria-label={title}>
+    <h2>{title}</h2>
+    <p role="status">{label}</p>
+    {entry.interrupted && <p className="notice">{tr('取消是否送达未确认。服务可能继续到中断或超时，已发送的内容和操作无法撤回。', 'Cancellation delivery unconfirmed. Work may continue until interrupted or expired. You cannot undo data or actions already sent.')}</p>}
+    {(state === 'ready' || review || state === 'proposing') && <div className="compose-area composer">
+      <textarea aria-label={tr('委托内容', 'Request')} rows={2} autoComplete="off" spellCheck={false} value={question}
+        placeholder={tr('帮我再采集 1 块泥土', 'Collect 1 more dirt for me')} disabled={!live} onChange={event => entry.change(event.target.value)} />
+      {state === 'ready' && <>
+        {!live && <p className="notice">{tr('请等待连接和实时观测恢复。', 'Wait for a live connection and current observations.')}</p>}
+        {question.trim() && !valid(question) && <p role="alert">{tr('最多 1024 个 UTF-8 字节，含空格。', 'Limit: 1024 UTF-8 bytes including spaces.')}</p>}
+        <div className="disclosure" id="commission-disclosure">
+          <strong>laneai.dev · {playerModel}</strong>
+          <p>{tr('只外发上方原文，不附游戏数据或历史。请勿填写隐私信息。仅一次请求，可能计费；拒绝、超时或失败后均不能重试。', 'Your text only, exactly as entered. No game data or history. Omit private details. One model request; charges may apply. No retries after refusal, expiry or failure.')}</p>
+        </div>
+      </>}
+      {review && <div className="disclosure" id="commission-disclosure">
+        <strong>{tr('挖掘', 'Dig')} 1 × {review.block === 'dirt' ? tr('泥土', 'Dirt') : tr('草方块', 'Grass block')} {coords(review.target)}</strong>
+        <p>{tr('现有泥土', 'Dirt before')}: {review.dirtBefore} · {tr('目标', 'Goal')}: {review.dirtBefore + 1}</p>
+        <p>{tr('起点', 'Start')} {coords(review.from)} · {tr('站位', 'Stand')} {coords(review.stand)}</p>
+        <p>{moving ? tr('最多前进一步，再尝试原路返回一步，即使未挖掘也可能返回。', 'At most one step out and one step back along the same path, even if no dig occurs.') : tr('原地挖掘，不走动。', 'Dig in place without walking.')}</p>
+        {review.from.y > review.stand.y && <p>{tr('前方有一格落差，返回需跳回原位，可能失败。', 'One-block drop. The jump back to the start may fail.')}</p>}
+        <p>{tr('会改变地形，工具可能损耗 1 点。移动有风险，不保证拾取或返回。修改内容将取消委托。', 'Terrain may change. Tool wear up to 1. Movement carries risk; pickup and return are not guaranteed. Editing cancels this commission.')}</p>
+        {view.state === 'preview' && <p>{tr('授权截止', 'Approve by')} {new Date(view.expiresAt).toLocaleTimeString()}</p>}
+      </div>}
+      {(review || state === 'ready') && <div className="composer-actions" key={state}>
+        <label><input type="checkbox" aria-describedby="commission-disclosure" autoComplete="off" checked={consent}
+          disabled={!live || !valid(question)} onChange={event => entry.allow(event.target.checked)} />
+          {review ? tr('仅允许上述游戏操作一次', 'Allow only this game action once') : tr('仅允许本次外发原文', 'Allow sending this text once')}</label>
+        <button className="primary" disabled={!live || !consent || !valid(question)} onClick={entry.submit}>
+          {review ? tr('授权一次', 'Approve once') : tr('发送委托', 'Send request')}</button>
+      </div>}
+    </div>}
+    {(review || state === 'proposing' || state === 'acting') && <button className="danger-quiet" onClick={entry.revoke}>{tr('取消委托', 'Cancel commission')}</button>}
+    {scope && ['unknown', 'pending', 'unavailable'].includes(state) && <button onClick={entry.lookup}>{tr('查询结果', 'Check result')}</button>}
+  </section>;
+}

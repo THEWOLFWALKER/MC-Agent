@@ -1,0 +1,126 @@
+import { createHash, randomUUID } from 'node:crypto';
+import Fastify from 'fastify';
+import { afterEach, expect, it, vi } from 'vitest';
+import { canonicalScopeKey } from '../../src/contracts/context.js';
+import type { RuntimeAssembly } from '../../src/execution/factory.js';
+import { registerPlayerCommission } from '../../src/server/player-commission.js';
+
+// Offline fault injection only. These rows can test correlation, not prove gameplay.
+const mocks = vi.hoisted(() => ({ decide: vi.fn(), ledger: vi.fn() }));
+vi.mock('../../src/providers/model-readonly.js', () => ({ proposeDirtGain: mocks.decide }));
+vi.mock('../../src/persistence/player-commission.js', () => ({ commissionLedger: mocks.ledger }));
+vi.mock('../../src/server/commission-admission.js', () => ({ commissionIsolated: () => true }));
+vi.mock('../../src/adapters/minecraft/candidate.js', () => ({ minecraftReady: () => true, minecraftInventory:()=>[{item:'dirt',count:10},{item:'stone',count:80}], minecraftBinding:()=>({id:'generation'}) }));
+const context = { serverProfileId:'minecraft-26.1-candidate', accountId:'Offline', worldGenerationId:'fixture', dimension:'minecraft:overworld', connectionEpoch:'conn', bodyEpoch:'body' };
+const scopeKey = canonicalScopeKey({ serverProfileId:context.serverProfileId, accountId:context.accountId, worldGenerationId:'fixture', dimensionId:context.dimension });
+vi.mock('../../src/motor/contracts.js',()=>({currentBodyObservation:()=>true,observationSupport:()=> 'supported'}));
+const url = '/api/v1/player-commission';
+const cleanup: (()=>Promise<unknown>)[]=[];
+afterEach(async () => { for (const close of cleanup.splice(0)) await close(); vi.resetAllMocks(); });
+function fixture() {
+  const app = Fastify(); cleanup.push(() => app.close());
+  const plan = { block:'grass_block', from:{x:0,y:2,z:3}, stand:{x:0,y:2,z:3}, target:{x:1,y:2,z:3}, dirtBefore:9 };
+  let now = 20_000;
+  let session = { expiresAt:now+1_000_000 }; const generation = new AbortController();
+  const requestId = randomUUID();
+  const id = 'gather:'+createHash('sha256').update(JSON.stringify([scopeKey,requestId])).digest('hex')+':0';
+  const row: any = { state:'ready' };
+  const ledger = { owns:vi.fn(()=>true), read:()=>({...row}), claimModel:vi.fn(() => Object.assign(row,{state:'model',requestId})),
+    prepare:vi.fn(() => Object.assign(row,{state:'prepared',plan})), claimAction:vi.fn(() => Object.assign(row,{state:'spent'})),
+    finish:vi.fn((_id,state) => Object.assign(row,{state})) };
+  mocks.ledger.mockReturnValue(ledger);
+  mocks.decide.mockImplementation(async () => { expect(row.state).toBe('model'); return 'proposed'; });
+  const invocation = { executionId:'exec', context:{...context}, scopeKey, contextStatus:'resolved', status:'succeeded', outcome:'confirmed', skillId:'gather_blocks' };
+  const before = {context:{...context}, inventory:89,cell:'blocked',block:plan.block,drop:{item:'dirt',count:9},bindingGeneration:'generation',revision:'12',worldRevision:'4',cellRevision:'4',observedAt:300,planar:false};
+  const after = {...before,context:{...context},inventory:90,cell:'free',block:'air',drop:{item:'dirt',count:10},lastCommandId:'dig',revision:'17',worldRevision:'5',cellRevision:'5',observedAt:900};
+  const effect:any = {effectId:id,context:{...context},executionId:'exec',scopeKey,contextStatus:'resolved',actionOrdinal:0,revision:2,status:'confirmed',intent:{kind:'dig',block:plan.block,ordinal:0,...plan.target},
+    evidence:{baseline:before,observation:after,outcome:'confirmed',observedFree:true,inventoryDelta:1,commandId:'dig',collected:1}};
+  const effects=[effect];
+  const response = {ok:true,name:'start_skill',callId:requestId,result:{...invocation,positionAtResult:{x:.6,y:2,z:3.5,revision:'18'},harvest:{confirmedGain:1,unresolved:0,item:'dirt'}}};
+  const invoke=vi.fn(async () => {expect(row.state).toBe('spent'); return response;});
+  const getEffect = vi.fn((key:string) => invoke.mock.calls.length && key===id ? effect : undefined);
+  const latest={revision:'18',pose:{x:.6,y:2,z:3.5},bindingGeneration:'generation'};
+  const available=vi.fn(()=>true);
+  const runtime={control:{abortSignal:generation.signal},session:{state:'running'},bridge:{context},bodyAdapter:{peek:()=>latest},store:{getEffect,listEffects:()=>effects,getExecutionById:()=>invocation},
+    ownerId:'owner',ownership:{held:true},inputsEnabled:false,observationAvailable:available,router:{invoke}} as unknown as RuntimeAssembly;
+  const port={preview:()=>plan,revoke:vi.fn(),run:vi.fn(async (_plan,_requestId,_signal,current,run) => {
+    expect(_plan).toBe(plan); expect(current()).toBe(true); return run(plan.block);
+  })};
+  registerPlayerCommission(app,runtime,{port,config:{}} as any,()=>session,()=>now);
+  const post=async (op:string,args:object={}) => app.inject({method:'POST',url:`${url}/${op}`,payload:{requestId,context,...args}});
+  const propose=()=>post('propose',{question:'  再收一块泥土  ',allowDisclosure:true});
+  const approve=(previewId:string)=>post('approve',{previewId,allowAction:true});
+  const read=async()=> (await app.inject({method:'GET',url})).json();
+  return {available,latest,pair:()=>session={...session},advance:(ms:number)=>now+=ms,requestId,propose,approve,post,read,row,ledger,port,generation,invoke,getEffect,effect,effects,invocation,response};
+}
+
+it('spends each authority before the next capability and only reports this exact durable gain',async()=>{
+  const f=fixture();const preview=(await f.propose()).json();expect(preview.state).toBe('preview');
+  expect(mocks.decide.mock.calls[0][1]).toBe('  再收一块泥土  ');
+  expect(await f.read()).not.toHaveProperty('previewId');expect(f.invoke).not.toHaveBeenCalled();
+  expect((await f.approve(preview.previewId)).json().state).toBe('observed');
+  expect((await f.read()).state).toBe('observed');await f.approve(preview.previewId);
+  expect(f.invoke).toHaveBeenCalledTimes(1);expect(f.invoke).toHaveBeenCalledWith({id:f.requestId,name:'start_skill',arguments:JSON.stringify({skill:'gather_blocks',block:'grass_block',count:1})},expect.objectContaining({owner:'owner'}));
+});
+for(const reason of Object.keys({
+  target:{}, command:{}, scope:{}, epoch:{}, extra:{}, execution:{}, material:{}, unrelated:{}, pose:{}, stale:{}, total:{}, delta:{}, ordinal:{}, receipt:{}, oldPose:{}, wrongBinding:{}, wrongFoot:{}, missingPoseRevision:{}
+})) it(`withholds observation on ${reason} mismatch`,async()=>{
+  const f=fixture();const {previewId}=(await f.propose()).json();const {effect}=f;
+  switch(reason){
+    case 'target': effect.intent.x=9;break;
+    case 'command': effect.evidence.observation.lastCommandId='another';break;
+    case 'scope': effect.scopeKey='elsewhere';break;
+    case 'epoch': effect.context.connectionEpoch='old';break;
+    case 'extra': f.effects.push({...effect});break;
+    case 'execution': f.invocation.executionId='alien';break;
+    case 'material': effect.evidence.observation.drop.item='stone';break;
+    case 'unrelated': effect.effectId='other';break;
+    case 'pose': f.response.result.positionAtResult.x=1;break;
+    case 'stale': effect.evidence.observation.revision='12';break;
+    case 'total': effect.evidence.observation.inventory=91;break;
+    case 'delta': effect.evidence.baseline.drop.count=10;break;
+    case 'ordinal': effect.actionOrdinal=1;break;
+    case 'wrongBinding': f.latest.bindingGeneration='unrelated';break;
+    case 'oldPose': f.response.result.positionAtResult.revision='14';break;
+    case 'wrongFoot': f.latest.pose.y=3;break;
+    case 'missingPoseRevision': Reflect.deleteProperty(f.response.result.positionAtResult,'revision');break;
+    case 'receipt': f.response.callId=randomUUID();break;
+  }
+  await f.approve(previewId);expect(f.invoke).toHaveBeenCalledTimes(1);expect((await f.read()).state).toBe('unknown');
+});
+it.each(['cancel','expiry','pause'] as const)('invalidates captured preview on %s',async why=>{
+  const f=fixture();const {previewId}=(await f.propose()).json();
+  if(why==='cancel')await f.post('cancel');else if(why==='expiry')f.advance(60001);else f.generation.abort();
+  await f.approve(previewId);expect(f.invoke).not.toHaveBeenCalled();expect((await f.read()).state).toBe('unknown');
+});
+it('handles cancellation that overtakes the first HTTP request',async()=>{
+  const f=fixture();await f.post('cancel');await f.propose();expect(mocks.decide).not.toHaveBeenCalled();
+});
+it('does not accept a late completion after a cancellation during the skill',async()=>{
+  const f=fixture();const {previewId}=(await f.propose()).json();
+  const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {resolve,promise};};
+  const entered=deferred();const release=deferred();
+  f.invoke.mockImplementationOnce(async()=>{entered.resolve();await release.promise;return f.response;});
+  const action=f.approve(previewId);await entered.promise;await f.post('cancel');release.resolve();await action;
+  expect((await f.read()).state).toBe('unknown');expect(f.port.revoke).toHaveBeenCalled();
+});
+it('does not allow unbound early cancel to poison another browser pairing',async()=>{
+  const f=fixture();await f.post('cancel');f.pair();expect((await f.propose()).json().state).toBe('preview');
+});
+it('does not extend a preview that expired while checking ready',async()=>{
+  const f=fixture();const {previewId}=(await f.propose()).json();
+  f.available.mockImplementationOnce(()=>{f.advance(61000);return true;});
+  await f.approve(previewId);expect(f.invoke).not.toHaveBeenCalled();
+});
+it('invalidates synchronous action authority on loss of the original DB ownership',async()=>{
+  const f=fixture();const {previewId}=(await f.propose()).json();let validAtDispatch:boolean|undefined;
+  f.port.run.mockImplementationOnce(async (_plan,_requestId,_signal,current)=>{
+    f.ledger.owns.mockReturnValue(false);validAtDispatch=current();throw Error();
+  });
+  await f.approve(previewId);expect(validAtDispatch).toBe(false);
+});
+it('rejects request IDs the paired browser cannot recover',async()=>{
+  const f=fixture();const id='00000000-0000-0000-0000-000000000000';
+  const result=await f.post('propose',{requestId:id,question:'one more',allowDisclosure:true});
+  expect(result.statusCode).toBe(400);expect(mocks.decide).not.toHaveBeenCalled();
+});

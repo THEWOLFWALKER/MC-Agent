@@ -10,7 +10,7 @@ import { bodyStateFromObservation, legacyBodyStateView, currentBodyObservation, 
 import { ProviderTurnIncomplete } from '../providers/session.js';
 import { CheckpointTurnIncomplete } from '../agent/router.js';
 import { OperatorObserve, OperatorGather } from './dto.js';
-import { approvedMinecraft, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, isCommissionBody, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory } from '../adapters/minecraft/candidate.js';
 import { projectInventoryView, type InventoryView } from './inventory-view.js';
 import { restoreCheckpoint } from '../providers/checkpoint.js';
 import {
@@ -78,6 +78,7 @@ export class ControlService {
    * (FEC-29); a different payload is a conflict even before a durable receipt exists.
    */
   private readonly inflight = new Map<string, string>();
+  private commissionOnly = false;
   /** AgentLoop runs admitted by non-lifecycle commands; lifecycle commands wait on these only. */
   private readonly activeRuns = new Map<string, Promise<unknown>>();
   private closed = false;
@@ -85,8 +86,15 @@ export class ControlService {
   private committedClaimKey?: string;
   /** Aborts every AgentLoop run admitted through this service; replaced after each pause/stop. */
   private abortController = new AbortController();
-  constructor(runtime?: RuntimeAssembly, private readonly providerMetadataSource: ProviderMetadata | (() => ProviderMetadata) = { provider: 'unknown', configured: true, transport: 'unknown' }) { this.attached = runtime; }
-  attach(runtime: RuntimeAssembly) { this.attached = runtime; }
+  constructor(runtime?: RuntimeAssembly, private readonly providerMetadataSource: ProviderMetadata | (() => ProviderMetadata) = { provider: 'unknown', configured: true, transport: 'unknown' }) {
+    if (runtime) this.attach(runtime);
+  }
+  attach(runtime: RuntimeAssembly) {
+    const commission = isCommissionBody(runtime.bridge);
+    if (this.commissionOnly || commission && (this.attached || runtime.control !== this)) throw new Error('player-commission-control-required');
+    this.commissionOnly = commission;
+    this.attached = runtime;
+  }
   private get runtime(): RuntimeAssembly { if (!this.attached) throw new Error('control-not-attached'); return this.attached; }
   get pausedValue() { return this.paused; }
   get stoppingValue() { return this.stopping; }
@@ -446,6 +454,8 @@ export class ControlService {
     const parsed = CommandRequestSchema.safeParse(input);
     if (!parsed.success) return { requestId: typeof (input as any)?.requestId === 'string' ? (input as any).requestId : 'invalid', command: 'message', state: 'rejected', code: 'invalid-command', payloadHash: canonicalPayloadHash(input) };
     const request = parsed.data;
+    if (this.commissionOnly && !['pause', 'resume', 'stop', 'quit'].includes(request.command))
+      return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'player-commission-command-disabled', payloadHash: '' };
     if (request.command === 'workspace.consult' || request.command === 'workspace.consult.cancel') return this.workspaceCommand(request, workspaceAuthorized);
     if (request.requestId.startsWith(WorkspaceConsultIdPrefix)) return { requestId: 'invalid', command: request.command, state: 'rejected', code: 'reserved-request-id', payloadHash: '' };
     const payloadHash = canonicalPayloadHash({ command: request.command, payload: request.payload, expectedRevision: request.expectedRevision });

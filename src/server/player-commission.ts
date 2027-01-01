@@ -1,0 +1,225 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual as same } from 'node:util';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { minecraftBinding, minecraftInventory, minecraftReady, type DirtOncePort } from '../adapters/minecraft/candidate.js';
+import { quantity } from '../adapters/minecraft/inventory.js';
+import { currentBodyObservation, observationSupport } from '../motor/contracts.js';
+import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
+import type { RuntimeAssembly } from '../execution/factory.js';
+import { commissionLedger, type CommissionPlan } from '../persistence/player-commission.js';
+import { proposeDirtGain, type ReadonlyModelOptions } from '../providers/model-readonly.js';
+import { commissionIsolated } from './commission-admission.js';
+
+const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i).toLowerCase();
+const string = z.string().min(1);
+const identity = z.object({ serverProfileId: string, accountId: string, worldGenerationId: string,
+  dimension: string, connectionEpoch: string, bodyEpoch: string }).strict();
+const base = z.object({ requestId: uuid, context: identity }).strict();
+const proposal = base.extend({ allowDisclosure: z.literal(true),
+  question: string.refine(q => Boolean(q.trim()) && Buffer.byteLength(q) <= 1024) });
+const approval = base.extend({ previewId: uuid, allowAction: z.literal(true) });
+const scopeOf = (context: RuntimeAssembly['bridge']['context']) => {
+  const scope = resolveStableScope(context);
+  if (scope.status !== 'resolved') throw Error('commission-scope-unavailable');
+  return canonicalScopeKey(scope.scope);
+};
+const effectKey = (scope: string, id: string) =>
+  `gather:${createHash('sha256').update(JSON.stringify([scope,id])).digest('hex')}:0`;
+const sequence = z.string().regex(/^\d{1,20}$/);
+const receipt = z.object({ ok: z.literal(true), name: z.literal('start_skill'), callId: string,
+  result: z.object({ executionId: string, status: z.literal('succeeded'), outcome: z.literal('confirmed'),
+    positionAtResult: z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite(), revision: sequence }) }) });
+const frame = z.object({ context: identity, planar: z.literal(false), bindingGeneration: string,
+  revision: sequence, worldRevision: sequence, cellRevision: sequence, observedAt: z.number().finite(),
+  inventory: z.number().int().safe().nonnegative(), drop: z.object({ item: z.literal('dirt'), count: z.number().int().safe().nonnegative() }),
+  cell: string, block: string, lastCommandId: string.optional() });
+const gain = z.object({ observedFree: z.literal(true), inventoryDelta: z.literal(1), collected: z.literal(1),
+  outcome: z.literal('confirmed'), commandId: string, baseline: frame, observation: frame });
+
+// A successful receipt is only a locator. Never attribute a matching row from another call,
+// nor reconstruct the old result from whatever the player happens to carry after reconnecting.
+function observed(runtime: RuntimeAssembly, scope: string, requestId: string, plan: CommissionPlan, response: unknown) {
+  const { result, callId } = receipt.parse(response);
+  const { store, bridge: { context } } = runtime;
+  const position = result.positionAtResult;
+  if (callId !== requestId || !same(plan.from, { x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) })) return false;
+  const execution = store.getExecutionById(result.executionId);
+  if (!execution || execution.executionId !== result.executionId || execution.skillId !== 'gather_blocks'
+    || execution.status !== 'succeeded' || execution.outcome !== 'confirmed' || execution.scopeKey !== scope
+    || execution.contextStatus !== 'resolved' || !same(execution.context, context)) return false;
+  const id = effectKey(scope, requestId);
+  const rows = store.listEffects(result.executionId);
+  const effect = rows[0];
+  if (rows.length !== 1 || !effect || effect.effectId !== id || effect.executionId !== result.executionId
+    || effect.scopeKey !== scope || effect.contextStatus !== 'resolved' || !same(effect.context, context)
+    || effect.status !== 'confirmed' || effect.actionOrdinal !== 0 || effect.revision !== 2
+    || !same(effect.intent, { kind: 'dig', block: plan.block, ...plan.target, ordinal: 0 })) return false;
+  const { commandId, baseline: a, observation: b } = gain.parse(effect.evidence);
+  const body = runtime.bodyAdapter;
+  const latest = body?.peek?.();
+  if (!latest || !body || !currentBodyObservation(latest, body, context, false)
+    || !minecraftBinding(latest, body, context) || latest.bindingGeneration !== b.bindingGeneration
+    || observationSupport(latest) !== 'supported' || BigInt(latest.revision) < BigInt(position.revision)
+    || BigInt(position.revision) < BigInt(b.revision)
+    || (!same(plan.from, plan.stand) && BigInt(position.revision) === BigInt(b.revision))) return false;
+  const { x, y, z } = latest.pose;
+  const slots = minecraftInventory(latest);
+  if (!same(plan.from, { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) }) || !slots
+    || quantity(slots, 'dirt') !== b.drop.count || quantity(slots) !== b.inventory) return false;
+  return same(a.context, context) && same(b.context, context) && a.bindingGeneration === b.bindingGeneration
+    && a.cell === 'blocked' && a.block === plan.block && b.cell === 'free' && b.block === 'air'
+    && a.lastCommandId !== commandId && b.lastCommandId === commandId && b.observedAt > a.observedAt
+    && BigInt(b.revision) > BigInt(a.revision) && BigInt(b.worldRevision) > BigInt(a.worldRevision)
+    && BigInt(b.cellRevision) > BigInt(a.cellRevision) && a.drop.count === plan.dirtBefore
+    && a.inventory >= a.drop.count && b.inventory === a.inventory + 1 && b.drop.count === a.drop.count + 1;
+}
+
+type Session = { expiresAt: number };
+type Attempt = {
+  id: string; session: Session; generation: AbortSignal; controller: AbortController;
+  expires: number; cutoff: number; timer?: NodeJS.Timeout; revoke: () => void;
+  phase: 'model' | 'preview' | 'action'; preview?: { id: string; plan: CommissionPlan };
+};
+const root = '/api/v1/player-commission';
+const unknown = { state: 'unknown' } as const;
+const fail = (reply: FastifyReply, status: number) => reply.code(status).send({ ...unknown, code: 'commission-unavailable' });
+export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeAssembly,
+  option: { config: ReadonlyModelOptions; port: DirtOncePort }, access: (request: FastifyRequest, write: boolean) => Session | undefined,
+  now: () => number) {
+  const { port, config } = option;
+  const { bridge, store, ownership, control } = runtime;
+  const context = identity.parse(bridge.context);
+  const scope = scopeOf(context);
+  if (!ownership) throw Error('commission-ownership-required');
+  const ledger = commissionLedger(store, ownership, context);
+  let active: Attempt | undefined;
+  let closed = false;
+  const canceledByPair = new WeakMap<Session, Set<string>>(); // A cancel may overtake a proposal sent by the same tab.
+  function end(a: Attempt, uncertain: boolean) {
+    if (active !== a) return;
+    active = undefined;
+    clearTimeout(a.timer);
+    a.generation.removeEventListener('abort', a.revoke);
+    a.controller.abort();
+    try { port.revoke(); } finally {
+      if (uncertain) {
+        try { ledger.finish(a.id, 'unknown'); } catch { /* an orphaned spend is permanently non-retryable */ }
+      }
+    }
+  }
+  function limit(a: Attempt, duration: number) {
+    clearTimeout(a.timer);
+    const remaining = Math.min(duration, a.session.expiresAt - now());
+    a.expires = Math.min(now() + remaining, a.session.expiresAt);
+    a.cutoff = performance.now() + remaining;
+    a.timer = setTimeout(a.revoke, Math.max(0, remaining));
+    a.timer.unref();
+  }
+  const isolated = () => runtime.bridge === bridge && runtime.store === store && runtime.ownership === ownership && ownership.held
+    && same(bridge.context, context) && commissionIsolated(runtime, port);
+  const running = () => !closed && isolated() && runtime.session.state === 'running' && runtime.control === control
+    && !control.pausedValue && !control.closedValue && !control.stoppingValue;
+  const valid = (a: Attempt) => active === a && !a.controller.signal.aborted && !a.generation.aborted
+    && a.generation === control.abortSignal && running() && ledger.owns()
+    && now() < Math.min(a.expires, a.session.expiresAt) && performance.now() < a.cutoff;
+  const ready = () => runtime.observationAvailable() && minecraftReady(bridge);
+  function status() {
+    if (active && !valid(active)) active.revoke();
+    const { state, plan, requestId } = ledger.read();
+    const transient = state === 'spent' || state === 'prepared' || state === 'model';
+    return { state: transient ? (active && active.id === requestId ? 'pending' : 'unknown') : state,
+      ...(requestId ? { requestId } : {}), ...(plan ? { plan } : {}) };
+  }
+  app.addHook('preClose', async () => { closed = true; active?.revoke(); });
+  const common = { bodyLimit: 16 * 1024,
+    onRequest: async (_request: FastifyRequest, reply: FastifyReply) => { reply.header('Cache-Control', 'no-store'); },
+    errorHandler: (_error: unknown, _request: FastifyRequest, reply: FastifyReply) => fail(reply, 400) };
+  app.get(root, common, async (req, reply) => {
+    const session = access(req, false);
+    if (!session || now() >= session.expiresAt || req.url.includes('?')) return fail(reply, 403);
+    if (!isolated()) return fail(reply, 503);
+    return status();
+  });
+  for (const op of ['propose','approve','cancel'] as const) app.post(`${root}/${op}`, common, async (req, reply) => {
+    const session = access(req, true);
+    if (!session || now() >= session.expiresAt) return fail(reply, 403);
+    if (req.url.includes('?') || req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return fail(reply, 400);
+    const input = (op === 'propose' ? proposal : op === 'approve' ? approval : base).safeParse(req.body);
+    if (!input.success || !same(input.data.context, context)) return fail(reply, 400);
+    const id = input.data.requestId;
+    const canceled = canceledByPair.get(session) ?? new Set<string>();
+    if (op === 'cancel') {
+      canceledByPair.set(session, canceled);
+      if (active?.session === session && active.id === id) active.revoke();
+      if (canceled.size < 128) canceled.add(id);
+      return unknown;
+    }
+    if (active && !valid(active)) active.revoke();
+    if (!running() || !ready()) return fail(reply, 503);
+    let a: Attempt;
+    if (op === 'propose') {
+      if (active || canceled.size >= 128 || canceled.has(id) || ledger.read().state !== 'ready') return fail(reply, 409);
+      ledger.claimModel(id);
+      a = { id, session, controller: new AbortController(), generation: control.abortSignal, phase: 'model', expires: 0, cutoff: 0,
+        revoke: () => end(a, true) };
+      active = a;
+      a.generation.addEventListener('abort', a.revoke, { once:true });
+      limit(a, 32_000);
+    } else {
+      if (!active || active.session !== session || active.id !== id || active.phase !== 'preview' || !active.preview
+        || !('previewId' in input.data) || active.preview.id !== input.data.previewId) return fail(reply, 409);
+      a = active;
+      if (!valid(a)) { a.revoke(); return fail(reply, 409); }
+      a.phase = 'action';
+      limit(a, 20_000);
+    }
+    // The preview outlives this response but never the pairing, lifecycle generation or deadline.
+    const current = () => !req.raw.aborted && !reply.raw.destroyed && access(req, true) === session && valid(a);
+    req.raw.once('aborted', a.revoke);
+    reply.raw.once('close', a.revoke);
+    try {
+      if (!current()) throw Error();
+      if (op === 'propose' && 'question' in input.data && typeof input.data.question === 'string') {
+        const decision = await proposeDirtGain(config, input.data.question, current, a.controller.signal);
+        if (!current() || !ready()) throw Error();
+        const plan = decision === 'proposed' ? port.preview() : undefined;
+        if (!current()) throw Error();
+        if (!plan) {
+          ledger.finish(id, decision === 'declined' ? 'declined' : 'no-target');
+          end(a, false);
+        } else {
+          ledger.prepare(id, plan);
+          if (!current()) throw Error();
+          a.phase = 'preview';
+          a.preview = { plan, id: randomUUID() };
+          limit(a, 60_000);
+          return { state: 'preview', requestId: id, previewId: a.preview.id, expiresAt: a.expires, plan };
+        }
+      } else {
+        const plan = a.preview!.plan;
+        if (store.getEffect(effectKey(scope,id))) throw Error();
+        ledger.claimAction(id);
+        if (!current()) throw Error();
+        const signal = a.controller.signal;
+        let invoked = false;
+        const result = await port.run(plan, id, signal, current, async block => {
+          if (invoked || !current() || block !== plan.block) throw Error();
+          invoked = true;
+          return runtime.router.invoke({ id, name: 'start_skill', arguments: JSON.stringify({ skill:'gather_blocks', block, count:1 }) },
+            { owner: runtime.ownerId, signal });
+        });
+        if (!invoked || !current() || !ready() || !observed(runtime, scope, id, plan, result) || !current()) throw Error();
+        ledger.finish(id, 'observed');
+        end(a, false);
+      }
+      return status();
+    } catch {
+      a.revoke();
+      return fail(reply, 503);
+    } finally {
+      req.raw.off('aborted', a.revoke);
+      reply.raw.off('close', a.revoke);
+    }
+  });
+}
