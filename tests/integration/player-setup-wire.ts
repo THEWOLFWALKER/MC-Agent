@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
 /** Copy only the trusted test dependency tree. Never edit the original or invoke its real bot loader. */
-export function installInboundFixture(install: string, root: string, log: string) {
+export function installInboundFixture(install: string, root: string, log: string, fixed = false) {
   const source = realpathSync(install), modules = join(source, 'node_modules');
   const entry = 'node_modules/mineflayer/index.js';
   mkdirSync(root, { mode: 0o700 });
@@ -28,14 +28,30 @@ export function installInboundFixture(install: string, root: string, log: string
       const itemCount = existsSync(${JSON.stringify(log)}) ? 11 : 9;
       record('joined');
       const forbidden = () => { record('unexpected-action'); throw Error('no actions'); };
-      const client = Object.assign(new EventEmitter(), { write: forbidden });
+      const fixed = ${fixed};
+      const target = new Vec3(1, 5, 0);
+      let started = false, dug = false;
+      const stack = n => ({itemId:28,itemCount:n,addedComponentCount:0,removedComponentCount:0,components:[],removeComponents:[]});
+      const client = Object.assign(new EventEmitter(), { write(name,p) {
+        if (!fixed || name !== 'block_dig' || dug || !target.equals(p.location)) return forbidden();
+        if (!started && p.status === 0) { started = true; return record('start'); }
+        if (!started || p.status !== 2) return forbidden();
+        dug = true;
+        record('finish');
+        packet('block_change',{location:target,type:0});
+        packet('spawn_entity',{entityId:9,type:71,x:1.5,y:5.5,z:.5});
+        packet('entity_metadata',{entityId:9,metadata:[{key:8,type:'item_stack',value:stack(1)}]});
+        packet('collect',{collectorEntityId:7,collectedEntityId:9,pickupItemCount:1});
+        packet('set_slot',{windowId:0,stateId:2,slot:9,item:stack(itemCount+1)});
+      } });
       const packet = (name, value, state = 'play') => client.emit('packet', value, { name, state });
-      const blockAt = position => position.y === 4
-        ? { position, name: 'stone', boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]] }
+      const blockAt = position => position.y === 4 || (fixed && !dug && target.equals(position))
+        ? { position, name: fixed && target.equals(position) ? 'grass_block' : 'stone', diggable:true,digTime:()=>1,face:1,boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]] }
         : { position, name: 'air', boundingBox: 'empty', shapes: [] };
       const bot = Object.assign(new EventEmitter(), {
         _client: client, version: '26.1', protocolVersion: 775, food: 20, health: 20, entities: {},
         game: { gameMode: 'survival', dimension: 'overworld' },
+        ...(fixed && { time:{doDaylightCycle:true,clocks:{overworld:{rate:1,totalTicks:2000}}},canDigBlock:()=>true,clearControlStates:()=>{} }),
         entity: { id: 7, position: new Vec3(.5, 5, .5), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, eyeHeight: 1.62, onGround: true },
         blockAt, world: { raycast(eye, direction, distance) {
           const hit = blockAt(eye.plus(direction.scaled(distance - .01)).floored());
@@ -48,6 +64,7 @@ export function installInboundFixture(install: string, root: string, log: string
       queueMicrotask(() => {
         packet('success', { username: 'Observer' }, 'login');
         packet('login', { entityId: 7, worldState: { name: 'minecraft:overworld', gamemode: 'survival' } });
+        if (fixed) { bot.entity.effects = {}; packet('held_item_slot', {slot:3}); }
         packet('map_chunk', {});
         const items = Array.from({length: 46}, () => ({ itemCount: 0 }));
         items[9] = { itemId: 28, itemCount, addedComponentCount: 0, removedComponentCount: 0, components: [], removeComponents: [] };

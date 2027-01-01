@@ -15,7 +15,7 @@ function check(ok: unknown): asserts ok { if (!ok) throw unavailable(); }
 export function openSetupHost(options: Options): SetupHost & { close(): void } {
   const { state, root, port, webRoot, apiKeyFile } = options;
   let files: ReturnType<typeof openPlayerFiles> | undefined;
-  try { files = openPlayerFiles({ state, root, port, apiKeyFile }); } catch { /* show triage, never recreate */ }
+  try { files = openPlayerFiles({ state, root, port, ...('apiKeyFile' in options && { apiKeyFile }) }); } catch { /* show triage, never recreate */ }
   let blocked = !files;
   let revoke: (() => void) | undefined;
   let preview: string | undefined;
@@ -29,7 +29,8 @@ export function openSetupHost(options: Options): SetupHost & { close(): void } {
     delete profile.landmark;
     const web = playerWebRoot(webRoot, []);
     check(web === webRoot && ![state,root,...(apiKeyFile ? [apiKeyFile] : [])].some(p => resolve(p) === web || resolve(p).startsWith(web + '/')));
-    if (selection.mode !== 'inventory') {
+    if (profile.mode === 'fixed') check(!('apiKeyFile' in options));
+    if (profile.mode === 'questions' || profile.mode === 'commission') {
       check(apiKeyFile && !['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy',
         'NODE_TLS_REJECT_UNAUTHORIZED','NODE_EXTRA_CA_CERTS','SSL_CERT_FILE','SSL_CERT_DIR','NODE_USE_ENV_PROXY','NODE_USE_SYSTEM_CA'].some(k => process.env[k])
         && !/--(?:use-env-proxy|use-openssl-ca|use-system-ca)/.test(`${process.env.NODE_OPTIONS ?? ''} ${process.execArgv.join(' ')}`));
@@ -59,8 +60,10 @@ export function openSetupHost(options: Options): SetupHost & { close(): void } {
     try {
       const run = files.begin(profile);
       code = run.code;
+      check(profile.mode === 'fixed' ? run.binding && run.binding.code === code : !run.binding);
       launch = { db: run.db, config: run.config, pair: run.pair, init: run.init, mode: profile.mode, webRoot,
-        ...(enabled && { landmark: true }), ...(profile.mode !== 'inventory' && { apiKeyFile }) };
+        ...(run.binding && { binding: run.binding }),
+        ...(enabled && { landmark: true }), ...((profile.mode === 'questions' || profile.mode === 'commission') && { apiKeyFile }) };
       // Keep terminal SIGINT in the launcher. Retain the referenced IPC lifeline:
       // only its explicit stop may authorize a clean receipt; disconnect revokes.
       proc = fork(worker, [], { execPath: process.execPath, execArgv: [], cwd: '/', env: {},

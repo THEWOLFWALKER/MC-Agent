@@ -2,14 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { minecraftBinding, minecraftInventory, minecraftReady, type DirtOncePort } from '../adapters/minecraft/candidate.js';
+import { minecraftBinding, minecraftInventory, minecraftReady } from '../adapters/minecraft/candidate.js';
 import { quantity } from '../adapters/minecraft/inventory.js';
 import { currentBodyObservation, observationSupport } from '../motor/contracts.js';
 import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import type { RuntimeAssembly } from '../execution/factory.js';
 import { commissionLedger, type CommissionPlan } from '../persistence/player-commission.js';
-import { commissionFailure, proposeDirtGain, type ReadonlyModelOptions } from '../providers/model-readonly.js';
-import { commissionIsolated } from './commission-admission.js';
+import { commissionFailure, proposeDirtGain } from '../providers/model-readonly.js';
+import { commissionIsolated, consumeFixedPermit, type CommissionOption } from './commission-admission.js';
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i).toLowerCase();
 const string = z.string().min(1);
@@ -19,6 +19,9 @@ const base = z.object({ requestId: uuid, context: identity }).strict();
 const proposal = base.extend({ allowDisclosure: z.literal(true),
   question: string.refine(q => Boolean(q.trim()) && Buffer.byteLength(q) <= 1024) });
 const approval = base.extend({ previewId: uuid, allowAction: z.literal(true) });
+const fixedBase = base.extend({ fixed: z.literal('dirt-one') });
+const fixedProposal = fixedBase.extend({ allowPreview: z.literal(true) });
+const fixedApproval = approval.extend({ fixed: z.literal('dirt-one') });
 const scopeOf = (context: RuntimeAssembly['bridge']['context']) => {
   const scope = resolveStableScope(context);
   if (scope.status !== 'resolved') throw Error('commission-scope-unavailable');
@@ -79,20 +82,23 @@ type Session = { expiresAt: number };
 type Attempt = {
   id: string; session: Session; generation: AbortSignal; controller: AbortController;
   expires: number; cutoff: number; timer?: NodeJS.Timeout; revoke: () => void;
-  phase: 'model' | 'preview' | 'action'; preview?: { id: string; plan: CommissionPlan };
+  phase: 'model' | 'fixed' | 'preview' | 'action'; preview?: { id: string; plan: CommissionPlan };
 };
 const root = '/api/v1/player-commission';
 const unknown = { state: 'unknown' } as const;
 const fail = (reply: FastifyReply, status: number) => reply.code(status).send({ ...unknown, code: 'commission-unavailable' });
 export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeAssembly,
-  option: { config: ReadonlyModelOptions; port: DirtOncePort }, access: (request: FastifyRequest, write: boolean) => Session | undefined,
+  option: CommissionOption, access: (request: FastifyRequest, write: boolean) => Session | undefined,
   now: () => number) {
   const { port, config } = option;
+  const fixed = 'fixed' in config;
+  if (fixed) consumeFixedPermit(runtime, option);
+  else if (!commissionIsolated(runtime, port)) throw Error('player-commission-configuration-invalid');
   const { bridge, store, ownership, control, session: runtimeSession, bodyAdapter } = runtime;
   const context = identity.parse(bridge.context);
   const scope = scopeOf(context);
   if (!ownership) throw Error('commission-ownership-required');
-  const ledger = commissionLedger(store, ownership, context);
+  const ledger = fixed ? commissionLedger(store, ownership, context, 'fixed') : commissionLedger(store, ownership, context);
   let active: Attempt | undefined;
   let closed = false;
   const canceledByPair = new WeakMap<Session, Set<string>>(); // A cancel may overtake a proposal sent by the same tab.
@@ -111,7 +117,7 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
       if (uncertain) {
         try {
           committed = ledger.finish(a.id, 'unknown') === undefined;
-          hint = { id: a.id, checkpoint: a.phase === 'action' ? 'action-unconfirmed' : 'revoked' };
+          if (!fixed) hint = { id: a.id, checkpoint: a.phase === 'action' ? 'action-unconfirmed' : 'revoked' };
         } catch { /* an orphaned spend is permanently non-retryable */ }
       }
     }
@@ -126,7 +132,8 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     a.timer.unref();
   }
   const isolated = () => runtime.bridge === bridge && runtime.store === store && runtime.ownership === ownership && ownership.held
-    && same(bridge.context, context) && commissionIsolated(runtime, port);
+    && (!fixed || (runtime.control === control && runtime.session === runtimeSession && runtime.bodyAdapter === bodyAdapter))
+    && same(bridge.context, context) && commissionIsolated(runtime, port, fixed);
   const running = () => !closed && isolated() && runtime.session.state === 'running' && runtime.control === control
     && !control.pausedValue && !control.closedValue && !control.stoppingValue;
   const originalAuthority = (a: Attempt) => !a.generation.aborted
@@ -137,7 +144,7 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
   function status(readOnly = false) {
     if (active && !valid(active)) active.revoke();
     const { state, plan, requestId } = ledger.read();
-    const transient = state === 'spent' || state === 'prepared' || state === 'model';
+    const transient = state === 'spent' || state === 'prepared' || state === 'model' || state === 'fixed';
     return { state: transient ? (active && active.id === requestId ? 'pending' : 'unknown') : state,
       ...(requestId ? { requestId } : {}), ...(plan ? { plan } : {}),
       ...(readOnly && state === 'unknown' && hint && hint.id === requestId ? { checkpoint: hint.checkpoint } : {}) };
@@ -152,11 +159,33 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     if (!isolated()) return fail(reply, 503);
     return status(true);
   });
-  for (const op of ['propose','approve','cancel'] as const) app.post(`${root}/${op}`, common, async (req, reply) => {
+  if (fixed) {
+    // Only the managed fixed client sends these three wire forms. Reject
+    // ambiguous duplicate/aliased grants before JSON parsing can collapse them.
+    void app.register(async scoped => {
+      scoped.removeContentTypeParser('application/json');
+      scoped.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: common.bodyLimit }, (_req, raw, done) => {
+        try {
+          if (!Buffer.isBuffer(raw)) throw Error();
+          const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+          const parsed: unknown = JSON.parse(text);
+          if (JSON.stringify(parsed) !== text) throw Error();
+          done(null, parsed);
+        } catch { done(Error('commission-unavailable')); }
+      });
+      for (const op of ['propose','approve','cancel'] as const) register(scoped, op);
+    });
+  } else for (const op of ['propose','approve','cancel'] as const) register(app, op);
+  function register(server: FastifyInstance, op: 'propose' | 'approve' | 'cancel') {
+    server.post(`${root}/${op}`, common, (req, reply) => handle(req, reply, op));
+  }
+  async function handle(req: FastifyRequest, reply: FastifyReply, op: 'propose' | 'approve' | 'cancel') {
     const session = access(req, true);
     if (!session || now() >= session.expiresAt) return fail(reply, 403);
     if (req.url.includes('?') || req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return fail(reply, 400);
-    const input = (op === 'propose' ? proposal : op === 'approve' ? approval : base).safeParse(req.body);
+    const schema = fixed ? (op === 'propose' ? fixedProposal : op === 'approve' ? fixedApproval : fixedBase)
+      : (op === 'propose' ? proposal : op === 'approve' ? approval : base);
+    const input = schema.safeParse(req.body);
     if (!input.success || !same(input.data.context, context)) return fail(reply, 400);
     const id = input.data.requestId;
     const canceled = canceledByPair.get(session) ?? new Set<string>();
@@ -167,12 +196,12 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
       return unknown;
     }
     if (active && !valid(active)) active.revoke();
-    if (!running() || !ready()) return fail(reply, 503);
+    if (!running() || (!fixed && !ready())) return fail(reply, 503);
     let a: Attempt;
     if (op === 'propose') {
       if (active || canceled.size >= 128 || canceled.has(id) || ledger.read().state !== 'ready') return fail(reply, 409);
-      ledger.claimModel(id);
-      a = { id, session, controller: new AbortController(), generation: control.abortSignal, phase: 'model', expires: 0, cutoff: 0,
+      if (fixed) ledger.claimFixed(id); else ledger.claimModel(id);
+      a = { id, session, controller: new AbortController(), generation: control.abortSignal, phase: fixed ? 'fixed' : 'model', expires: 0, cutoff: 0,
         revoke: () => end(a, true) };
       active = a;
       a.generation.addEventListener('abort', a.revoke, { once:true });
@@ -199,10 +228,14 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     let stage: 'model' | 'inspection' | undefined;
     try {
       if (!current()) throw Error();
-      if (op === 'propose' && 'question' in input.data && typeof input.data.question === 'string') {
-        stage = 'model';
-        const decision = await proposeDirtGain(config, input.data.question, current, a.controller.signal);
-        stage = undefined;
+      if (op === 'propose') {
+        let decision: 'proposed' | 'declined' = 'proposed';
+        if (!fixed) {
+          if (!('question' in input.data) || typeof input.data.question !== 'string') throw Error();
+          stage = 'model';
+          decision = await proposeDirtGain(config, input.data.question, current, a.controller.signal);
+          stage = undefined;
+        }
         if (!current()) throw Error();
         stage = 'inspection';
         if (!track(ready)) throw Error();
@@ -218,10 +251,18 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
           a.phase = 'preview';
           a.preview = { plan, id: randomUUID() };
           limit(a, 60_000);
+          if (fixed) {
+            // The normal request listeners below are removed before serialization.
+            // Keep the preview revocable until this response actually finishes.
+            const lost = () => a.revoke();
+            reply.raw.once('close', lost);
+            reply.raw.once('finish', () => reply.raw.off('close', lost));
+          }
           return { state: 'preview', requestId: id, previewId: a.preview.id, expiresAt: a.expires, plan };
         }
       } else {
         const plan = a.preview!.plan;
+        if (fixed && (!ready() || !current())) throw Error();
         if (store.getEffect(effectKey(scope,id))) throw Error();
         ledger.claimAction(id);
         if (!current()) throw Error();
@@ -241,7 +282,7 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     } catch (error) {
       const first = active === a;
       const ended = end(a, true); // Never wait for diagnostics before revoking and spending.
-      if (first && hint?.id === id && stage) {
+      if (!fixed && first && hint?.id === id && stage) {
         hint = undefined;
         let checkpoint: Exclude<Checkpoint, 'action-unconfirmed'> | undefined;
         if (stage === 'inspection') checkpoint = 'inspection';
@@ -262,7 +303,7 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
             // External checks may themselves have invalidated the original snapshot.
             && runtime.session === runtimeSession && runtimeSession.state === 'running' && runtime.bodyAdapter === bodyAdapter
             && runtime.bridge === bridge && same(bridge.context, context) && runtime.store === store
-            && runtime.ownership === ownership && ownership.held && runtime.control === control
+            && runtime.ownership === ownership && ownership?.held === true && runtime.control === control
             && !control.pausedValue && !control.closedValue && !control.stoppingValue
             && a.generation === control.abortSignal && !a.generation.aborted && a.session === session
             && !canceledByPair.get(session)?.has(id) && !req.raw.aborted && !reply.raw.destroyed && !reply.sent
@@ -282,5 +323,5 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
       req.raw.off('aborted', a.revoke);
       reply.raw.off('close', a.revoke);
     }
-  });
+  }
 }

@@ -8,8 +8,8 @@ const choices = z.object({
   version: z.literal('26.1'), auth: z.literal('offline'), port: portSchema,
   username: z.string().regex(/^[a-zA-Z0-9_]{3,16}$/),
   world: z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/).refine(v => v !== '.' && v !== '..'),
-  mode: z.enum(['inventory', 'questions', 'commission']), approach: z.boolean(),
-}).strict().refine(s => !s.approach || s.mode === 'commission');
+  mode: z.enum(['inventory', 'questions', 'commission', 'fixed']), approach: z.boolean(),
+}).strict().refine(s => !s.approach || s.mode === 'commission' || s.mode === 'fixed');
 const lifetime = 60_000;
 type Pending = NonNullable<SetupView['preview']> & { source: string; wall: number; mono: number };
 const failure = (code: string) => new Error(`setup-${code}`);
@@ -59,7 +59,8 @@ export function createSetupController(host: SetupHost): SetupController {
       if (enabled) value.landmark = true;
     } catch { throw failure('selection-invalid'); }
     if (value.port !== port) throw failure('selection-invalid');
-    if (!modelAvailable && value.mode !== 'inventory') throw failure('model-unavailable');
+    if (value.mode === 'fixed' && modelAvailable) throw failure('selection-invalid');
+    if (!modelAvailable && (value.mode === 'questions' || value.mode === 'commission')) throw failure('model-unavailable');
     if (saved && JSON.stringify(saved) !== JSON.stringify(profile(value))) throw failure('selection-locked');
     return value;
   }

@@ -5,11 +5,11 @@ import { InventoryView, useInventory } from './InventoryView';
 import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
 import { useLandmark } from './PlayerLandmark';
 import { PlayerReadonly, useQuestion } from './PlayerReadonly';
-import { PlayerCommission, useCommission } from './PlayerCommission';
+import { fixedConflict, PlayerCommission, useCommission } from './PlayerCommission';
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
-  api, hasPairToken, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
+  api, hasFixedGrant, hasPairToken, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
   type Provider, type Snapshot, type Status, type StreamState,
 } from './api';
@@ -122,6 +122,9 @@ export default function App() {
   // config withdrawal must never switch this tab to a general command surface.
   const inventoryOnly = useRef(typeof document !== 'undefined' && document.getElementById('root')?.hasAttribute('data-player-inventory'));
   const managed = useRef(typeof document !== 'undefined' && document.documentElement.dataset.setupManaged === 'true');
+  // Once a fixed config has been observed, withdrawal or a malformed refresh
+  // must not turn this tab into a model question or ordinary command surface.
+  const fixedOnly = useRef(false);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [stream, setStream] = useState<StreamState>('connecting');
   const [gap, setGap] = useState<string>();
@@ -160,20 +163,21 @@ export default function App() {
   const inventoryResync = useRef<{ scope?: string }>();
   const [inventoryBlocked, setInventoryBlocked] = useState(false);
   const inventoryConnected = stream === 'open' && !inventoryBlocked && httpReadReady && !readError && !pairingRequired;
-  const inventoryMode = inventoryOnly.current || config?.playerInventory !== undefined;
-  const allowed = !inventoryMode || inventoryOnlyConfig(config, capabilities, provider, status);
+  const conflict = fixedConflict(fixedOnly.current, config) || (fixedOnly.current && !!inventoryOnly.current);
+  const inventoryMode = !fixedOnly.current && (inventoryOnly.current || config?.playerInventory !== undefined);
+  const allowed = !conflict && (!inventoryMode || inventoryOnlyConfig(config, capabilities, provider, status));
   const inventory = useInventory((inventoryMode || activeTab === 'overview') && candidate && !pairingRequired && allowed, inventoryConnected,
     capabilities?.profile === inventoryProfile ? status : undefined, inventoryMode && allowed);
   const { invalidate: clearInventory, check: checkInventory } = inventory;
   const landmark = useLandmark(inventoryMode && allowed && inventoryConnected && inventory.view?.state !== 'denied'
     && config?.setupManaged === true && config.playerLandmark === true, status);
   const { clear: clearLandmark, check: checkLandmark } = landmark;
-  const commissionMode = !inventoryMode && config?.playerCommission !== undefined;
+  const commissionMode = !inventoryMode && (fixedOnly.current || config?.playerCommission !== undefined);
   const questionMode = !inventoryMode && !commissionMode && config?.playerReadonly !== undefined;
   const dedicated = inventoryMode || commissionMode || questionMode;
   const commission = useCommission(activeTab === 'overview' && commissionMode, inventoryConnected && !busy,
-    inventory.view?.state === 'denied' || pairingRequired, status, capabilities, provider, config);
-  const historyOnly = commissionMode && commission.historyOnly;
+    inventory.view?.state === 'denied' || pairingRequired || conflict, status, capabilities, provider, config);
+  const historyOnly = commissionMode && (commission.historyOnly || conflict);
   const { check: checkCommission, revoke: revokeCommission, deny: denyCommission } = commission;
   const question = useQuestion(activeTab === 'overview' && questionMode, inventoryConnected && !busy,
     status, capabilities, provider, config, inventory.view?.state === 'denied');
@@ -207,6 +211,7 @@ export default function App() {
       if (generation !== refreshGeneration.current) return;
       if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
       if (nextConfig?.setupManaged === true) managed.current = true;
+      if (nextConfig?.playerCommission && Object.hasOwn(nextConfig.playerCommission, 'fixed')) fixedOnly.current = true;
       checkInventory(nextStatus, nextCapabilities.profile);
       checkLandmark(nextStatus);
       checkQuestion(nextStatus, nextCapabilities, nextProvider, nextConfig);
@@ -275,6 +280,7 @@ export default function App() {
     setPairError(undefined);
     try {
       await pair(pairCode.trim());
+      if (hasFixedGrant()) fixedOnly.current = true;
       question.pairedAgain();
       commission.pairedAgain();
       setPairingRequired(false); setPairCode(''); setStreamEpoch(previous => previous + 1); await refresh();
@@ -283,6 +289,7 @@ export default function App() {
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
     if (inventoryOnly.current || (managed.current && (command === 'stop' || command === 'quit'))) return;
+    if (fixedOnly.current && (!commissionMode || !hasFixedGrant() || !['pause','resume'].includes(command))) return;
     if (commissionMode && (historyOnly || !hasPairToken() || !['pause', 'resume', 'stop'].includes(command))) return;
     if (command === 'pause' || command === 'stop') {
       revokeQuestion();
@@ -293,7 +300,7 @@ export default function App() {
     }
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
-      const result = await api.command(command, payload, expectedRevision);
+      const result = await api.command(command, payload, expectedRevision, fixedOnly.current);
       if (result.status === 401 || result.status === 403) { denyCommission(); rejectQuestion(); clearInventory('denied'); }
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
       if (command === 'message' || command === 'chat') setConversation(previous => [...previous.slice(-40), { role: 'you', text: String(payload.text ?? ''), state }]);
@@ -380,6 +387,7 @@ export default function App() {
       </form>
     </section>
   );
+  if (conflict) return <main><p role="alert">{tr('固定目标配置不一致，已停用。','Fixed goal settings conflict. Commission disabled.')}</p></main>;
   if (inventoryMode) return <PlayerInventory zh={zh} changeLanguage={()=>setZh(!zh)} pairing={pairingPanel}
     landmark={landmark}
     inventory={inventory} status={status} ready={inventoryConnected} conflict={!!config && !allowed}
@@ -418,7 +426,11 @@ export default function App() {
   const first = running[0];
   const issue = blocked || status?.paused || sessionRecoverable || target.readOnly ? undefined : target.bodyReason;
   const mode = commissionMode ? config?.playerCommission : config?.playerReadonly;
-  const modelNotice = dedicated && <div className="panel notice">
+  const fixedMode = commissionMode && fixedOnly.current;
+  const modelNotice = fixedMode ? <div className="panel notice">
+    {commission.fixed ? tr('固定目标 · 非模型。不会自动切换模式。','Fixed goal · No model. No automatic fallback.')
+      : tr('固定目标配置不一致，已停用。','Fixed goal settings conflict. Commission disabled.')}
+  </div> : dedicated && <div className="panel notice">
     {!(commissionMode && config?.playerReadonly !== undefined) && provider?.configured === false && provider.networkEnabled === false && mode?.provider === 'openai'
       && mode.endpointHost === 'laneai.dev' && mode.model === playerModel ? <>
         <strong>{tr('通用模型已关闭', 'General model off')}</strong><br />
@@ -642,10 +654,10 @@ export default function App() {
       {activeTab === 'settings' && (
         <div className="grid two">
           <section className="panel">
-            <h2>{tr('模型与配置', 'Provider and config')}</h2>
+            <h2>{fixedMode ? tr('运行配置','Configuration') : tr('模型与配置', 'Provider and config')}</h2>
             {modelNotice}
             <div className="kv">
-              {dedicated ? <div className="kv-row"><span className="kv-key">{tr('通用模型网络', 'General model network')}</span>
+              {fixedMode ? null : dedicated ? <div className="kv-row"><span className="kv-key">{tr('通用模型网络', 'General model network')}</span>
                 <span className="kv-value">{provider?.networkEnabled === undefined ? '—' : provider.networkEnabled ? tr('已启用', 'enabled') : tr('已关闭', 'disabled')}</span>
               </div> : <>
               <div className="kv-row"><span className="kv-key">{tr('模型服务', 'Provider')}</span><span className="kv-value">{value(provider?.provider)}</span></div>

@@ -5,11 +5,13 @@ import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { Selection } from './player-contract.js';
+import { assertCommissionMarker } from '../persistence/player-commission.js';
 
 type Options = { root: string; state: string; port: number; apiKeyFile?: string };
 const selection = z.object({ version: z.literal('26.1'), auth: z.literal('offline'), port: z.number().int().min(1024).max(65535),
   username: z.string().regex(/^[a-zA-Z0-9_]{3,16}$/), world: z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/),
-  mode: z.enum(['inventory', 'questions', 'commission']), approach: z.boolean() }).strict();
+  mode: z.enum(['inventory', 'questions', 'commission', 'fixed']), approach: z.boolean() }).strict();
+const commissioned = (mode: Selection['mode']) => mode === 'commission' || mode === 'fixed';
 const cleanRecord = z.object({ v: z.literal(1), saved: selection, run: z.string().regex(/^[a-f0-9]{32}$/),
   database: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -78,7 +80,7 @@ function create(path: string, contents: string) {
 }
 // A readonly SQLite connection can still create -wal/-shm. After a confirmed
 // shutdown and with no sidecars, inspect only a bounded, private memory copy.
-function checkStopped(bytes: Buffer, commissioned: boolean) {
+function checkStopped(bytes: Buffer, saved: Selection) {
   check(bytes.length >= 100 && bytes.subarray(0, 16).toString() === 'SQLite format 3\0' && bytes[18] === 2 && bytes[19] === 2);
   const image = Buffer.from(bytes);
   image[18] = image[19] = 1; // deserialized databases cannot run WAL
@@ -87,12 +89,20 @@ function checkStopped(bytes: Buffer, commissioned: boolean) {
     check(db.pragma('quick_check', { simple: true }) === 'ok');
     check(db.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all().join(',') === '1,2,3,4,5,6,7,8,9');
     check(db.prepare('SELECT status FROM runtime_control_interlock WHERE id=1').pluck().get() === 'clean');
-    const keys = db.prepare("SELECT key FROM memory_scope WHERE CAST(key AS TEXT) GLOB 'player-commission:*' LIMIT 2").pluck().all();
-    check(commissioned ? keys.length === 1 && keys[0] === 'player-commission:v1' : !keys.length);
+    const rows = db.prepare<[], { key: unknown; value: unknown }>(
+      "SELECT key,value FROM memory_scope WHERE CAST(key AS TEXT) GLOB 'player-commission:*' LIMIT 2").all();
+    if (commissioned(saved.mode)) {
+      check(rows.length === 1 && rows[0]);
+      assertCommissionMarker(rows[0].key, rows[0].value, { serverProfileId: 'minecraft-26.1-candidate',
+        accountId: saved.username, worldGenerationId: saved.world, dimensionId: 'minecraft:overworld' },
+      saved.mode === 'fixed' ? 'fixed' : undefined);
+    } else check(!rows.length);
   } finally { db.close(); }
 }
 
-export function openPlayerFiles({ root, state, port, apiKeyFile }: Options) {
+export function openPlayerFiles(options: Options) {
+  const { root, state, port, apiKeyFile } = options;
+  const hasReference = 'apiKeyFile' in options;
   check(process.platform === 'linux' && process.versions.node.startsWith('22.') && Number.isInteger(port) && port >= 1024 && port <= 65535);
   const db = join(state, 'player.sqlite'), config = join(state, 'profile.json'), pair = join(state, 'pair.code');
   const dirty = join(state, 'active'), receipt = join(state, 'stopped.json');
@@ -118,19 +128,21 @@ export function openPlayerFiles({ root, state, port, apiKeyFile }: Options) {
   }
   function choices(input: Selection) {
     const value = selection.parse(input);
-    check(value.port === port && (!value.approach || value.mode === 'commission') && (value.mode === 'inventory' || apiKeyFile));
+    check(value.port === port && (!value.approach || commissioned(value.mode)));
+    if (value.mode === 'fixed') check(!hasReference);
+    else if (value.mode !== 'inventory') check(apiKeyFile);
     return value;
   }
   function profile(s: Selection) {
     return JSON.stringify({ profile: 'minecraft-26.1-candidate', targetHost: '127.0.0.1', targetPort: port,
-      allowMinecraftUpstream: true, allowModelNetwork: s.mode !== 'inventory', candidate: {
-        root, username: s.username, world: s.world, maxDigs: s.mode === 'commission' ? 1 : 0,
-        ...(s.mode === 'commission' && { materials: ['dirt', 'grass_block'], allowApproach: s.approach }) } });
+      allowMinecraftUpstream: true, allowModelNetwork: s.mode === 'questions' || s.mode === 'commission', candidate: {
+        root, username: s.username, world: s.world, maxDigs: commissioned(s.mode) ? 1 : 0,
+        ...(commissioned(s.mode) && { materials: ['dirt', 'grass_block'], allowApproach: s.approach }) } });
   }
   function database(stopped?: Selection) {
     const info = fileInfo(db, 64 * 1024 * 1024);
     const bytes = readFileSync(db);
-    if (stopped) checkStopped(bytes, stopped.mode === 'commission');
+    if (stopped) checkStopped(bytes, stopped);
     return sha(`${info.dev}:${info.ino}:${sha(bytes)}`);
   }
   function prior() {
@@ -185,7 +197,9 @@ export function openPlayerFiles({ root, state, port, apiKeyFile }: Options) {
       const s = choices(input);
       check(expected && fingerprint(s) === expected);
       const run = randomBytes(16).toString('hex'), code = randomBytes(20).toString('hex');
-      const init = !previous && s.mode === 'commission';
+      const init = !previous && commissioned(s.mode);
+      // The IPC authority is derived from the approved selection, never reloaded from state.
+      const expectedProfile = profile(s);
       closed = true;
       // The exclusive, fsynced dirty file doubles as the lock. Never reclaim
       // it on timeout or process death. Only this owner may retire the pairing.
@@ -196,13 +210,14 @@ export function openPlayerFiles({ root, state, port, apiKeyFile }: Options) {
         unlinkSync(receipt); syncDir(state);
       } else {
         check(paths() === 'active');
-        create(config, profile(s));
+        create(config, expectedProfile);
         if (!init) create(db, '');
       }
       const inode = init ? undefined : lstatSync(db).ino;
       create(pair, code);
       active = { selection: s, run, code, inode }; closed = false;
-      return { db, config, pair, code, init };
+      return { db, config, pair, code, init,
+        ...(s.mode === 'fixed' && { binding: { profile: expectedProfile, run, code } }) };
     },
     end,
     close() { if (active) end(false); closed = true; preview = undefined; },

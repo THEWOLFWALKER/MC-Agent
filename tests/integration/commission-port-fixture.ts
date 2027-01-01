@@ -45,7 +45,8 @@ export class V {
 export const stack=(itemId:number,itemCount=1,damage=0)=>({itemId,itemCount,addedComponentCount:damage?1:0,removedComponentCount:0,
   components:damage?[{type:'damage',data:damage}]:[],removeComponents:[]});
 const key=({x,y,z}:BlockPos)=>`${x},${y},${z}`;
-export async function open({step=false,selected=3,damage=79,approach=step,wear=1,mode=true,factory=false,heldDirt=false,digMs=1}:{
+export async function open({step=false,selected=3,damage=79,approach=step,wear=1,mode=true,factory=false,heldDirt=false,digMs=1,fixed=false}:{
+  fixed?:boolean;
   step?:boolean;selected?:number;damage?:number;approach?:boolean;wear?:number|null;mode?:boolean;factory?:boolean;heldDirt?:boolean;digMs?:number;
 }={}){
   const root=fixture.root=mkdtempSync(join(tmpdir(),'commission-port-'));
@@ -82,7 +83,7 @@ export async function open({step=false,selected=3,damage=79,approach=step,wear=1
   });return bot};
   let port!:candidate.DirtOncePort;
   const settings={root,username:'Observer',world:'offline',port:12345,maxDigs:1,materials:['dirt','grass_block'],allowApproach:approach};
-  const assembly=factory ? await createCommissionRuntime(join(root,'test.sqlite'),settings,true) : undefined;
+  const assembly=factory ? await createCommissionRuntime(join(root,'test.sqlite'),settings,true,fixed?'fixed':undefined) : undefined;
   const runtime=assembly?.runtime;
   const direct=assembly ? undefined : await candidate.connectMinecraft(settings,mode?{kind:'commission',bind:p=>{port=p}}:undefined);
   if(assembly) {port=assembly.port;clean.push(async()=>{port.revoke();await assembly.runtime.close()})}

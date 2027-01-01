@@ -8,6 +8,7 @@ const t = (cn: string, en: string) => zh ? cn : en;
 document.documentElement.lang = zh ? 'zh-CN' : 'en';
 document.title = t('MC-Agent · 玩家设置','MC-Agent · Player setup');
 const modes = {
+  fixed: t('固定目标 · 非模型','Fixed goal · No model'),
   inventory: t('仅背包','Inventory only'), questions: t('只读提问','Read-only questions'), commission: t('单次委托','One-time commission'),
 };
 const reasons = new Map([
@@ -134,6 +135,9 @@ function Setup() {
     preview?t('确认连接','Review connection'):saved?t('上次保存的设置','Saved setup'):t('设置玩家','Set up a player');
   const modeNote = current.mode==='inventory' && (draft.landmark || preview?.selection.landmark) ? t('背包只读，记点和查距需另行确认。不调用模型，不执行游戏操作。','Read-only inventory. Landmark requests need separate confirmation. No model requests or game actions.') :
     current.mode==='inventory' ? t('只查看本地背包，不调用模型，不执行游戏操作。','Local inventory only. No model requests or game actions.') :
+    current.mode==='fixed' ? saved ? t('重新连接只能查记录，即使之前未使用也不能再预览或批准。','Reconnect to view records only. Preview and approval cannot be restored, even if unused.') :
+      t('固定目标：再收集 1 块泥土。仅首次启动时配对的原玩家页可操作。关闭、刷新或停止，即使未使用也不恢复。玩家页先预览，不执行；另批一次才允许采集。预览只发一次，取消、过期、没有目标或未收到回复都不能重试。不会自动切换方式。',
+        'Fixed goal: gain 1 more dirt. Only the original player tab paired on first launch can act. Closing, refreshing or stopping forfeits access even if unused. Preview once without digging; approval is separate. No retries after cancellation, expiry, no target or lost reply. No automatic fallback.') :
     current.mode==='questions' ? t('每次提问都需单独同意向 laneai.dev 发送问题原文，还可能发送完整背包（全部物品 ID 和数量）、维度、绝对位置、朝向和附近方块。可能收费，不执行游戏操作。','Each question requires separate consent to send your exact text to laneai.dev. This may also send all inventory item IDs and counts, dimension, absolute position, orientation and nearby blocks. Charges may apply. No game actions.') :
     t('一次泥土委托，不重置已有额度。需另行同意外发，仅向 laneai.dev 发送委托原文，可能收费。采集前还需单独批准。','One dirt commission. Existing allowance is not reset. With separate consent, only your exact text is sent to laneai.dev. Charges may apply. Digging needs separate approval.');
   return <>
@@ -172,16 +176,16 @@ function Setup() {
             <div><label>{t('本地端口','Local port')}<input aria-describedby="port-hint" type="number" disabled={!!saved} value={draft.port || ''} onChange={e=>setDraft({...draft,port:e.target.valueAsNumber})}/></label>
               <small id="port-hint">{t('仅允许','Only')} 127.0.0.1:{view.port}</small></div>
             <label>{t('模式','Mode')}<select disabled={!!saved} value={draft.mode} onChange={e=>{optIn.current=false;setDraft({...withoutLandmark(draft),mode:e.target.value as Selection['mode'],approach:false});}}>
-              {Object.entries(modes).map(([k,name])=><option key={k} disabled={!view.modelAvailable&&k!=='inventory'} value={k}>{name}</option>)}
+              {Object.entries(modes).filter(([k])=>k!=='fixed'||!view.modelAvailable).map(([k,name])=><option key={k} disabled={!view.modelAvailable&&k!=='inventory'&&k!=='fixed'} value={k}>{name}</option>)}
             </select></label>
           </div>
-          {!view.modelAvailable && <p>{t('启动器未配置模型，仅可查看背包。','No model configured. Only inventory is available.')}</p>}
+          {!view.modelAvailable && <p>{t('默认仅查看背包。固定目标须手动选择。','Inventory only by default. Select the fixed goal explicitly.')}</p>}
           {draft.mode==='inventory' && <>
             <label className="choice"><input type="checkbox" autoComplete="off" aria-describedby="landmark-note" checked={!!draft.landmark}
               onChange={e=>{optIn.current=e.target.checked;setDraft(e.target.checked ? {...draft,landmark:true} : withoutLandmark(draft));}}/>{t('仅本轮开启记点和查距','Enable landmark and distance for this launch only')}</label>
             <p id="landmark-note">{landmarkNote}</p>
           </>}
-          {draft.mode==='commission' && <label className="choice"><input type="checkbox" disabled={!!saved} checked={draft.approach} onChange={e=>setDraft({...draft,approach:e.target.checked})}/>{t('允许走近一步','Allow a one-step approach')}</label>}
+          {(draft.mode==='commission'||draft.mode==='fixed') && <label className="choice"><input type="checkbox" disabled={!!saved} checked={draft.approach} onChange={e=>setDraft({...draft,approach:e.target.checked})}/>{t('允许走近一步','Allow a one-step approach')}</label>}
           <p>{modeNote}</p>
           <button className="primary" disabled={!valid(draft,view)} onClick={()=>void run('preview')}>{t('预览','Preview')}</button>
         </section>}
@@ -190,7 +194,7 @@ function Setup() {
           <dl>{[[t('离线玩家','Offline player'),current.username],[t('世界标签','World label'),current.world],[t('连接','Connection'),`Java 26.1 · 127.0.0.1:${current.port}`],[t('模式','Mode'),modes[current.mode]]].map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
           <p>{modeNote}</p>
           {current.mode==='inventory' && <p>{current.landmark ? t('本轮已选择记点和查距。','Landmark and distance enabled for this launch. ') + landmarkNote : t('本轮未开启记点和查距。','Landmark and distance off for this launch.')}</p>}
-          {current.mode==='commission' && <p>{current.approach?t('批准后最多走近一步并尝试原路返回，可能无法返回。','After approval, up to one step out and an attempted return. Return may fail.'):t('仅原地采集。','Dig in place only.')}</p>}
+          {(current.mode==='commission'||current.mode==='fixed') && <p>{current.approach?t('批准后最多走近一步并尝试原路返回，可能无法返回。','After approval, up to one step out and an attempted return. Return may fail.'):t('仅原地采集。','Dig in place only.')}</p>}
           <p>{saved?t('重新连接会再次登录，不是只读查询。新页面重新配对后才能查看记录。','Reconnect logs in again. It is not a history lookup. Pair again on the player page to view available records.'):
             t('开始会保存并锁定上述设置，尝试加入生存主世界。此操作不授权外发或游戏动作。','Start saves and locks these settings and attempts to join the survival overworld. It does not authorize disclosure or game actions.')}</p>
           <div className="actions"><button onClick={()=>void run('cancel')}>{t('取消','Cancel')}</button>

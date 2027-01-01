@@ -1,4 +1,5 @@
 import { KnowledgeService } from '../autonomous/knowledge.js';
+import { fileURLToPath } from 'node:url';
 import { importMcmetaDirectory, knowledgeReleaseFromImport } from '../autonomous/mcmeta-import.js';
 import { Command } from 'commander';
 import { FakeClientBridge } from '../bridge/fake/index.js';
@@ -21,7 +22,7 @@ import { playerWebRoot } from '../server/player-readonly.js';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Server } from 'node:http';
-import { loadProfileConfig, type ProfileConfig } from '../config/profile.js';
+import { loadProfileConfig, parseProfileConfig, type ProfileConfig } from '../config/profile.js';
 import { getGameVersionProfile, versionProfileSummary } from '../bridge/version-profile.js';
 import { createControlServer, generatePairingCode } from '../server/index.js';
 import { replayTrace, exportTraceFromStore, readTraceFile, TRACE_REPLAY_LIMITS, type ReplayLimits } from '../diagnostics/trace.js';
@@ -575,10 +576,14 @@ export type ServeStartupFields = {
   playerReadonly?: boolean;
   playerCommission?: boolean;
   playerInventory?: boolean;
+  fixed?: true;
 };
 
 /** Startup JSON. A generated pairing code is disclosed only to an interactive TTY. */
 export function buildServeStartupDocument(fields: ServeStartupFields, options: { generatedPairingCode?: string; isTty: boolean }): string {
+  if (fields.fixed !== undefined && (fields.fixed !== true || fields.playerCommission !== true || fields.playerInventory || fields.playerReadonly
+    || fields.provider || fields.cliBearer || fields.fixture || !fields.pairing || fields.profile !== minecraftProfile || fields.config?.profile !== minecraftProfile
+    || fields.config.allowModelNetwork !== false || options.generatedPairingCode)) throw Error('player-commission-configuration-invalid');
   const emitGeneratedCode = Boolean(options.generatedPairingCode) && options.isTty;
   const document = {
     listening: fields.url,
@@ -593,7 +598,7 @@ export function buildServeStartupDocument(fields: ServeStartupFields, options: {
     ...(fields.playerInventory ? { playerInventory: true } : {}),
     ...(fields.playerReadonly || fields.playerCommission ? {
       provider: { configured: false, networkEnabled: false, transport: 'unavailable' },
-      [fields.playerCommission ? 'playerCommission' : 'playerReadonly']: { provider: READONLY_PROVIDER.provider, model: READONLY_PROVIDER.model,
+      [fields.playerCommission ? 'playerCommission' : 'playerReadonly']: fields.fixed ? { fixed: true } : { provider: READONLY_PROVIDER.provider, model: READONLY_PROVIDER.model,
         endpointHost: new URL(READONLY_PROVIDER.baseUrl).hostname, disclosure: fields.playerCommission ? 'one-question' : 'per-question' },
     } : fields.provider ? { provider: fields.provider } : {}),
   };
@@ -603,16 +608,31 @@ export function buildServeStartupDocument(fields: ServeStartupFields, options: {
   return JSON.stringify(redacted);
 }
 
-export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; landmark?: true; ready: (doc: string) => void }) {
+export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; landmark?: true; fixed?: true; binding?: {profile:string;run:string;code:string}; ready: (doc: string) => void }) {
   const invalid = () => new Error('player-commission-configuration-invalid');
+  const fixed = setup?.fixed === true;
+  if ('fixed' in options || 'binding' in options || (setup && ('fixed' in setup || 'binding' in setup) && !fixed)) throw invalid();
+  if (fixed) {
+    // Issued only by the trusted worker. No ordinary serve flag or inferred fallback.
+    if (!process.connected || !process.send || process.execArgv.length || process.argv.length !== 2
+      || process.argv[1] !== fileURLToPath(new URL('../launcher/player-worker.js', import.meta.url))
+      || process.cwd() !== '/' || setup.inventory !== false || typeof setup.ready !== 'function'
+      || Object.keys(setup).sort().join(',') !== 'binding,fixed,inventory,ready'
+      || !setup.binding || !/^[a-f0-9]{32}$/.test(setup.binding.run) || !/^[a-f0-9]{40}$/.test(setup.binding.code)
+      || Object.keys(options).sort().join(',') !== 'config,db,host,initPlayerCommission,pairCodeFile,pairing,playerCommission,port,profile,webRoot'
+      || process.env.MINECRAFT_AGENT_MODEL_API_KEY !== undefined || options.playerCommission !== true || typeof options.initPlayerCommission !== 'boolean'
+      || options.host !== '127.0.0.1' || options.pairing !== true || options.profile !== minecraftProfile || options.port !== '0') throw invalid();
+  }
   if (options.initPlayerCommission && options.playerCommission !== true) throw invalid();
   if (options.playerCommission !== undefined && typeof options.playerCommission !== 'boolean'
     || options.initPlayerCommission !== undefined && typeof options.initPlayerCommission !== 'boolean') throw invalid();
   if (options.playerCommission && (options.playerReadonly || !options.pairCodeFile || options.pairingCode !== undefined
     || options.tokenFile !== undefined || options.cliBearer !== undefined || process.env.MINECRAFT_AGENT_CLI_TOKEN !== undefined
-    || !options.apiKeyFile || !options.config || !options.db || options.db === ':memory:' || options.pairing === false)) throw invalid();
+    || (!fixed && !options.apiKeyFile) || !options.config || !options.db || options.db === ':memory:' || options.pairing === false)) throw invalid();
   const configPath = options.config ? resolve(options.config) : undefined;
-  const profileConfig = configPath ? loadProfileConfig(configPath, 'serve') : undefined;
+  // Parse the approved bytes, not a second independent read that could change the target.
+  const profileConfig = fixed ? parseProfileConfig(JSON.parse(setup.binding!.profile), 'serve')
+    : configPath ? loadProfileConfig(configPath, 'serve') : undefined;
   const db = options.db ?? (options.loopbackPlayer ? ':memory:' : process.env.MINECRAFT_AGENT_DB ?? '/tmp/minecraft-agent.sqlite');
   const host = options.host ?? '127.0.0.1';
   const profile = options.profile ?? profileConfig?.profile ?? 'simulated';
@@ -624,24 +644,29 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
     throw new Error('client-offline-config-requires-client-offline-profile');
   }
   const isTty = process.stdout.isTTY === true;
-  let commissionConfig: ReadonlyModelOptions | undefined;
+  let commissionConfig: ReadonlyModelOptions | {fixed: true} | undefined;
   let pair = options.pairingCode;
   if (options.playerCommission) {
-    if (profile !== minecraftProfile || profileConfig?.allowModelNetwork !== true || host !== '127.0.0.1' || pairing !== true
+    if (profile !== minecraftProfile || profileConfig?.allowModelNetwork !== !fixed || host !== '127.0.0.1' || pairing !== true
       || (options.port !== undefined && (!/^\d{1,5}$/.test(options.port) || Number(options.port) > 65535))
       || options.allowedOrigin !== undefined || options.provider !== undefined || options.model !== undefined
       || options.baseUrl !== undefined || options.apiKey !== undefined || options.loopbackPlayer || options.workspaceNoteStdin
       || options.fixtureAutoReconnect || options.fixtureDisconnectOnWalk !== undefined) throw invalid();
-    const files = [options.apiKeyFile!, options.pairCodeFile!, options.config!];
+    const files = [...(fixed ? [] : [options.apiKeyFile!]), options.pairCodeFile!, options.config!];
     const root = playerWebRoot(options.webRoot, files);
     const storage = canonicalDatabaseFilePath(db);
     const paths = files.map(file => resolve(file));
     if (new Set(paths).size !== paths.length || storage === root || storage.startsWith(`${root}/`)
       || ['', '-wal', '-journal', '-shm', '.owner.lock'].some(suffix => paths.includes(storage + suffix))) throw invalid();
-    commissionConfig = { ...READONLY_PROVIDER, allowModelNetwork: true, apiKeyFile: resolve(options.apiKeyFile!) };
-    validatePlayerReadonly(commissionConfig);
+    if (fixed) commissionConfig = {fixed:true};
+    else {
+      commissionConfig = { ...READONLY_PROVIDER, allowModelNetwork: true, apiKeyFile: resolve(options.apiKeyFile!) };
+      validatePlayerReadonly(commissionConfig);
+    }
     pair = readModelKeyFile(options.pairCodeFile!);
-    if (pair.trim() !== pair || /[\r\n]/.test(pair) || pair === readModelKeyFile(options.apiKeyFile!).trim()) throw invalid();
+    if (pair.trim() !== pair || /[\r\n]/.test(pair) || (fixed ? pair !== setup.binding!.code : pair === readModelKeyFile(options.apiKeyFile!).trim())) throw invalid();
+    if (fixed && (!readFileSync(options.config!).equals(Buffer.from(setup.binding!.profile))
+      || readFileSync(resolve(dirname(db), 'active'), 'utf8') !== setup.binding!.run)) throw invalid();
   }
   const codes = resolveServePairingCode({ pairing, isTty, explicit: pair ?? process.env.MINECRAFT_AGENT_PAIRING_CODE });
   const cliBearer = options.cliBearer ?? process.env.MINECRAFT_AGENT_CLI_TOKEN;
@@ -707,7 +732,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
     allowModelNetwork, modelProvider: provider, model: options.model, baseUrl: options.baseUrl, apiKey,
     ...clientOffline,
   };
-  const commission = commissionConfig ? await createCommissionRuntime(db, requireCandidateSettings(profileConfig), options.initPlayerCommission === true) : undefined;
+  const commission = commissionConfig ? await createCommissionRuntime(db, requireCandidateSettings(profileConfig), options.initPlayerCommission === true, fixed ? 'fixed' : undefined) : undefined;
   const runtime = commission ? commission.runtime : options.loopbackPlayer ? createLoopbackPlayer(db, { disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect }).runtime
     : profile === minecraftProfile ? await createMinecraftRuntime(runtimeOptions, () => connectMinecraft(requireCandidateSettings(profileConfig)))
     : createRuntime(runtimeOptions);
@@ -732,6 +757,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
       ...(options.loopbackPlayer ? { fixture: 'loopback-player' as const } : {}),
       config: configPath ? { path: configPath, profile: profileConfig?.profile ?? null, allowModelNetwork: profileConfig?.allowModelNetwork === true } : undefined,
       playerReadonly: Boolean(playerReadonly), playerCommission: Boolean(commission), playerInventory: setup?.inventory,
+      ...(fixed && {fixed:true as const}),
       provider: provider ? { requested: provider, ...runtime.providerMetadata, networkEnabled: runtime.providerMetadata.networkEnabled === true } : undefined,
     }, {
       isTty, generatedPairingCode: codes.generated ? codes.pairingCode : undefined,

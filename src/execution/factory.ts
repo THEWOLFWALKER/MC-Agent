@@ -267,16 +267,39 @@ function resolveProvider(options: RuntimeFactoryOptions): ResolvedProvider {
   };
 }
 
-const commissionOwners = new WeakMap<RuntimeAssembly | ControlService, { port: DirtOncePort; owns: () => boolean }>();
+const commissionOwners = new WeakMap<RuntimeAssembly | ControlService, { port: DirtOncePort; fixed: boolean; owns: () => boolean }>();
+// Only the assembly that exclusively created this file can pair a writer.
+// A ready row does not prove that a previous tab never tried to send a proposal.
+const freshFixed = new WeakSet<RuntimeAssembly>();
+export function isFreshFixedRuntime(runtime: RuntimeAssembly, port: DirtOncePort): boolean {
+  return freshFixed.has(runtime) && isFixedCommissionRuntime(runtime, port);
+}
 export function isCommissionRuntime(subject: RuntimeAssembly | ControlService, port?: DirtOncePort) {
   const binding = commissionOwners.get(subject);
   // Even a revoked assembly cannot be remounted as an ordinary server.
   return Boolean(binding && (port === undefined || binding.port === port && binding.owns()));
 }
+// Unlike the general deny-list check above, fixed mode is a positive grant:
+// even without a supplied port the original binding must still be live.
+export function isFixedCommissionRuntime(subject: RuntimeAssembly | ControlService, port?: DirtOncePort): boolean {
+  const binding = commissionOwners.get(subject);
+  return Boolean(binding?.fixed && (port === undefined || binding.port === port) && binding.owns());
+}
 
 /** Only the dedicated path may reserve a commission store. Failed starts never delete or reset it. */
-export async function createCommissionRuntime(db: string, settings: ReturnType<typeof requireCandidateSettings>, initialize: boolean) {
+export async function createCommissionRuntime(db: string, settings: ReturnType<typeof requireCandidateSettings>, initialize: boolean, mode?: 'fixed') {
   const invalid = () => new Error('player-commission-configuration-invalid');
+  if (mode !== undefined && mode !== 'fixed') throw invalid();
+  if (mode === 'fixed') {
+    // Explicit data-only candidate settings. Never infer a mode from a missing
+    // credential, or silently strip an extra (even undefined) provider field.
+    const allowed = ['root', 'username', 'world', 'port', 'materials', 'maxDigs', 'allowApproach'];
+    if (!settings || Object.getPrototypeOf(settings) !== Object.prototype
+      || Reflect.ownKeys(settings).some(k => {
+        const d = Object.getOwnPropertyDescriptor(settings, k);
+        return typeof k !== 'string' || !allowed.includes(k) || !d?.enumerable || !('value' in d);
+      })) throw invalid();
+  }
   const file = canonicalDatabaseFilePath(db);
   const parent = lstatSync(dirname(file));
   if (db.split(sep).includes('..') || file !== resolve(db) || /(?:-wal|-shm|-journal|\.owner\.lock)$/i.test(file)
@@ -296,19 +319,25 @@ export async function createCommissionRuntime(db: string, settings: ReturnType<t
     if (initialize) {
       closeSync(openSync(file, 'wx', 0o600));
       const store = new SQLiteStore(file);
-      try { commissionLedger(store, owner, scope).initialize(); } finally { store.close(); }
+      try { commissionLedger(store, owner, scope, mode).initialize(); } finally { store.close(); }
     }
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600) throw invalid();
-    assertCommissionDatabase(file, scope);
+    assertCommissionDatabase(file, scope, mode);
     session = await connectMinecraft(settings, { kind: 'commission', bind(port) {
       if (bound) throw invalid();
       bound = port;
     } });
     const actual = resolveStableScope(session.body.context);
+    if (mode === 'fixed') {
+      const current = lstatSync(file);
+      if (!current.isFile() || current.nlink !== 1 || current.dev !== stat.dev || current.ino !== stat.ino
+        || current.uid !== stat.uid || current.mode !== stat.mode) throw invalid();
+    }
     if (!bound || !isCommissionPort(bound, session.body, session.bodyAdapter) || actual.status !== 'resolved'
       || canonicalScopeKey(actual.scope) !== canonicalScopeKey(scope)) throw invalid();
-    const runtime = assembleRuntime({ db: file, ...session, profile: minecraftProfile }, owner, bound);
+    const runtime = assembleRuntime({ db: file, ...session, profile: minecraftProfile }, owner, bound, mode);
+    if (initialize && mode === 'fixed') freshFixed.add(runtime);
     return { runtime, port: bound };
   } catch (error) {
     try { await session?.body.shutdown(); } finally { owner.release(); }
@@ -343,7 +372,7 @@ export function createRuntime(options: RuntimeFactoryOptions = {}): RuntimeAssem
   return assembleRuntime(options);
 }
 
-function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwnershipLock, commission?: DirtOncePort): RuntimeAssembly {
+function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwnershipLock, commission?: DirtOncePort, mode?: 'fixed'): RuntimeAssembly {
   const profile = options.profile ?? 'simulated';
   const gameBundle = (options.adapterRegistry ?? createTargetRegistry()).resolve(
     options.gameBundleId ?? TARGET_BUNDLE_ID,
@@ -408,7 +437,7 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
   }
   try {
     if (commission) {
-      commissionLedger(store, ownership!, bridge.context).read();
+      commissionLedger(store, ownership!, bridge.context, mode).read();
       if (store.listGoals().length) throw new Error('player-commission-goals-disabled');
     } else if (hasCommissionMarker(store)) throw new Error('player-commission-database-reserved');
     const previousInterlock = ownership ? store.getRuntimeInterlock() : undefined;
@@ -695,9 +724,20 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
       },
     } as RuntimeAssembly;
     if (commission) {
-      const ledger = commissionLedger(store, ownership!, bridge.context);
-      const binding = { port: commission, owns: () => assembly.ownership === ownership && assembly.store === store
-        && assembly.control === control && assembly.bridge === bridge && ledger.owns() };
+      const ledger = commissionLedger(store, ownership!, bridge.context, mode);
+      const originalAdapter = bodyAdapter, originalDb = store.db, originalContext = bridge.context;
+      const binding = { port: commission, fixed: mode === 'fixed', owns: () => {
+        try {
+          if (assembly.ownership !== ownership || assembly.store !== store || assembly.control !== control
+            || assembly.bridge !== bridge || !ledger.owns()) return false;
+          if (mode === 'fixed') {
+            if (closing || control.closedValue || !originalAdapter || assembly.bodyAdapter !== originalAdapter
+              || store.db !== originalDb || bridge.context !== originalContext || !isCommissionPort(commission, bridge, originalAdapter)) return false;
+            ledger.read();
+          }
+          return true;
+        } catch { return false; }
+      } };
       commissionOwners.set(assembly, binding);
       commissionOwners.set(control, binding);
     }

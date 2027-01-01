@@ -8,8 +8,8 @@ export function valid(s: Selection, v: SetupView) {
   return s?.auth === 'offline' && s.version === '26.1' && s.port === v.port && port(s.port)
     && typeof s.username === 'string' && /^[a-zA-Z0-9_]{3,16}$/.test(s.username)
     && typeof s.world === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(s.world) && !['.', '..'].includes(s.world)
-    && (s.mode === 'inventory' || (v.modelAvailable && ['commission', 'questions'].includes(s.mode)))
-    && typeof s.approach === 'boolean' && (!s.approach || s.mode === 'commission')
+    && (s.mode === 'inventory' || (v.modelAvailable === false && s.mode === 'fixed') || (v.modelAvailable && ['commission', 'questions'].includes(s.mode)))
+    && typeof s.approach === 'boolean' && (!s.approach || s.mode === 'commission' || s.mode === 'fixed')
     && (Object.hasOwn(s,'landmark') ? s.mode==='inventory' && s.landmark===true && Object.keys(s).length===8 : Object.keys(s).length===7);
 }
 const same = (a: Selection, b: Selection) => (Object.keys(a) as (keyof Selection)[]).every(k => a[k] === b[k]);

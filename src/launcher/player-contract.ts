@@ -1,6 +1,6 @@
 export type Selection = {
   version: '26.1'; auth: 'offline'; port: number; username: string; world: string;
-  mode: 'inventory' | 'questions' | 'commission'; approach: boolean;
+  mode: 'inventory' | 'questions' | 'commission' | 'fixed'; approach: boolean;
   /** Ephemeral opt-in on this inventory launch only; never part of the saved profile. */
   landmark?: true;
 };

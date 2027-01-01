@@ -10,7 +10,8 @@ export async function runPlayerSetup(options: { root: string; state: string; tar
     || !/^[1-9]\d{3,4}$/.test(options.targetPort) || port < 1024 || port > 65535) throw Error('setup-terminal-or-platform');
   const webRoot = fileURLToPath(new URL('../web', import.meta.url));
   const code = randomBytes(20).toString('hex');
-  const host = openSetupHost({ root: options.root, state: options.state, port, apiKeyFile: options.apiKeyFile, webRoot });
+  const host = openSetupHost({ root: options.root, state: options.state, port, webRoot,
+    ...('apiKeyFile' in options && { apiKeyFile: options.apiKeyFile }) });
   let stop!: () => void;
   const untilStop = new Promise<void>(resolve => { stop = resolve; });
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;

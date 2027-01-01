@@ -3,7 +3,7 @@ import fastifyCookie from '@fastify/cookie';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { isCommissionRuntime, type RuntimeAssembly } from '../execution/factory.js';
+import { isCommissionRuntime, isFreshFixedRuntime, type RuntimeAssembly } from '../execution/factory.js';
 import type { ControlService } from '../control/service.js';
 import { CommandRequestSchema } from '../control/dto.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -55,7 +55,7 @@ export type ControlServerOptions = {
   onSseConnection?: (state: 'open' | 'closed') => void;
 };
 
-type PairingState = { codeHash: string; expiresAt: number; used: boolean; sessions: Map<string, { expiresAt: number; csrfHash: string; landmarkHash?: string }> };
+type PairingState = { codeHash: string; expiresAt: number; used: boolean; sessions: Map<string, { expiresAt: number; csrfHash: string; landmarkHash?: string; fixedHash?: string }> };
 
 const SESSION_COOKIE = 'furevercraft_session';
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
@@ -156,6 +156,7 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
   if ((isCommissionRuntime(runtimeOrControl) || isCommissionRuntime(control)) && !options.playerCommission)
     throw new Error('player-commission-configuration-invalid');
   const commission = options.playerCommission === undefined ? undefined : admitCommission(runtime, options);
+  const fixed = !!commission && 'fixed' in commission.config;
   if (commission) options = { ...options, webRoot: commission.root };
   const player = options.playerReadonly === undefined ? undefined : admitPlayerReadonly(runtime, options);
   if (player) options = { ...options, webRoot: player.root };
@@ -243,6 +244,13 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     sweepSessions();
     return pairing.sessions.get(cookie);
   };
+  // A copied tab can inherit the normal CSRF value. Fixed writes, including
+  // pause and resume, require the original page's additional in-memory grant.
+  const fixedWriter = (request: FastifyRequest, session: { fixedHash?: string }) => {
+    if (!fixed) return true;
+    const token = request.headers['x-fixed-token'];
+    return typeof token === 'string' && typeof session.fixedHash === 'string' && safeEqualHashes(hash(token), session.fixedHash);
+  };
   /**
    * Local HTTP surface policy:
    * - loopback TCP peer + loopback Host only (DNS-rebinding and cross-site proxies stay out);
@@ -275,7 +283,7 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const session = sessionOf(request);
     if (!session) { void reply.code(401).send({ error: { code: 'pairing-session-required' } }); return false; }
     const csrf = request.headers['x-csrf-token'];
-    if (typeof csrf !== 'string' || !safeEqualHashes(Buffer.from(session.csrfHash, 'hex'), hash(csrf).toString('hex'))) {
+    if (typeof csrf !== 'string' || !safeEqualHashes(Buffer.from(session.csrfHash, 'hex'), hash(csrf).toString('hex')) || !fixedWriter(request, session)) {
       void reply.code(403).send({ error: { code: 'csrf-failed' } }); return false;
     }
     return true;
@@ -343,7 +351,8 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
       ...(inventory ? { playerInventory: true } : {}),
       ...(landmark !== undefined ? { playerLandmark: true } : {}),
       ...(managed ? { setupManaged: true } : {}),
-      ...(commission ? { playerCommission: { provider: commission.config.provider, model: commission.config.model, endpointHost: new URL(commission.config.baseUrl).hostname } } : {}),
+      ...(commission ? { playerCommission: 'fixed' in commission.config ? { fixed: true }
+        : { provider: commission.config.provider, model: commission.config.model, endpointHost: new URL(commission.config.baseUrl).hostname } } : {}),
       ...(player ? { playerReadonly: { provider: player.config.provider, model: player.config.model, endpointHost: new URL(player.config.baseUrl).hostname } } : {}) });
   });
   if (commission) registerPlayerCommission(app, commission.runtime, { config: commission.config, port: commission.port }, (request, write) => {
@@ -351,7 +360,7 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
       || ((write || request.headers.origin !== undefined) && request.headers.origin !== `http://${request.headers.host}`)) return;
     const session = sessionOf(request);
     const csrf = request.headers['x-csrf-token'];
-    if (session && (!write || typeof csrf === 'string' && safeEqualHashes(hash(csrf), session.csrfHash))) return session;
+    if (session && (!write || typeof csrf === 'string' && safeEqualHashes(hash(csrf), session.csrfHash) && fixedWriter(request, session))) return session;
   }, now);
   const pairedWriter = (request: FastifyRequest) => {
     if (!isLoopback(request) || !hostOk(request) || request.headers.authorization !== undefined
@@ -386,11 +395,14 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const csrf = randomBytes(24).toString('hex');
     // Unlike CSRF, this separate capability must never survive a document reload or a copied tab.
     const landmarkToken = landmark !== undefined ? randomBytes(24).toString('hex') : undefined;
-    if (landmarkToken) reply.header('Cache-Control', 'no-store');
+    const fixedToken = fixed && commission && isFreshFixedRuntime(commission.runtime, commission.port)
+      ? randomBytes(24).toString('hex') : undefined;
+    if (landmarkToken || fixedToken) reply.header('Cache-Control', 'no-store');
     pairing.sessions.set(session, { expiresAt: now() + sessionTtlMs, csrfHash: hash(csrf).toString('hex'),
+      ...(fixedToken && { fixedHash: hash(fixedToken).toString('hex') }),
       ...(landmarkToken && { landmarkHash: hash(landmarkToken).toString('hex') }) });
     void reply.setCookie(SESSION_COOKIE, session, { httpOnly: true, sameSite: 'strict', path: '/' });
-    return { paired: true, csrfToken: csrf, expiresInMs: sessionTtlMs, ...(landmarkToken && { landmarkToken }) };
+    return { paired: true, csrfToken: csrf, expiresInMs: sessionTtlMs, ...(landmarkToken && { landmarkToken }), ...(fixedToken && { fixedToken }) };
   });
 
   app.post('/api/v1/commands', async (request, reply) => {

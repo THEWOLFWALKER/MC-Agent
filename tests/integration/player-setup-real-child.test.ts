@@ -10,7 +10,8 @@ import { installInboundFixture } from './player-setup-wire.js';
 // Opt in on a clean Node 22 build with the trusted, locked *test* dependency tree.
 // No package installation or browser download is performed. The operator supplies neither a game nor credentials.
 const install = process.env.FEC_SETUP_TEST_INSTALL;
-it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as const)('opens and reopens a managed %s child; only the wizard may end it', async scenario => {
+it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'fixed'] as const)('opens and reopens a managed %s child; only the wizard may end it', async scenario => {
+  const fixed = scenario === 'fixed';
   const mode = scenario === 'landmark' ? 'inventory' : scenario;
   expect(process.versions.node.split('.')[0]).toBe('22');
   const dist = realpathSync('dist'), webRoot = join(dist, 'web');
@@ -24,19 +25,21 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
   const events = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
   const port = 12435;
   const selection = { version: '26.1', auth: 'offline', port, username: 'Observer', world: 'fixture', mode, approach: false };
-  const apiKeyFile = mode === 'inventory' ? undefined : join(dir, 'fixture-only');
+  const apiKeyFile = mode === 'inventory' || fixed ? undefined : join(dir, 'fixture-only');
   if (apiKeyFile) writeFileSync(apiKeyFile, 'synthetic-noncredential-do-not-send', { mode: 0o600, flag: 'wx' });
   const browser = await chromium.launch({ executablePath: process.env.FEC_SETUP_TEST_CHROMIUM, headless: true,
     args: ['--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
   try {
-    installInboundFixture(install!, root, log);
+    installInboundFixture(install!, root, log, fixed);
     let priorEpoch = '', priorCode = '', priorTicket = '', priorSession = '', database = 0;
     // Same dedicated DB, three independent launches. The middle launch deliberately stays opted out.
     const launches = scenario === 'landmark' ? ['save', undefined, 'distance'] : [undefined, undefined];
     const landmarkPath = '/api/v1/player-landmark/';
     for (const [round, op] of launches.entries()) {
       const reopen = round > 0;
-      const previous = Array.from({ length: round }, () => ['joined', 'quit']).flat();
+      const previous = Array.from({ length: round }, () => fixed ? ['joined', 'start', 'finish', 'quit'] : ['joined', 'quit']).flat();
+      const action = fixed && !reopen ? ['start','finish'] : [];
+      const fixedWrites: string[] = [];
       const requests: string[] = [];
       if (op === 'distance') {
         // Only change the generated local stub after two clean stops. Fractional offsets distinguish floor from truncation.
@@ -51,7 +54,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
         writeFileSync(stub, source.replace(spawn, 'position: new Vec3(-1.25, 8, -5.75)').replace(support, 'position.y === 7'));
       }
       const started = performance.now();
-      const host = openSetupHost({ state, root, port, webRoot, apiKeyFile });
+      const host = openSetupHost({ state, root, port, webRoot, ...(apiKeyFile ? {apiKeyFile} : {}) });
       const code = randomBytes(20).toString('hex');
       const app = await createSetupHttp({ controller: createSetupController(host), code, webRoot });
       const context = await browser.newContext({ locale: 'en-US', serviceWorkers: 'block' });
@@ -63,6 +66,12 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
         let unexpectedRequest = false;
         await context.route('**/*', route => {
           const request = route.request(), url = new URL(request.url());
+          if (fixed && allowed.has(url.origin) && url.origin !== setup && request.method() === 'POST' && url.pathname.startsWith('/api/v1/player-commission/')) {
+            fixedWrites.push(url.pathname.split('/').at(-1)!);
+            if (!reopen && fixedWrites.length <= 2 && fixedWrites.at(-1) === ['propose','approve'][fixedWrites.length-1]) return route.continue();
+            unexpectedRequest = true;
+            return route.abort();
+          }
           if (url.pathname.startsWith(landmarkPath)) {
             requests.push(request.method() + ' ' + url.pathname + url.search);
             if (op && requests.length === 1 && allowed.has(url.origin) && url.origin !== setup &&
@@ -139,7 +148,9 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
         await page.locator('input[type=password]').fill(childCode);
         const childPaired = page.waitForResponse(api + 'pair');
         await page.locator('.pairing-form button').click();
-        const { csrfToken } = await (await childPaired).json();
+        const { csrfToken, fixedToken } = await (await childPaired).json();
+        expect(typeof fixedToken === 'string' && /^[0-9a-f]{48}$/.test(fixedToken)).toBe(fixed && !reopen);
+        const headers = { origin: player, 'x-csrf-token': csrfToken, ...(fixedToken ? {'x-fixed-token':fixedToken} : {}) };
         await page.locator('.pairing-form').waitFor({ state: 'hidden' });
         await page.getByText(/Stop .*?on the setup page|停止会话|设置页点击“停止”/i).first().waitFor();
         expect(await page.getByRole('button', { name: /^(Stop|Quit|停止|退出)$/ }).count()).toBe(0);
@@ -155,10 +166,10 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
           expect(await page.locator('.inventory li').filter({ hasText: 'dirt' }).locator('strong').innerText()).toBe(String(dirt));
           console.info(`synthetic ${reopen ? 'reopen' : 'fresh'} to visible inventory: ${Math.round(performance.now() - started)} ms`);
         }
-        const response = await context.request.post(api + 'commands', { headers: { origin: player, 'x-csrf-token': csrfToken },
+        const response = await context.request.post(api + 'commands', { headers,
           data: { requestId: 'operator-1', command: 'operator.gather', payload: { ...status.context, block: 'dirt', count: 1 } } });
         expect(response.status()).toBe(403);
-        expect(await response.json()).toEqual({ state: 'rejected', code: `player-${mode === 'questions' ? 'readonly' : mode}-command-disabled` });
+        expect(await response.json()).toEqual(fixed && reopen ? {error:{code:'csrf-failed'}} : { state: 'rejected', code: `player-${mode === 'questions' ? 'readonly' : fixed ? 'commission' : mode}-command-disabled` });
         const config = await (await context.request.get(api + 'config')).json();
         expect(config).toMatchObject({ setupManaged: true, cliAccess: 'not-configured', provider: { networkEnabled: false } });
         expect(Object.keys(config).filter(k => k.startsWith('player')).sort()).toEqual([
@@ -196,15 +207,55 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
           expect(await save.count()).toBe(0);
           expect(await distance.isDisabled()).toBe(true);
         }
+        if (fixed) {
+          expect(config.playerCommission).toEqual({fixed:true});
+          expect(JSON.stringify(config)).not.toMatch(/laneai|deepseek|openai/);
+          const section = page.getByRole('region', {name:'Fixed goal · No model'});
+          await section.waitFor();
+          expect(await section.locator('textarea').count()).toBe(0);
+          const preview = section.getByRole('button',{name:'Preview fixed goal'});
+          const approve = section.getByRole('button',{name:'Approve once'});
+          const url = api+'player-commission';
+          if (!reopen) {
+            const consent = section.getByRole('checkbox',{name:'Allow one preview only'});
+            await consent.waitFor();
+            const other = context.waitForEvent('page');
+            await page.evaluate(() => { window.open(location.href, '_blank'); });
+            const copy = await other;
+            await copy.getByRole('region', {name:'Fixed goal · No model'}).waitFor();
+            expect(await copy.getByRole('button',{name:'Preview fixed goal'}).count()).toBe(0);
+            expect(await copy.evaluate(token => Object.values(sessionStorage).some(s => s.includes(token)),fixedToken)).toBe(false);
+            await copy.close();
+            await page.bringToFront();
+            expect(await preview.isDisabled()).toBe(true);
+            await consent.check();
+            expect(events()).toEqual(['joined']);
+            const proposed = page.waitForResponse(url+'/propose');
+            await preview.click();
+            const answer = await proposed;
+            expect(Object.keys(answer.request().postDataJSON()).sort()).toEqual(['allowPreview','context','fixed','requestId']);
+            const plan = await answer.json();
+            expect(plan).toMatchObject({state:'preview',plan:{block:'grass_block', dirtBefore:9}});
+            expect(await approve.isDisabled()).toBe(true);
+            await section.getByRole('checkbox',{name:'Allow only this game action once'}).check();
+            expect(events()).toEqual(['joined']);
+            const approved = page.waitForResponse(url+'/approve');
+            await approve.click();
+            expect(await (await approved).json()).toEqual({state:'observed',requestId:plan.requestId,plan:plan.plan});
+          } else {
+            expect(await (await context.request.get(url)).json()).toMatchObject({state:'observed'});
+            expect(await preview.count()+await approve.count()).toBe(0);
+          }
+        }
         for (const command of ['stop', 'quit']) {
-          const denied = await context.request.post(api + 'commands', { headers: { origin: player, 'x-csrf-token': csrfToken },
+          const denied = await context.request.post(api + 'commands', { headers,
             data: { requestId: 'child-' + command, command, payload: {} } });
           expect(denied.status()).toBe(403);
-          expect(await denied.json()).toEqual({ state: 'rejected', code: 'setup-managed-stop-required' });
+          expect(await denied.json()).toEqual(fixed && reopen ? {error:{code:'csrf-failed'}} : { state: 'rejected', code: 'setup-managed-stop-required' });
         }
         expect((await (await post('status', {})).json()).phase).toBe('running');
         expect(await (await context.request.get(api + 'status')).json()).toMatchObject({ stopping: false, context: status.context });
-        expect(events()).toEqual([...previous, 'joined']);
+        expect(events()).toEqual([...previous, 'joined', ...action]);
         const stopping = wizard.waitForResponse(setup + '/setup/v1/stop', { timeout: 18_000 });
         await wizard.getByRole('button', { name: /^Stop$|^停止$/ }).click();
         const stopped = await (await stopping).json();
@@ -216,7 +267,8 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as
         const inode = lstatSync(join(state, 'player.sqlite')).ino;
         if (reopen) expect(inode).toBe(database);
         database = inode;
-        expect(events()).toEqual([...previous, 'joined', 'quit']);
+        expect(events()).toEqual([...previous, 'joined', ...action, 'quit']);
+        expect(fixedWrites).toEqual(fixed && !reopen ? ['propose','approve'] : []);
         expect(requests).toEqual(op ? [`POST ${landmarkPath}${op}`] : []);
         if (scenario === 'landmark') {
           expect(JSON.parse(readFileSync(join(state, 'stopped.json'), 'utf8')).saved).toEqual(selection);

@@ -47,7 +47,8 @@ export type Config = { provider?: Provider; profile?: string; pairing?: boolean;
   playerInventory?: true;
   playerLandmark?: true;
   setupManaged?: true;
-  playerCommission?: { provider: string; model: string; endpointHost: string };
+  playerCommission?: { provider: string; model: string; endpointHost: string; fixed?: never }
+    | { fixed: true; provider?: never; model?: never; endpointHost?: never };
   playerReadonly?: { provider: string; model: string; endpointHost: string } };
 export type EventRecord = { seq: string; eventId: string; kind: string; payload?: unknown; durable?: boolean };
 export type EventRead = { events: EventRecord[]; gap: boolean; next: string; scannedCursor: string; availableFrom: string };
@@ -66,9 +67,20 @@ export class ApiError extends Error {
 }
 
 let csrfToken: string | undefined;
+// Never persist or return the fixed capability. The HTTP session alone is read-only.
+let fixedGrant: string | undefined;
+export const hasFixedGrant = () => !!fixedGrant && hasPairToken();
+function fixedHeaders() {
+  if (!fixedGrant || !hasPairToken()) throw new ApiError('pair-required', 401, undefined);
+  return { 'x-fixed-token': fixedGrant };
+}
 // Unlike ordinary pairing, landmark authority never survives a document change.
 let landmarkGrant: { token: string; scope?: string } | undefined;
 let pairGeneration = 0;
+export function commissionPair() {
+  const round = pairGeneration;
+  return () => hasPairToken() && round === pairGeneration;
+}
 export function forgetLandmark() { pairGeneration++; landmarkGrant = undefined; }
 export function hasLandmarkGrant() { return !!landmarkGrant && hasPairToken(); }
 export function bindLandmark(scope: string) {
@@ -77,23 +89,30 @@ export function bindLandmark(scope: string) {
   }
   landmarkGrant.scope = scope; return true;
 }
-if (typeof window !== 'undefined') window.addEventListener('pagehide', forgetLandmark);
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => {
+  // The commission capture listener has already attempted its one cancellation.
+  fixedGrant = undefined;
+  forgetLandmark();
+});
 try { csrfToken = typeof sessionStorage === 'undefined' ? undefined : sessionStorage.getItem('furevercraft.csrf') ?? undefined; } catch { csrfToken = undefined; }
 export const isAuthError = (error: unknown) => error instanceof ApiError && (error.status === 401 || error.code === 'origin-required');
 
 /** Pairing keeps the CSRF token in sessionStorage; the session itself is an HttpOnly cookie. */
 export async function pair(code: string): Promise<{ expiresInMs?: number }> {
+  fixedGrant = undefined;
   forgetLandmark();
   const generation = pairGeneration;
   const response = await fetch('/api/v1/pair', {
     method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }),
   });
-  const body = await response.json().catch(() => ({})) as { csrfToken?: string; landmarkToken?: unknown; expiresInMs?: number; error?: { code?: string } };
+  const body = await response.json().catch(() => ({})) as { csrfToken?: string; landmarkToken?: unknown; fixedToken?: unknown; expiresInMs?: number; error?: { code?: string } };
   if (generation !== pairGeneration) throw Error('pair-superseded');
   if (!response.ok || !body.csrfToken) throw new ApiError(body.error?.code ?? `http-${response.status}`, response.status, body);
   csrfToken = body.csrfToken;
   pairGeneration++;
-  landmarkGrant = typeof body.landmarkToken === 'string' && /^[a-f0-9]{48}$/.test(body.landmarkToken)
+  fixedGrant = !Object.hasOwn(body,'landmarkToken') && typeof body.fixedToken === 'string' && /^[a-f0-9]{48}$/.test(body.fixedToken)
+    && body.fixedToken !== csrfToken && (typeof window === 'undefined' || !window.opener) ? body.fixedToken : undefined;
+  landmarkGrant = !Object.hasOwn(body,'fixedToken') && typeof body.landmarkToken === 'string' && /^[a-f0-9]{48}$/.test(body.landmarkToken)
     && body.landmarkToken !== csrfToken && (typeof window === 'undefined' || !window.opener) ? { token: body.landmarkToken } : undefined;
   try { sessionStorage.setItem('furevercraft.csrf', body.csrfToken); } catch { /* storage may be disabled */ }
   return { expiresInMs: body.expiresInMs };
@@ -220,13 +239,14 @@ function commissionPlan(plan: CommissionPlan) {
 export function commissionPreview(raw: unknown, requestId: string, now: number): CommissionPreview | undefined {
   const p = raw as CommissionPreview;
   if (exact(p, ['state', 'requestId', 'previewId', 'plan', 'expiresAt']) && p.state === 'preview'
-    && uuid(p.requestId) && p.requestId === requestId && uuid(p.previewId) && Number.isSafeInteger(p.expiresAt)
+    && uuid(p.requestId) && p.requestId === requestId && uuid(p.previewId) && p.previewId !== requestId && Number.isSafeInteger(p.expiresAt)
     && p.expiresAt > now && p.expiresAt <= now + 60000 && commissionPlan(p.plan)) return p;
 }
 
-export function commissionRecord(raw: unknown, expected?: string, phase?: 'proposal' | 'approval'): CommissionRecord | undefined {
+export function commissionRecord(raw: unknown, expected?: string, phase?: 'proposal' | 'approval', fixed = false): CommissionRecord | undefined {
   const r = raw as CommissionRecord;
-  if (r?.state !== 'unknown' || !Object.hasOwn(r, 'checkpoint')) return commissionReceipt(raw, expected);
+  if (r?.state !== 'unknown' || !Object.hasOwn(r, 'checkpoint')) return commissionReceipt(raw, expected, fixed);
+  if (fixed && !['inspection','revoked','action-unconfirmed'].includes(r.checkpoint ?? '')) return;
   if (!uuid(r.requestId) || (expected && expected !== r.requestId) || !r.checkpoint || !checkpoints.includes(r.checkpoint)) return;
   // Revocation may retain a preview plan even when no approval was submitted.
   if (phase === 'proposal' && r.checkpoint === 'action-unconfirmed') return;
@@ -238,8 +258,9 @@ export function commissionRecord(raw: unknown, expected?: string, phase?: 'propo
 }
 
 // A POST response cannot convey GET-only diagnostic information.
-export function commissionReceipt(raw: unknown, expected?: string): CommissionRecord | undefined {
+export function commissionReceipt(raw: unknown, expected?: string, fixed = false): CommissionRecord | undefined {
   const r = raw as CommissionRecord;
+  if (fixed && r?.state === 'declined') return;
   if (!expected && (r?.state === 'ready' || r?.state === 'unavailable') && exact(r, ['state'])) return r;
   if (!uuid(r?.requestId) || (expected && expected !== r.requestId)) return;
   if (!['pending', 'declined', 'no-target', 'unknown', 'observed'].includes(r.state)) return;
@@ -248,7 +269,8 @@ export function commissionReceipt(raw: unknown, expected?: string): CommissionRe
 }
 
 type CommissionPost = { requestId: string; source: Record<string, unknown> } & (
-  { path: 'propose'; question: string } | { path: 'approve'; previewId: string } | { path: 'cancel' });
+  { path: 'propose'; question: string; fixed?: never } | { path: 'propose'; fixed: 'dirt-one'; question?: never }
+  | { path: 'approve'; previewId: string; fixed?: 'dirt-one' } | { path: 'cancel'; fixed?: 'dirt-one' });
 
 type LandmarkOp = 'save' | 'distance';
 export type LandmarkResult = { state: 'saved' | 'empty' | 'unavailable' } | { state: 'distance'; blocks: number };
@@ -335,14 +357,21 @@ export const api = {
       if (!csrfToken || !hasPairToken()) throw new ApiError('pair-required', 401, undefined);
       if (!inventoryScope(post.source) || !uuid(post.requestId)) throw Error('invalid-context');
       const context = Object.fromEntries(inventoryFields.map(field => [field, post.source[field]]));
-      const permission = post.path === 'propose' ? { question: post.question, allowDisclosure: true }
+      const fields = ['source', 'requestId', 'path'];
+      if (post.fixed === 'dirt-one') fields.push('fixed');
+      if (post.path === 'propose' && !post.fixed) fields.push('question');
+      if (post.path === 'approve') fields.push('previewId');
+      if (!exact(post,fields) || !['propose','approve','cancel'].includes(post.path)
+        || (post.path === 'approve' && post.previewId === post.requestId)
+        || (fixedGrant && !post.fixed)) throw Error('invalid-commission');
+      const permission = post.path === 'propose' ? post.fixed ? { allowPreview: true } : { question: post.question, allowDisclosure: true }
         : post.path === 'approve' ? { previewId: post.previewId, allowAction: true } : {};
       init.method = 'POST';
       init.keepalive = post.path === 'cancel';
-      init.headers = { 'content-type': 'application/json', 'x-csrf-token': csrfToken };
-      init.body = JSON.stringify({ requestId: post.requestId, context, ...permission });
+      init.headers = { 'content-type': 'application/json', 'x-csrf-token': csrfToken, ...(post.fixed ? fixedHeaders() : {}) };
+      init.body = JSON.stringify({ requestId: post.requestId, context, fixed: post.fixed, ...permission });
     }
-    const fresh = post?.path === 'propose' ? proposalWindow() : undefined;
+    const fresh = post?.path === 'propose' && !post.fixed ? proposalWindow() : undefined;
     const response = await fetch(`/api/v1/player-commission${post ? `/${post.path}` : ''}`, init);
     if (response.status !== 200) {
       const failure = new ApiError('commission-refused', response.status, undefined);
@@ -383,12 +412,14 @@ export const api = {
   provider: () => fetch('/api/v1/provider', { credentials: 'same-origin' }).then(r => json<Provider>(r)),
   config: () => fetch('/api/v1/config', { credentials: 'same-origin' }).then(r => json<Config>(r)),
   events: (cursor = '0', limit = 50) => fetch(`/api/v1/events?cursor=${encodeURIComponent(cursor)}&limit=${limit}`, { credentials: 'same-origin' }).then(r => json<EventRead>(r)),
-  command: async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
+  command: async (command: string, payload: Record<string, unknown>, expectedRevision?: number, fixed = false) => {
+    if ((fixedGrant && !fixed) || (fixed && !['pause','resume'].includes(command))) throw Error('invalid-command');
     const requestId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const response = await fetch('/api/v1/commands', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', ...(csrfToken ? { 'x-csrf-token': csrfToken } : {}) },
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', ...(csrfToken ? { 'x-csrf-token': csrfToken } : {}), ...(fixed ? fixedHeaders() : {}) },
       body: JSON.stringify({ requestId, command, payload, ...(expectedRevision === undefined ? {} : { expectedRevision }) }),
     });
     const body = await response.json().catch(() => ({}));
