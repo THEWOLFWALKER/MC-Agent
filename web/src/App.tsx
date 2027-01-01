@@ -2,6 +2,7 @@ import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
 import { InventoryView, useInventory } from './InventoryView';
+import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
 import { PlayerReadonly, useQuestion } from './PlayerReadonly';
 import { PlayerCommission, useCommission } from './PlayerCommission';
 import { connection, turnResponse } from './onboarding/connection';
@@ -116,6 +117,10 @@ export default function App() {
   const [capabilities, setCapabilities] = useState<Capabilities>();
   const [provider, setProvider] = useState<Provider>();
   const [config, setConfig] = useState<Config>();
+  // The inventory server marks the entry document before pairing. A later
+  // config withdrawal must never switch this tab to a general command surface.
+  const inventoryOnly = useRef(typeof document !== 'undefined' && document.getElementById('root')?.hasAttribute('data-player-inventory'));
+  const managed = useRef(typeof document !== 'undefined' && document.documentElement.dataset.setupManaged === 'true');
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [stream, setStream] = useState<StreamState>('connecting');
   const [gap, setGap] = useState<string>();
@@ -154,12 +159,14 @@ export default function App() {
   const inventoryResync = useRef<{ scope?: string }>();
   const [inventoryBlocked, setInventoryBlocked] = useState(false);
   const inventoryConnected = stream === 'open' && !inventoryBlocked && httpReadReady && !readError && !pairingRequired;
-  const inventory = useInventory(activeTab === 'overview' && candidate && !pairingRequired, inventoryConnected,
+  const inventoryMode = inventoryOnly.current || config?.playerInventory !== undefined;
+  const allowed = !inventoryMode || inventoryOnlyConfig(config, capabilities, provider, status);
+  const inventory = useInventory((inventoryMode || activeTab === 'overview') && candidate && !pairingRequired && allowed, inventoryConnected,
     capabilities?.profile === inventoryProfile ? status : undefined);
   const { invalidate: clearInventory, check: checkInventory } = inventory;
-  const commissionMode = config?.playerCommission !== undefined;
-  const questionMode = !commissionMode && config?.playerReadonly !== undefined;
-  const dedicated = commissionMode || questionMode;
+  const commissionMode = !inventoryMode && config?.playerCommission !== undefined;
+  const questionMode = !inventoryMode && !commissionMode && config?.playerReadonly !== undefined;
+  const dedicated = inventoryMode || commissionMode || questionMode;
   const commission = useCommission(activeTab === 'overview' && commissionMode, inventoryConnected && !busy,
     inventory.view?.state === 'denied' || pairingRequired, status, capabilities, provider, config);
   const { check: checkCommission, revoke: revokeCommission, deny: denyCommission } = commission;
@@ -193,6 +200,8 @@ export default function App() {
         api.status(), api.goals(), api.executions(), api.effects(undefined, 100), api.places(), api.capabilities(), api.provider(), api.config(),
       ]);
       if (generation !== refreshGeneration.current) return;
+      if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
+      if (nextConfig?.setupManaged === true) managed.current = true;
       checkInventory(nextStatus, nextCapabilities.profile);
       checkQuestion(nextStatus, nextCapabilities, nextProvider, nextConfig);
       checkCommission(nextStatus, nextCapabilities, nextProvider, nextConfig);
@@ -266,6 +275,7 @@ export default function App() {
   };
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
+    if (inventoryOnly.current || (managed.current && (command === 'stop' || command === 'quit'))) return;
     if (commissionMode && !['pause', 'resume', 'stop'].includes(command)) return;
     if (command === 'pause' || command === 'stop') {
       revokeQuestion();
@@ -349,6 +359,23 @@ export default function App() {
     } finally { setTurnPending(false); void refresh(); }
   };
   const candidateBlock = target.live && !ready ? target.modelReason ?? target.bodyReason ?? 'Select the model and connection in Overview' : undefined;
+  const pairingPanel = pairingRequired && (
+    <section className="panel primary pairing" role="dialog" aria-modal="false" aria-labelledby="pair-title">
+      <Icon name="cube" />
+      <h2 id="pair-title">{tr('配对此浏览器', 'Pair this browser')}</h2>
+      <p className="hero-explain">{inventoryMode || managed.current ? tr('请在玩家设置页点击“显示配对码”，然后在此输入玩家配对码。', 'Select Show pairing code on the setup page and enter the player code here.')
+        : tr('请输入控制服务终端中显示的一次性配对码。', 'Enter the one-time code shown in the running service’s terminal to connect this browser.')}</p>
+      <form className="form pairing-form" onSubmit={event => { event.preventDefault(); if (pairCode.trim()) void submitPair(); }}>
+        <label>{tr('配对码', 'Pairing code')}<input type="password" autoFocus aria-invalid={Boolean(pairError)} value={pairCode} onChange={event => setPairCode(event.target.value)} autoComplete="off" /></label>
+        <button className="primary" disabled={!pairCode.trim()}>{tr('配对', 'Pair')}</button>
+        {pairError && <p className="error" role="alert">{inventoryMode || managed.current ? tr('配对未确认。请核对设置页中的配对码和会话状态。','Pairing unconfirmed. Check the code and session on the setup page.')
+          : tr('配对失败。配对码只能使用一次，过期后请重启服务。', `${pairError}. Codes are single-use and expire; restart the service to issue a new one.`)}</p>}
+      </form>
+    </section>
+  );
+  if (inventoryMode) return <PlayerInventory zh={zh} changeLanguage={()=>setZh(!zh)} pairing={pairingPanel}
+    inventory={inventory} status={status} ready={inventoryConnected} conflict={!!config && !allowed}
+    refresh={refresh} refreshing={refreshing} />;
   const commissionBlock = commissionMode ? tr('单次委托模式', 'One-time commission mode') : undefined;
   const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : commissionBlock ?? (turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock);
   const gameInput = status?.gameInput;
@@ -358,7 +385,7 @@ export default function App() {
     pause: busy ? 'A command is in flight' : blocked ?? (status?.paused ? 'Runtime is already paused' : undefined),
     resume: busy ? 'A command is in flight' : blocked ?? (!status?.paused && !sessionRecoverable ? 'Runtime is not paused and has no recoverable failure' : undefined),
     recover: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!sessionRecoverable ? `No recoverable failure (session: ${value(sessionState)})` : undefined),
-    stop: busy ? 'A command is in flight' : blocked,
+    stop: managed.current ? undefined : busy ? 'A command is in flight' : blocked,
     save: busy ? 'A command is in flight' : commissionBlock ?? blocked,
     cancel: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!selected ? 'Select an execution first' : terminalStatuses.includes(selected.status) ? `Selected execution is already ${selected.status}` : undefined),
     message: busy ? 'A command is in flight' : writeBlock ?? (!message.trim() ? 'Message text is required' : undefined),
@@ -417,23 +444,13 @@ export default function App() {
         </div>
       </header>
       <main id="workspace" tabIndex={-1}>
+      {managed.current && <SetupStopNotice zh={zh} />}
       {gap && <div className="panel notice" role="status">{tr('实时更新有中断，请刷新确认当前状态。', 'Live updates were interrupted. Refresh to check the current state.')}</div>}
       {readError && !pairingRequired && <div className="panel error" role="alert">{tr('暂时无法读取状态，已显示的数据可能过期。', `Read failed: ${readError} Unavailable values are shown as —.`)}</div>}
       {commandError && <div className="panel error" role="alert">{tr(commandError.startsWith('The connection changed.') ? '连接已变化，目标未发送。请重新选择模型和游戏连接。' : '请求未完成。请核对连接和任务记录后再试。', `Command failed: ${commandError}`)}</div>}
       {feedback && (activeTab !== 'overview' || !feedback.endsWith(': terminal')) && <div className="panel notice" role="status">{tr('服务已返回回执，结果未确认。', `${feedback}. Check the current state below.`)}</div>}
 
-      {pairingRequired && (
-        <section className="panel primary pairing" role="dialog" aria-modal="false" aria-labelledby="pair-title">
-          <Icon name="cube" />
-          <h2 id="pair-title">{tr('配对此浏览器', 'Pair this browser')}</h2>
-          <p className="hero-explain">{tr('请输入控制服务终端中显示的一次性配对码。', 'Enter the one-time code shown in the running service’s terminal to connect this browser.')}</p>
-          <form className="form pairing-form" onSubmit={event => { event.preventDefault(); if (pairCode.trim()) void submitPair(); }}>
-            <label>{tr('配对码', 'Pairing code')}<input type="password" autoFocus aria-invalid={Boolean(pairError)} value={pairCode} onChange={event => setPairCode(event.target.value)} autoComplete="off" /></label>
-            <button className="primary" disabled={!pairCode.trim()}>{tr('配对', 'Pair')}</button>
-            {pairError && <p className="error" role="alert">{tr('配对失败。配对码只能使用一次，过期后请重启服务。', `${pairError}. Codes are single-use and expire; restart the service to issue a new one.`)}</p>}
-          </form>
-        </section>
-      )}
+      {pairingPanel}
 
       {activeTab === 'overview' && !pairingRequired && (
         <>
@@ -444,7 +461,10 @@ export default function App() {
               <p className="notice" role="status">{tr('离线模拟 · 未连接真实游戏', 'Offline fixture · contract-ready. Real game body unavailable.')}</p>
             </section>}
             {sessionRecoverable && !commissionMode && <p className="notice" role="alert">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
-            {commissionMode ? <PlayerCommission entry={commission} zh={zh} /> : questionMode ? <PlayerReadonly entry={question} zh={zh} /> : <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
+            {commissionMode ? <PlayerCommission entry={commission} zh={zh} /> : questionMode ? (
+              managed.current && !question.paired ? <p className="notice" role="status">{tr('提问需要有效配对。请返回玩家设置页停止会话，重新启动后用新的玩家配对码配对。', 'Questions require pairing. Stop the session on the setup page, start it again and pair with the new player code.')}</p>
+                : <PlayerReadonly entry={question} zh={zh} />
+            ) : <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
               text={draft} edit={setDraft} ready={ready} busy={busy || turnPending} submit={() => void submitTurn(draft)}
               response={reply} modelName={provider?.model} bodyIssue={issue}
               activeGoal={!blocked ? currentGoal?.spec?.text ?? currentGoal?.text : undefined}
@@ -495,7 +515,7 @@ export default function App() {
                 <button disabled={Boolean(actionReasons.resume)} title={actionReasons.resume ? translate(actionReasons.resume, zh) : (zh ? undefined : 'Resume')} onClick={() => void run('resume', {})}>{tr('继续', 'Resume')}</button>
                 <button disabled={Boolean(actionReasons.recover)} title={actionReasons.recover ? translate(actionReasons.recover, zh) : (zh ? undefined : 'Recover session')} onClick={() => void run('recover', {})}>{tr('恢复会话', 'Recover')}</button>
                 <button disabled={Boolean(actionReasons.save)} title={actionReasons.save ? translate(actionReasons.save, zh) : (zh ? undefined : 'Save checkpoint')} onClick={() => void run('save', {})}>{tr('保存检查点', 'Save checkpoint')}</button>
-                <button className="danger-quiet" disabled={Boolean(actionReasons.stop)} title={actionReasons.stop ? translate(actionReasons.stop, zh) : (zh ? undefined : 'Stop runtime')} onClick={() => setConfirmStop(true)}>{tr('停止', 'Stop')}</button>
+                {!managed.current && <button className="danger-quiet" disabled={Boolean(actionReasons.stop)} title={actionReasons.stop ? translate(actionReasons.stop, zh) : (zh ? undefined : 'Stop runtime')} onClick={() => setConfirmStop(true)}>{tr('停止', 'Stop')}</button>}
               </div>
               {gameInput && !commissionMode && <>
                 <p className="notice" role="status">Game input {gameInput.allowed ? 'armed' : 'disarmed'}{gameInput.reasons.length ? ` · ${gameInput.reasons.join(', ')}` : ''}</p>
@@ -504,7 +524,7 @@ export default function App() {
                   <button disabled={Boolean(busy || blocked || !gameInput.allowed)} onClick={() => void run('disarm', {})}>{tr('停用游戏输入', 'Disarm game input')}</button>
                 </div>
               </>}
-              {confirmStop && <div className="confirmation" role="group" aria-label={tr('确认停止', 'Confirm stop')}>
+              {!managed.current && confirmStop && <div className="confirmation" role="group" aria-label={tr('确认停止', 'Confirm stop')}>
                 <p>{tr('要停止自主操作吗？已发送到游戏的操作无法撤销。', 'Stop autonomous work? Actions already sent to the game cannot be undone.')}</p>
                 <div className="actions"><button className="danger" disabled={Boolean(actionReasons.stop)} onClick={() => { setConfirmStop(false); void run('stop', {}); }}>{tr('确认停止', 'Confirm stop')}</button><button onClick={() => setConfirmStop(false)}>{tr('继续运行', 'Keep working')}</button></div>
               </div>}

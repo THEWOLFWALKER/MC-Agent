@@ -1,0 +1,195 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium } from '@playwright/test';
+import { expect, it } from 'vitest';
+import { installInboundFixture } from './player-setup-wire.js';
+
+// Opt in on a clean Node 22 build with the trusted, locked *test* dependency tree.
+// No package installation or browser download is performed. The operator supplies neither a game nor credentials.
+const install = process.env.FEC_SETUP_TEST_INSTALL;
+it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('opens and reopens a managed %s child; only the wizard may end it', async mode => {
+  expect(process.versions.node.split('.')[0]).toBe('22');
+  const dist = realpathSync('dist'), webRoot = join(dist, 'web');
+  const built = (name: string) => import(pathToFileURL(join(dist, 'launcher', name + '.js')).href);
+  const { openSetupHost }: typeof import('../../src/launcher/player-child.js') = await built('player-child');
+  const { createSetupHttp }: typeof import('../../src/launcher/player-http.js') = await built('player-http');
+  const { createSetupController }: typeof import('../../src/launcher/player-controller.js') = await built('player-controller');
+  const parent = realpathSync(tmpdir()), dir = mkdtempSync(join(parent, 'fec-inbound-'));
+  const state = join(dir, 'state'), root = join(dir, 'install'), log = join(dir, 'wire');
+  mkdirSync(state, { mode: 0o700 });
+  const events = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
+  const port = 12435;
+  const selection = { version: '26.1', auth: 'offline', port, username: 'Observer', world: 'fixture', mode, approach: false };
+  const apiKeyFile = mode === 'inventory' ? undefined : join(dir, 'fixture-only');
+  if (apiKeyFile) writeFileSync(apiKeyFile, 'synthetic-noncredential-do-not-send', { mode: 0o600, flag: 'wx' });
+  const browser = await chromium.launch({ executablePath: process.env.FEC_SETUP_TEST_CHROMIUM, headless: true,
+    args: ['--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+  try {
+    installInboundFixture(install!, root, log);
+    let priorEpoch = '', priorCode = '', priorTicket = '', priorSession = '', database = 0;
+    for (const reopen of [false, true]) {
+      const started = performance.now();
+      const host = openSetupHost({ state, root, port, webRoot, apiKeyFile });
+      const code = randomBytes(20).toString('hex');
+      const app = await createSetupHttp({ controller: createSetupController(host), code, webRoot });
+      const context = await browser.newContext({ locale: 'en-US', serviceWorkers: 'block' });
+      try {
+        const addr = app.server.address();
+        if (!addr || typeof addr === 'string') throw Error('no setup listener');
+        const setup = `http://127.0.0.1:${addr.port}`;
+        const allowed = new Set([setup]);
+        let unexpectedRequest = false;
+        await context.route('**/*', route => {
+          const request = route.request(), url = new URL(request.url());
+          if (allowed.has(url.origin) && (url.origin === setup || request.method() === 'GET' || url.pathname === '/api/v1/pair')) return route.continue();
+          unexpectedRequest = true;
+          return route.abort();
+        });
+        context.setDefaultTimeout(8000);
+        const wizard = await context.newPage();
+        await wizard.goto(setup);
+        const paired = wizard.waitForResponse(setup + '/setup/v1/pair');
+        await wizard.locator('input[type=password]').fill(code);
+        await wizard.getByRole('button', { name: /^Pair$|^配对$/ }).click();
+        const { session } = await (await paired).json();
+        const post = (op: string, data: object, token = session) => context.request.post(`${setup}/setup/v1/${op}`, {
+          headers: { origin: setup, 'sec-fetch-site': 'same-origin', 'x-setup-session': token }, data, maxRedirects: 0,
+        });
+        const name = wizard.locator('[aria-describedby=player-hint]');
+        await name.waitFor();
+        if (reopen) {
+          expect(await name.isDisabled()).toBe(true);
+          expect(await name.inputValue()).toBe('Observer');
+          expect((await post('status', {}, priorSession)).status()).toBe(403);
+          expect((await post('start', { ticket: priorTicket })).status()).toBe(409);
+        } else {
+          await name.fill(selection.username);
+          await wizard.locator('[aria-describedby=world-hint]').fill(selection.world);
+          await wizard.locator('[aria-describedby=port-hint]').fill(String(port));
+          await wizard.locator('select').selectOption(mode);
+        }
+        priorSession = session;
+        expect((await post('preview', { ...selection, version: '26.3' })).status()).toBe(409);
+        if (!apiKeyFile) expect((await post('preview', { ...selection, mode: 'questions' })).status()).toBe(409);
+        const preview = wizard.waitForResponse(setup + '/setup/v1/preview');
+        await wizard.getByRole('button', { name: /^Preview$|^预览$/ }).click();
+        const previewView = await (await preview).json();
+        expect(previewView.phase).toBe('preview');
+        expect(previewView.preview.selection).toEqual(selection);
+        expect(events()).toEqual(reopen ? ['joined', 'quit'] : []);
+        expect(readdirSync(state).sort()).toEqual(reopen ? ['player.sqlite', 'profile.json', 'stopped.json'] : []);
+        priorTicket = previewView.preview.ticket;
+        const start = wizard.waitForResponse(setup + '/setup/v1/start', { timeout: 40_000 });
+        await wizard.getByRole('button', { name: reopen ? /^Reconnect$|^重新连接$/ : /^Start$|^开始$/ }).click();
+        const launched = await (await start).json();
+        expect(launched.error).toBeUndefined();
+        expect(launched.phase).toBe('running');
+        expect((await post('start', { ticket: priorTicket })).status()).toBe(409);
+        const player = launched.child.url;
+        expect(player).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d+$/);
+        expect(player).not.toBe(setup);
+        allowed.add(player);
+        expect(await wizard.getByRole('link').getAttribute('href')).toBe(player);
+        await wizard.getByRole('button', { name: /Show pairing code|显示配对码/ }).click();
+        const childCode = await wizard.locator('code').innerText();
+        expect(childCode !== priorCode && childCode !== code && childCode === launched.child.code).toBe(true);
+        const api = player + '/api/v1/';
+        expect((await context.request.get(api + 'status?view=inventory')).status()).toBe(401);
+        if (reopen) expect((await context.request.post(api + 'pair', { data: { code: priorCode }, headers: { origin: player } })).status()).toBe(401);
+        priorCode = childCode;
+        const popup = context.waitForEvent('page');
+        await wizard.getByRole('link').click();
+        const page = await popup;
+        await page.waitForLoadState('domcontentloaded');
+        expect(await page.locator('html').getAttribute('data-setup-managed')).toBe('true');
+        await page.locator('input[type=password]').fill(childCode);
+        const childPaired = page.waitForResponse(api + 'pair');
+        await page.locator('.pairing-form button').click();
+        const { csrfToken } = await (await childPaired).json();
+        await page.locator('.pairing-form').waitFor({ state: 'hidden' });
+        await page.getByText(/Stop .*?on the setup page|停止会话|设置页点击“停止”/i).first().waitFor();
+        expect(await page.getByRole('button', { name: /^(Stop|Quit|停止|退出)$/ }).count()).toBe(0);
+        const inventory = mode === 'inventory' ? page.waitForResponse(api + 'status?view=inventory') : context.request.get(api + 'status?view=inventory');
+        if (mode === 'inventory') await page.getByRole('button', { name: /View inventory|查看背包/ }).click();
+        const status = await (await inventory).json();
+        const dirt = reopen ? 11 : 9; // Distinguish a new inbound sample from a cached first-session view.
+        expect(status.inventoryView).toMatchObject({ state: 'complete', scope: 'player-5-45', items: [{ item: 'dirt', count: dirt }] });
+        expect(status.context).toMatchObject({ accountId: 'Observer', worldGenerationId: 'fixture', dimension: 'minecraft:overworld' });
+        expect(status.context.connectionEpoch).not.toBe(priorEpoch);
+        priorEpoch = status.context.connectionEpoch;
+        if (mode === 'inventory') {
+          expect(await page.locator('.inventory li').filter({ hasText: 'dirt' }).locator('strong').innerText()).toBe(String(dirt));
+          console.info(`synthetic ${reopen ? 'reopen' : 'fresh'} to visible inventory: ${Math.round(performance.now() - started)} ms`);
+        }
+        const response = await context.request.post(api + 'commands', { headers: { origin: player, 'x-csrf-token': csrfToken },
+          data: { requestId: 'operator-1', command: 'operator.gather', payload: { ...status.context, block: 'dirt', count: 1 } } });
+        expect(response.status()).toBe(403);
+        expect(await response.json()).toEqual({ state: 'rejected', code: `player-${mode === 'questions' ? 'readonly' : mode}-command-disabled` });
+        const config = await (await context.request.get(api + 'config')).json();
+        expect(config).toMatchObject({ setupManaged: true, cliAccess: 'not-configured', provider: { networkEnabled: false } });
+        expect(Object.keys(config).filter(k => k.startsWith('player'))).toEqual([
+          mode === 'inventory' ? 'playerInventory' : mode === 'questions' ? 'playerReadonly' : 'playerCommission',
+        ]);
+        for (const command of ['stop', 'quit']) {
+          const denied = await context.request.post(api + 'commands', { headers: { origin: player, 'x-csrf-token': csrfToken },
+            data: { requestId: 'child-' + command, command, payload: {} } });
+          expect(denied.status()).toBe(403);
+          expect(await denied.json()).toEqual({ state: 'rejected', code: 'setup-managed-stop-required' });
+        }
+        expect((await (await post('status', {})).json()).phase).toBe('running');
+        expect(await (await context.request.get(api + 'status')).json()).toMatchObject({ stopping: false, context: status.context });
+        expect(events()).toEqual(reopen ? ['joined', 'quit', 'joined'] : ['joined']);
+        const stopping = wizard.waitForResponse(setup + '/setup/v1/stop', { timeout: 18_000 });
+        await wizard.getByRole('button', { name: /^Stop$|^停止$/ }).click();
+        const stopped = await (await stopping).json();
+        expect(stopped.error).toBeUndefined();
+        expect(stopped.phase).toBe('idle');
+        expect(stopped.saved).toEqual(selection);
+        expect(stopped.child === undefined).toBe(true);
+        expect(readdirSync(state).sort()).toEqual(['player.sqlite', 'profile.json', 'stopped.json']);
+        const inode = lstatSync(join(state, 'player.sqlite')).ino;
+        if (reopen) expect(inode).toBe(database);
+        database = inode;
+        expect(events()).toEqual(reopen ? ['joined', 'quit', 'joined', 'quit'] : ['joined', 'quit']);
+        expect(unexpectedRequest).toBe(false);
+      } finally {
+        await context.close();
+        try { await app.close(); } finally { host.close(); }
+      }
+    }
+  } finally {
+    await browser.close();
+    if (dirname(dir) !== parent || realpathSync(dir) !== dir || !dir.startsWith(join(parent, 'fec-inbound-'))) throw Error('unsafe temp path');
+    rmSync(dir, { recursive: true });
+  }
+}, 120_000);
+
+it.skipIf(!install)('leaves stop and quit available on an unmanaged paired simulated runtime', async () => {
+  const { createRuntime }: typeof import('../../src/execution/factory.js') = await import(pathToFileURL(realpathSync('dist/execution/factory.js')).href);
+  const { createControlServer }: typeof import('../../src/server/index.js') = await import(pathToFileURL(realpathSync('dist/server/index.js')).href);
+  const runtime = createRuntime({ profile: 'simulated-3d' });
+  const code = randomBytes(20).toString('hex');
+  const app = createControlServer(runtime, { pairing: true, pairingCode: code });
+  try {
+    await runtime.start();
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const pair = await fetch(origin + '/api/v1/pair', { method: 'POST', headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ code }), redirect: 'error' });
+    expect(pair.status).toBe(200);
+    const cookie = pair.headers.get('set-cookie')!.split(';')[0];
+    const { csrfToken } = await pair.json();
+    const config = await fetch(origin + '/api/v1/config', { headers: { cookie }, redirect: 'error' });
+    expect(config.status).toBe(200);
+    expect(await config.json()).not.toHaveProperty('setupManaged');
+    for (const command of ['stop', 'quit']) {
+      const response = await fetch(origin + '/api/v1/commands', { method: 'POST', redirect: 'error',
+        headers: { origin, cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId: 'unmanaged-' + command, command, payload: {} }) });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ command, state: 'accepted' });
+    }
+  } finally { await app.close(); await runtime.close(); }
+}, 20_000);

@@ -44,6 +44,8 @@ export type Capabilities = {
   limitations?: string[];
 };
 export type Config = { provider?: Provider; profile?: string; pairing?: boolean; cliAccess?: string;
+  playerInventory?: true;
+  setupManaged?: true;
   playerCommission?: { provider: string; model: string; endpointHost: string };
   playerReadonly?: { provider: string; model: string; endpointHost: string } };
 export type EventRecord = { seq: string; eventId: string; kind: string; payload?: unknown; durable?: boolean };

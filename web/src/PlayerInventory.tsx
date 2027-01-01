@@ -1,0 +1,52 @@
+import React from 'react';
+import { inventoryKey, inventoryProfile, type Capabilities, type Config, type Provider, type Status } from './api';
+import { InventoryView, type useInventory } from './InventoryView';
+import { Icon, dimensionLabel } from './onboarding/ui';
+
+export function inventoryOnlyConfig(config?: Config, caps?: Capabilities, provider?: Provider, status?: Status) {
+  return config?.playerInventory === true && config.pairing === true && config.profile === inventoryProfile
+    && config.playerCommission === undefined && config.playerReadonly === undefined
+    && caps?.profile === inventoryProfile && caps.inputsEnabled === false && !status?.gameInput?.allowed
+    && provider?.configured === false && provider.networkEnabled === false
+    && [caps.provider, config.provider].every(p => p === undefined || (p?.configured === false && p.networkEnabled === false));
+}
+
+type Props = {
+  zh: boolean; changeLanguage: () => void; pairing: React.ReactNode;
+  inventory: ReturnType<typeof useInventory>; status?: Status; ready: boolean; conflict: boolean;
+  refresh: () => Promise<void>; refreshing: boolean;
+};
+
+export function SetupStopNotice({zh}: {zh: boolean}) {
+  return <p className="muted">{zh
+    ? '关闭此页不会停止玩家。请在玩家设置页点击“停止”。若设置页丢失，请回原终端按 Ctrl+C，等收到停止确认后再启动。'
+    : 'Closing this tab does not stop the player. Select Stop on the setup page. If you lose that page, press Ctrl+C in the original terminal and wait for stop confirmation before restarting.'}</p>;
+}
+
+export function PlayerInventory({zh, changeLanguage, pairing, inventory, status, ready, conflict, refresh, refreshing}: Props) {
+  const tr = (cn: string, en: string) => zh ? cn : en;
+  const context = ready && inventoryKey(status) ? status?.context : undefined;
+  return <div className="workspace">
+    <header className="app-bar">
+      <div className="toolbar-title"><span className="brand-mark"><Icon name="cube" /></span><h1>{tr('玩家背包','Player inventory')}</h1></div>
+      <div className="app-bar-actions">
+        <button onClick={changeLanguage}>{tr('English','简体中文')}</button>
+        {!pairing && <button className="refresh-button" aria-label={tr('刷新','Refresh')} aria-busy={refreshing} disabled={refreshing} onClick={()=>void refresh()}><Icon name="refresh" /></button>}
+      </div>
+    </header>
+    <main>{pairing || <div className="overview-grid row-main">
+      {conflict ? <p className="error" role="alert">{tr('配置不一致，无法查看背包。请返回设置页核对。','Settings conflict. Check the setup page before viewing inventory.')}</p>
+        : !context ? <p role="status">{tr('尚未确认当前玩家状态，暂不能查看背包。','Current player state unconfirmed. Inventory unavailable.')}</p>
+        : <>
+          <div className="current-goal">
+            <span>{tr('本地只读','Local · Read only')}</span>
+            <h2 className="hero-explain">{String(context.accountId)}</h2>
+            <p>{String(context.worldGenerationId)} · {dimensionLabel(context.dimension,zh)}</p>
+          </div>
+          <InventoryView inventory={inventory} zh={zh} />
+          <p className="muted">{tr('清单来自本次连接的协议快照，不代表已独立核实游戏结果。',
+            'This connection’s inventory snapshot is not independent proof of a game result.')}</p>
+        </>}
+    </div>}<SetupStopNotice zh={zh} /></main>
+  </div>;
+}

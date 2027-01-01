@@ -10,12 +10,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { redact } from '../diagnostics/redaction.js';
 import { parseStreamCursor, streamCursor } from '../diagnostics/stream-cursor.js';
 import type { ReadonlyModelOptions } from '../providers/model-readonly.js';
-import { admitPlayerReadonly, registerPlayerReadonly } from './player-readonly.js';
+import { admitPlayerReadonly, playerWebRoot, registerPlayerReadonly } from './player-readonly.js';
+import { approvedMinecraft, minecraftProfile } from '../adapters/minecraft/candidate.js';
 
 import { admitCommission, type CommissionOption } from './commission-admission.js';
 import { registerPlayerCommission } from './player-commission.js';
 
 export type ControlServerOptions = {
+  /** Only the owning setup process may initiate a clean shutdown. */
+  setupManaged?: true;
+  playerInventory?: true;
   playerCommission?: CommissionOption;
   playerReadonly?: ReadonlyModelOptions;
   host?: string;
@@ -117,9 +121,33 @@ export function generatePairingCode(): string {
   return randomBytes(16).toString('hex');
 }
 
+function inventoryWebRoot(runtime: RuntimeAssembly | undefined, options: ControlServerOptions) {
+  try {
+    if (!runtime || options.playerInventory !== true || options.playerReadonly !== undefined || options.playerCommission !== undefined
+      || options.cliBearer !== undefined || options.allowedOrigin !== undefined || options.allowedHosts !== undefined
+      || (options.host ?? '127.0.0.1') !== '127.0.0.1' || options.pairing !== true
+      || typeof options.pairingCode !== 'string' || !/^[a-f0-9]{40}$/.test(options.pairingCode)
+      || ![options.sessionTtlMs, options.pairingTtlMs].every(t => t === undefined || Number.isSafeInteger(t) && t > 0)) throw Error();
+    const { bridge, bodyAdapter, dependencies, providerMetadata, ownership } = runtime;
+    if (runtime.runtimeProfile !== minecraftProfile || !ownership?.held || bridge.context.serverProfileId !== minecraftProfile
+      || bodyAdapter?.source !== 'observed-server' || !approvedMinecraft(bridge, bodyAdapter) || bodyAdapter.digBlock
+      || dependencies.body !== bridge || dependencies.bodyAdapter !== bodyAdapter || dependencies.store !== runtime.store
+      || runtime.inputsEnabled !== false || runtime.providerSession || runtime.canonicalProviderPath !== false
+      || providerMetadata.configured !== false || providerMetadata.networkEnabled !== false || providerMetadata.transport !== 'unavailable') throw Error();
+    return playerWebRoot(options.webRoot, [ownership.databasePath]);
+  } catch { throw Error('player-inventory-configuration-invalid'); }
+}
+
 export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlService, options: ControlServerOptions = {}): FastifyInstance {
   const runtime = 'control' in runtimeOrControl && 'store' in runtimeOrControl ? runtimeOrControl as RuntimeAssembly : undefined;
   const control = runtime?.control ?? runtimeOrControl as ControlService;
+  const inventory = options.playerInventory !== undefined;
+  const managed = options.setupManaged === true;
+  if (options.setupManaged !== undefined && (!managed || options.cliBearer !== undefined
+    || [inventory, options.playerReadonly !== undefined, options.playerCommission !== undefined].filter(Boolean).length !== 1)) {
+    throw Error('setup-managed-configuration-invalid');
+  }
+  if (inventory) options = { ...options, webRoot: inventoryWebRoot(runtime, options) };
   if ((isCommissionRuntime(runtimeOrControl) || isCommissionRuntime(control)) && !options.playerCommission)
     throw new Error('player-commission-configuration-invalid');
   const commission = options.playerCommission === undefined ? undefined : admitCommission(runtime, options);
@@ -168,6 +196,10 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     return Boolean(auth && options.cliBearer && safeEqual(auth.replace(/^Bearer /, ''), options.cliBearer));
   };
   const hostOk = (request: FastifyRequest) => {
+    if (inventory) {
+      const match = /^127\.0\.0\.1:([1-9]\d{0,4})$/.exec(request.headers.host ?? '');
+      return Boolean(match && Number(match[1]) <= 65535 && (!request.socket.localPort || request.socket.localPort === Number(match[1])));
+    }
     if (player || commission) {
       const match = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::([1-9]\d{0,4}))?$/i.exec(request.headers.host ?? '');
       return Boolean(match && (!match[1] || Number(match[1]) <= 65535));
@@ -184,7 +216,8 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     if (!expected.includes(origin) && origin !== options.allowedOrigin) { void reply.code(403).send({ error: { code: 'origin-not-allowed' } }); return false; }
     return true;
   };
-  if (commission) app.addHook('onRequest', async (request, reply) => {
+  if (inventory || commission) app.addHook('onRequest', async (request, reply) => {
+    if (inventory) reply.header('Cache-Control', 'no-store').header('X-Frame-Options', 'DENY');
     if (!isLoopback(request) || !hostOk(request) || request.headers.authorization !== undefined
       || (request.headers.origin !== undefined && request.headers.origin !== `http://${request.headers.host}`)
       || (request.method === 'POST' && !request.headers.origin)) {
@@ -240,6 +273,21 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     return true;
   };
 
+  if (inventory) app.addHook('onRequest', async (request, reply) => {
+    const route = request.routeOptions.url;
+    if (route === '/' || route === '/assets/*' || route === '/api/v1/pair') return;
+    if (!authorizeRequest(request, reply)) return reply;
+    // The common SPA mounts with a parallel read of these collections. Do not
+    // consult the underlying goal, execution, or diagnostic stores for them.
+    switch (route) {
+      case '/api/v1/goals': case '/api/v1/executions': case '/api/v1/places': return reply.send([]);
+      case '/api/v1/effects': return reply.send({ items: [], truncated: false, limit: 100 });
+      case '/api/v1/status': case '/api/v1/config': case '/api/v1/capabilities': case '/api/v1/provider':
+      case '/api/v1/commands': case '/api/v1/events/stream': return;
+      default: return reply.code(403).send({ error: { code: 'player-inventory-disabled' } });
+    }
+  });
+
   // Every response below denotes runtime data that may have originated from a model, input intent
   // or durable history. Redaction happens at this HTTP boundary (FEC-57) without touching ids,
   // cursors or the pairing/CSRF response.
@@ -282,6 +330,8 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const { profile, serverProfileId, runtimeProfile } = control.capabilities();
     return redact({ provider: control.provider(), profile, serverProfileId, runtimeProfile, pairing: Boolean(pairing),
       cliAccess: options.cliBearer ? 'configured' : 'not-configured',
+      ...(inventory ? { playerInventory: true } : {}),
+      ...(managed ? { setupManaged: true } : {}),
       ...(commission ? { playerCommission: { provider: commission.config.provider, model: commission.config.model, endpointHost: new URL(commission.config.baseUrl).hostname } } : {}),
       ...(player ? { playerReadonly: { provider: player.config.provider, model: player.config.model, endpointHost: new URL(player.config.baseUrl).hostname } } : {}) });
   });
@@ -340,6 +390,13 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     if (!parsed.success) {
       const requestId = !isConsult && typeof (request.body as { requestId?: unknown })?.requestId === 'string' ? (request.body as { requestId: string }).requestId : 'invalid';
       return reply.code(400).send({ requestId, command: 'invalid', state: 'rejected', code: 'invalid-command' });
+    }
+    if (managed && (parsed.data.command === 'stop' || parsed.data.command === 'quit')) {
+      return reply.code(403).send({ state: 'rejected', code: 'setup-managed-stop-required' });
+    }
+    // Resume can enter recovery. The inventory surface cannot start a new session.
+    if (inventory && !['pause', 'stop', 'quit'].includes(parsed.data.command)) {
+      return reply.code(403).send({ state: 'rejected', code: 'player-inventory-command-disabled' });
     }
     if ((commission || player) && !['pause', 'resume', 'stop', 'quit'].includes(parsed.data.command)) {
       return reply.code(403).send({ state: 'rejected', code: commission ? 'player-commission-command-disabled' : 'player-readonly-command-disabled' });
@@ -519,6 +576,22 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
       } catch { /* The disconnected peer will replay from its own last cursor. */ }
       finish();
     };
+    if (inventory) {
+      // Only a session-scoped liveness channel. Never replay events or put
+      // item lists in SSE; the SPA only needs the status total to gate reads.
+      try {
+        if (!sessionOf(request)) { finish(); return reply; }
+        const { executions: _, goal: _goal, ...status } = control.status();
+        if (!emitCritical('snapshot', { ...status, capabilities: control.capabilities(), provider: control.provider(),
+          goals: [], executions: [], effects: [], places: [], gap: false, cursor: '0' }, '0')) { finish(); return reply; }
+        heartbeat = setInterval(() => {
+          if (!sessionOf(request) || !verifyStreamScope() || raw.writableNeedDrain) { finish(); return; }
+          try { trackWrite(': heartbeat\n\n'); } catch { finish(); }
+        }, options.heartbeatMs ?? 15_000);
+        heartbeat.unref();
+      } catch { finish(); }
+      return reply;
+    }
     try { availableFrom = String(control.events('0', 1).availableFrom); } catch { availableFrom = '0'; }
     const requested = BigInt(cursorText);
     const initialHeadValue = BigInt(head());
@@ -627,6 +700,12 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
 
   // Serve real files under /assets (and the SPA entry); SPA fallback only for extensionless
   // paths so a missing script is a 404, not an HTML body served as JS.
+  const entry = (index: string, reply: FastifyReply) => {
+    let html = readFileSync(index, 'utf8');
+    if (managed) html = html.replace(/<html(?=\s|>)/i, '<html data-setup-managed="true"');
+    if (inventory) html = html.replace('<div id="root"></div>', '<div id="root" data-player-inventory="true"></div>');
+    return reply.header('Cache-Control', 'no-store').type('text/html; charset=utf-8').send(html);
+  };
   const serveFile = (request: FastifyRequest, reply: FastifyReply, allowSpaFallback: boolean) => {
     const root = options.webRoot ?? './dist/web';
     const path = (request.url ?? '/').split('?')[0]!;
@@ -634,12 +713,14 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const candidate = candidateFor(root, path === '/' ? '/index.html' : path);
     if (candidate && existsSync(candidate)) {
       try {
+        if ((inventory || managed) && path === '/') return entry(candidate, reply);
         if (statSync(candidate).isFile()) return reply.type(contentType(candidate)).send(readFileSync(candidate));
       } catch { return reply.code(404).send({ error: { code: 'not-found' } }); }
     }
     if (!allowSpaFallback) return reply.code(404).send({ error: { code: 'not-found' } });
     if (/\.[a-z0-9]+$/i.test(path) && path !== '/') return reply.code(404).send({ error: { code: 'not-found' } });
     const index = candidateFor(root, '/index.html');
+    if (managed && index && existsSync(index)) return entry(index, reply);
     if (index && existsSync(index)) return reply.type('text/html; charset=utf-8').send(readFileSync(index));
     return reply.code(404).send({ error: { code: 'not-found' } });
   };
