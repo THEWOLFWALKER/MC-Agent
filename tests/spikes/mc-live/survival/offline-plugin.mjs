@@ -1,0 +1,40 @@
+// Offline compatibility check ONLY. No game socket; injected result events
+// exercise the locked plugin and packet serializer, not world success.
+import {EventEmitter} from 'node:events';
+import {createRequire} from 'node:module';
+import {strict as assert} from 'node:assert';
+import {inspect} from '../candidate.mjs';
+import {order} from './wood.mjs';
+import {craftOnce} from './craft.mjs';
+const root=process.argv[2];
+await inspect(root);
+const req=createRequire(root+'/package.json');
+const registry=req('prismarine-registry')('26.1');
+const Item=req('prismarine-item')(registry);
+const protocol=req('minecraft-protocol');
+const serializer=protocol.createSerializer({state:'play',isServer:false,version:'26.1'});
+for(const [wood,log,planks] of [['oak',134,36],['birch',136,38]]){
+  const client=new EventEmitter();
+  const bot=Object.assign(new EventEmitter(),{registry,supportFeature:registry.supportFeature,version:'26.1',_client:client,QUICK_BAR_START:36});
+  req('mineflayer/lib/plugins/inventory')(bot,{});req('mineflayer/lib/plugins/craft')(bot);
+  client.emit('set_slot',{windowId:0,stateId:3,slot:36,item:Item.toNotch(new Item(log,1))});
+  for(const [phase,out,n] of [['postPlanks',planks,4],['postTable',333,1]]){
+    const steps=[];let tick=0;
+    client.write=(name,packet)=>{
+      assert.equal(name,'window_click');const p=packet;
+      const data=serializer.createPacketBuffer({name,params:p});
+      assert(data.length>0);steps.push([p.slot,p.mouseButton]);
+      if(p.slot<=4)setImmediate(()=>{
+        const frame={windowId:0,slot:0,stateId:p.stateId+1,item:Item.toNotch(p.slot===4?new Item(out,n):null)};
+        client.emit('packet',frame,{name:'set_slot'});client.emit('set_slot',frame);
+      });
+    };
+    const logs=[];
+    await craftOnce({bot,signal:AbortSignal.timeout(4000),phase,wood,reserve:()=>true,
+      observe:async()=>({inventory:[{}],tick:tick+=5,at:Date.now()}),log:e=>logs.push(e),safe(){},fresh(){}});
+    assert.deepEqual(steps,order(phase));assert.equal(logs.at(-1).stage,'craft-settled');
+    assert.equal(bot.inventory.selectedItem,null);assert.equal(bot.inventory.items().length,1);
+    assert.equal(bot.inventory.slots[9].type,out);assert.equal(bot.inventory.slots[9].count,n);
+    console.log('offline-only',wood,phase,steps);
+  }
+}
