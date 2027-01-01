@@ -1,4 +1,5 @@
 import { bodyContextKey } from '../contracts/context.js';
+import { gatherBinding } from './experimental-gather.js';
 import type { BodyContext, Clock } from '../contracts/index.js';
 import type { BodyPort, ObservedCell, WorldObservation } from './contracts.js';
 
@@ -22,6 +23,7 @@ let bindingId = 0;
 /** Internal composition port used by the simulator and explicit in-process test producers.
  * Deliberately no observed-server registration until a real verified producer exists. */
 export function registerObservationProducer(body: BodyPort, clock: Clock, source: Source) {
+  if (source !== 'simulated' && source !== 'synthetic') throw new Error('observation-source-not-allowed');
   if (producers.has(body)) throw new Error('observation-producer-already-registered');
   const producer: Producer = { body, clock, source, retiredKeys: new Set() };
   producers.set(body, producer);
@@ -69,7 +71,7 @@ export function registeredObservationProducer(body: BodyPort, source: Source): b
 
 export function observationBinding(frame: WorldObservation, body?: BodyPort, context?: BodyContext, diagnostic = false): Binding | undefined {
   const stamp = samples.get(frame);
-  if (!stamp) return undefined;
+  if (!stamp) return gatherBinding(frame, body, context);
   const { producer, binding } = stamp;
   const live = producer.body.context;
   // Account can be unavailable in the existing local simulation; that is distinct
@@ -90,5 +92,6 @@ export function observationAgeIssue(frame: WorldObservation, now: number, maxAge
 }
 
 export function observationTime(frame: WorldObservation): number {
+  if (gatherBinding(frame)) return performance.now();
   return samples.get(frame)?.producer.clock.now() ?? Number.NaN;
 }

@@ -1,6 +1,7 @@
 import type { BodyContext } from '../contracts/index.js';
 import type { ClientBridgeCapabilities } from '../bridge/capabilities.js';
 import { getAttachedBodyAdapter } from '../motor/contracts.js';
+import { witnessedStand } from '../motor/experimental-gather.js';
 import type { SQLiteStore } from '../persistence/store.js';
 import { findSkill, INPUT_SKILLS } from '../skills/registry.js';
 export { INPUT_SKILLS } from '../skills/registry.js';
@@ -71,7 +72,7 @@ export function missingSkillCapability(body: ClientBridgeCapabilities, skillId: 
       case 'explore_area':
       case 'return_to_place': return movement;
       case 'gather_blocks':
-        if (movement) return movement;
+        if (movement && !(adapter.capabilities.threeDimensional && witnessedStand(adapter))) return movement;
         return adapter.findBlock && adapter.digBlock ? undefined : 'gather-capability-unavailable';
       case 'place_one':
       case 'look_at':

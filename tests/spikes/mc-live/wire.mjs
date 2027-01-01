@@ -2,7 +2,7 @@
 // Only the empty inventory or a single known stack is eligible. An update
 // to a different slot cannot stand in for a one-item increment.
 export function capture(target, { block: material = 'dirt', before = 0 } = {}) {
-  if (!['dirt', 'red_sand'].includes(material) || ![0, 1].includes(before)) throw new Error('bad-material');
+  if (!['dirt', 'red_sand'].includes(material) || !Number.isInteger(before) || before < 0 || before > 63) throw new Error('bad-material');
   const itemId = material === 'dirt' ? 28 : 62;
   const stateId = material === 'dirt' ? 10 : 123;
   let original;
@@ -10,13 +10,13 @@ export function capture(target, { block: material = 'dirt', before = 0 } = {}) {
   const same = p => p.x === target.x && p.y === target.y && p.z === target.z;
   function update(index, item) {
     if (actor === undefined) {
-      if (before === 1 && index >= 9 && index <= 44 && item?.itemCount === 1 && item.itemId === itemId && (original === undefined || index === original)) original = index;
+      if (before > 0 && index >= 9 && index <= 44 && item?.itemCount === before && item.itemId === itemId && (original === undefined || index === original)) original = index;
       else if (item?.itemCount !== 0 || index === original) baseline = false;
       return;
     }
     if (item?.itemCount === 0 && index !== slot && index !== original) return;
     if (index < 9 || index > 44 || !Number.isInteger(index) || !dirt || item?.itemId !== itemId || item.itemCount !== before + 1
-      || (slot !== undefined && slot !== index) || (before === 1 && index !== original)) invalid = true;
+      || (slot !== undefined && slot !== index) || (before > 0 && index !== original)) invalid = true;
     else slot = index;
   }
   function block(location, state) {
@@ -36,7 +36,7 @@ export function capture(target, { block: material = 'dirt', before = 0 } = {}) {
       if (p.items.length !== 46 || p.carriedItem?.itemCount !== 0) { invalid = true; return; }
       if (actor === undefined) { baseline = true; original = undefined; }
       p.items.forEach((item, index) => update(index, item));
-      if (actor === undefined && before === 1 && original === undefined) baseline = false;
+      if (actor === undefined && before > 0 && original === undefined) baseline = false;
     } else if (name === 'set_slot' && p.windowId === 0) update(p.slot, p.item);
     else if (name === 'set_player_inventory') {
       if (!Number.isInteger(p.slotId) || p.slotId < 0 || p.slotId > 40) invalid = true;

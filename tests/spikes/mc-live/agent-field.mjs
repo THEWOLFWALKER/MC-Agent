@@ -1,0 +1,148 @@
+// Imported only by the operator's private launcher. No CLI, reconnect, key,
+// command transport or attempt counter is exposed to the player or model.
+import { setTimeout as wait } from 'node:timers/promises';
+import { inspect, settings } from './candidate.mjs';
+import { labBundle } from './lab-bundle.mjs';
+import { reserveJoin, selectFace } from './face.mjs';
+import { capture, settled } from './wire.mjs';
+
+const check=(ok,reason)=>{if(!ok)throw Error(reason);};
+const inventoryPackets=new Set(['login','window_items','set_slot','set_player_inventory','set_cursor_item','open_window','respawn','transfer','start_configuration']);
+let opened=false;
+export async function agentField({root,port,log,reserve,query,permission}) {
+  check(!opened && Number.isInteger(port) && port>1024 && port<=65535 && port!==25565 && typeof log==='function'
+    && typeof reserve==='function' && typeof query==='function' && permission instanceof AbortSignal && !permission.aborted,'lab-closed');
+  opened=true;
+  const {api,Vec3}=await inspect(root);
+  const {gather,sha256}=await labBundle();
+  log({stage:'bundle',sha256});
+  const ctl=new AbortController();
+  const cancel=()=>ctl.abort();
+  const signal=AbortSignal.any([ctl.signal,permission,AbortSignal.timeout(30000)]);
+  reserveJoin(signal,reserve);
+  const bot=api.createBot({...settings,host:'127.0.0.1',port});
+  const release=()=>{ bot.clearControlStates?.();bot.stopDigging?.(); };
+  signal.addEventListener('abort',release,{once:true});
+  process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
+  let wire,spawned=false,identified=false,positioned=false,closing=false,ended=false,issued=false,stopped=false;
+  const baseline=[];
+  for(const name of ['error','death','windowOpen','respawn','kicked'])bot.on(name,cancel);
+  bot.on('end',()=>{ended=true;if(!closing)cancel();});
+  bot.on('spawn',()=>{if(spawned)cancel();spawned=true;});
+  bot.on('forcedMove',()=>{if(positioned)cancel();positioned=true;});
+  bot._client.on('packet',(p,meta)=>{
+    const name=meta.name;
+    if(meta.state==='login' && name==='success'){
+      if(identified || p.username!==settings.username)cancel();
+      identified=true;
+    }
+    if(['add_resource_pack','resource_pack_send','transfer'].includes(name)) cancel();
+    if(meta.state!=='play')return;
+    try {
+      if(!wire){
+        if(inventoryPackets.has(name)){
+          check(baseline.length<100,'baseline-overflow');baseline.push([name,structuredClone(p)]);
+        }
+        return;
+      }
+      wire.receive(name,p);
+      if(wire.summary().invalid)cancel();
+      if(issued && ['collect','set_slot','set_player_inventory','block_change','entity_metadata','spawn_entity'].includes(name)){
+        const stack=p.item??p.contents??p.metadata?.find(m=>m.key===8 && m.type==='item_stack')?.value;
+        if(name==='collect'||p.location||stack||p.type===71)log({packet:name,collector:p.collectorEntityId,drop:p.collectedEntityId,
+          picked:p.pickupItemCount,entity:p.entityId,xyz:p.location??(p.x==null?undefined:[p.x,p.y,p.z]),state:p.type,
+          slot:p.slot??p.slotId,item:stack?.itemId,count:stack?.itemCount});
+      }
+    }catch{cancel();}
+  });
+  const clear=()=>!bot.targetDigBlock && ['forward','back','left','right','sprint','sneak','jump'].every(k=>!bot.getControlState(k));
+  const position=()=>bot.entity.position;
+  const terrain=(...xyz)=>bot.blockAt(new Vec3(...xyz),false)?.name;
+  const still=async stop=>{
+    release();
+    const pose=position().clone(),start=performance.now(),samples=[];
+    const tick=()=>samples.push({ms:performance.now()-start,grounded:bot.entity.onGround,clear:clear(),
+      speed:Math.hypot(bot.entity.velocity.x,bot.entity.velocity.z),distance:pose.distanceTo(position())});
+    bot.on('physicsTick',tick);
+    try{await wait(550,undefined,{signal:stop});}finally{bot.off('physicsTick',tick);}
+    check(clear() && settled(samples,performance.now()-start),'unsettled');
+    log({stage:'stationary',ticks:samples.length,pos:position().clone()});
+  };
+  try {
+    const until=performance.now()+8000;
+    while(!identified || !spawned || !positioned || !bot.entity?.onGround || !baseline.some(([name])=>name==='window_items')
+      || !Number.isInteger(bot.time?.timeOfDay) || !bot.game?.difficulty){
+      check(performance.now()<until,'join-timeout');await wait(50,undefined,{signal});
+    }
+    await still(signal);
+    const origin=position().clone();
+    const inventory=bot.inventory.items();
+    check(inventory.length<=1 && (!inventory.length || inventory[0].slot===36),'inventory-scope');
+    const before=inventory[0]?.count??0;
+    const selection=selectFace(origin,terrain,inventory[0]?.name);
+    check(selection,'no-neighbour');
+    const {target,block}=selection;
+    const point=new Vec3(...target);
+    wire=capture(point,{before,block});
+    for(const [name,p] of baseline)wire.receive(name,p);
+    check(wire.ready && bot.registry.blocksByName.red_sand.defaultState===123 && bot.registry.itemsByName.red_sand.id===62,'missing-baseline');
+    log({stage:'selection',origin,target,block,entity:wire.player,before,mode:bot.game.gameMode,time:bot.time.timeOfDay,
+      difficulty:bot.game.difficulty,advancing:bot.time.doDaylightCycle});
+    const audit=after=>{
+      signal.throwIfAborted();
+      const day=bot.time.clocks[bot.game.dimension];
+      check(wire.ready && bot._client.username===settings.username && bot.entity.id===wire.player && bot.version==='26.1'
+        && bot.protocolVersion===775 && bot.game.dimension==='overworld' && bot.game.gameMode==='survival' && !bot.currentWindow
+        && bot.health===20 && bot.game.difficulty==='normal' && bot.time.doDaylightCycle===true
+        && Number.isFinite(day?.rate) && day.rate>0 && Number.isSafeInteger(day.totalTicks) && day.totalTicks>=0 && day.totalTicks%24000<12500
+        && Number.isInteger(bot.time.timeOfDay) && bot.time.timeOfDay>=0 && bot.time.timeOfDay<12500
+        && bot.entity.onGround && position().distanceTo(origin)<.025 && clear(),'changed-session');
+      check(!Object.values(bot.entities).some(e=>e.id!==bot.entity.id && e.position.distanceTo(origin)<8),'interference');
+      const now=bot.inventory.items();
+      const count=before+Number(after);
+      check(count ? now.length===1 && now[0].name===block && now[0].slot===36 && now[0].count===count : !now.length,'wrong-inventory');
+      if(after)check(terrain(...target)==='air' && stopped && wire.summary().complete,'no-confirmation');
+      else {
+        const current=selectFace(position(),terrain,now[0]?.name);
+        check(current?.block===block && point.equals(new Vec3(...current.target)) && bot.canDigBlock(bot.blockAt(point)),'target-changed');
+      }
+    };
+    const wireComplete=()=>!signal.aborted && issued && stopped && clear() && wire.summary().complete;
+    async function execute(stop,recheck){
+      stop.throwIfAborted();
+      check(!issued && reserve('dig')===true,'attempt-spent');
+      // Aiming is a real input too: only after the gateway barrier. There is
+      // no walk branch, no item use and no second attempt on uncertainty.
+      recheck();
+      await bot.lookAt(point.offset(.5,.5,.5),true);
+      await wait(100,undefined,{signal:stop});
+      recheck();
+      const hit=bot.blockAtCursor(4);
+      check(hit?.position.equals(point) && hit.name===block && bot.canDigBlock(hit),'wrong-ray');
+      wire.begin(bot.entity.id);
+      log({stage:'dig-intent',target});
+      recheck();
+      issued=true;
+      await bot.dig(hit,'ignore');
+      while(!wire.summary().complete)await wait(20,undefined,{signal:stop});
+      await still(stop);
+      stopped=true;
+      audit(true);
+    }
+    await gather({target,block,entity:wire.player,before,signal,wireComplete,execute,audit,release,log,
+      query:async req=>{
+        signal.throwIfAborted();
+        const reply=await query(req,signal);
+        log({stage:'witness',...reply});return reply;
+      }});
+    audit(true);
+  } finally {
+    release();closing=true;
+    if(!ended)bot.end('lab-stop');
+    for(let i=0;i<100 && !ended;i++)await wait(20);
+    if(!ended)bot._client.socket?.destroy();
+    process.off('SIGTERM',cancel);process.off('SIGINT',cancel);
+    log({stage:'closed',issued,ended,stopped,evidence:wire?.summary(),aborted:signal.aborted});
+    check(ended && !signal.aborted,'uncertain-close');
+  }
+}

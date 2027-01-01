@@ -161,7 +161,8 @@ export class ToolRouter {
       if (body) {
         const movement = body.capabilities.threeDimensional && body.capabilities.walk;
         if (id === 'navigate_to' || id === 'explore_area' || id === 'return_to_place') return movement;
-        if (id === 'gather_blocks') return movement && Boolean(body.findBlock && body.digBlock);
+        // missingSkillCapability already checked walking or a signed, stationary lab stand.
+        if (id === 'gather_blocks') return Boolean(body.findBlock && body.digBlock);
       }
       if (id === 'look_at') return Boolean(this.bridge.lookAt);
       if (id === 'dig_one') return Boolean(this.bridge.dig);

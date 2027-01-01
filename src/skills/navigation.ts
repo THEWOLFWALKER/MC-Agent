@@ -8,6 +8,7 @@ import { MotionController, type ControlBudget, type MotorFactory, type Navigatio
 import type { BeginSkillEffect } from './skills.js';
 import { observationUsable, poseBlock, poseDistance, worldFromObservation } from '../motor/route.js';
 import { observationBinding, observationSequence } from '../motor/observation-authority.js';
+import { gatherBinding } from '../motor/experimental-gather.js';
 
 export type NavigationResult = { executionId: string; status: 'succeeded' | 'failed'; path: string[]; reason?: string };
 
@@ -350,6 +351,10 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
   let dispatched = false;
   let outcome: GatherBodyResult | undefined;
   let evidence: Record<string, unknown> = {};
+  // The isolated witness needs time for a server pickup, not an older frame.
+  // Freeze the count while the baseline is current, immediately at dispatch.
+  const witnessed = gatherBinding(beforeDig, body, context) === binding;
+  let witnessedCount: number | undefined;
   try {
     const receipt = await bodyOperation(clock, options.signal, 'dig-dispatch', request => {
       const beforeDispatch = () => {
@@ -362,11 +367,17 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
           throw new BodyOperationInterrupted('failed', current.reason ?? denied ?? 'dig-authority-revoked');
         }
         if (dispatched) throw new Error('dig-already-dispatched');
+        if (witnessed) {
+          const inventory = observationInventory(beforeDig);
+          if (inventory.status !== 'complete' || gatherBinding(beforeDig, body, context) !== binding)
+            throw new BodyOperationInterrupted('failed', 'dig-baseline-unavailable');
+          witnessedCount = inventory.count;
+        }
         settle = options.beginEffect?.(spot, { commandId, baseline: beforeDig });
         dispatched = true;
       };
       return digBlock(spot, block, { ...request, commandId, beforeDispatch });
-    });
+    }, witnessed ? 8_000 : undefined);
     if (!dispatched) return result('failed', 'dig-not-dispatched');
     evidence = { commandId: receipt.commandId };
     if (receipt.ambiguous || (receipt.accepted && receipt.commandId !== commandId)) {
@@ -385,7 +396,7 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
       if (after !== undefined) {
         const revoked = stopped();
         const verification = verifyGatherSuccessor(beforeDig, after, key, receipt,
-          value => revoked ? { ok: false, reason: revoked } : usable(value), binding);
+          value => revoked ? { ok: false, reason: revoked } : usable(value), binding, witnessedCount);
         outcome = result(verification.status, verification.reason, verification.collected, verification.items, verification.observedFree);
         evidence = { ...evidence, ...verification.evidence, collected: receipt.collected, observation: after };
       }
@@ -418,6 +429,7 @@ function verifyGatherSuccessor(
   receipt: GatherResult,
   usable: (observation: WorldObservation) => { ok: boolean; reason?: string },
   binding: NonNullable<ReturnType<typeof observationBinding>>,
+  witnessedCount?: number,
 ): { status: GatherBodyResult['status']; reason?: string; collected: number; items: string[]; observedFree: boolean; evidence: Record<string, unknown> } {
   const collected = Number.isInteger(receipt.collected) && receipt.collected > 0 ? receipt.collected : 0;
   const items = Array.isArray(receipt.items) ? receipt.items : [];
@@ -431,7 +443,7 @@ function verifyGatherSuccessor(
       collected: 0, items: [], observedFree: false, evidence: { verification: 'no-trusted-successor' } };
   }
   const observedFree = target?.cell === 'free';
-  const inventoryBefore = observationInventory(before);
+  const inventoryBefore = witnessedCount === undefined ? observationInventory(before) : { status: 'complete' as const, count: witnessedCount };
   const inventoryAfter = observationInventory(after);
   const inventoryDelta = inventoryAfter.status === 'complete' && inventoryBefore.status === 'complete'
     ? inventoryAfter.count - inventoryBefore.count
@@ -442,6 +454,10 @@ function verifyGatherSuccessor(
     beforeRevision: before.revision, afterRevision: after.revision,
   };
   if (!observedFree) return { status: 'partial', reason: 'target-not-observed-free', collected, items, observedFree, evidence };
+  if (witnessedCount !== undefined && (inventoryDelta !== 1 || collected !== 1 || items.length !== 1
+      || items[0] !== before.cells.get(key)?.block || after.lastCommandId !== receipt.commandId)) {
+    return { status: 'ambiguous', reason: 'witnessed-collection-mismatch', collected: 0, items: [], observedFree, evidence };
+  }
   if (collected === 0 || items.length < collected) return { status: 'partial', reason: 'collection-not-observed', collected, items, observedFree, evidence };
   if (inventoryDelta === undefined || inventoryDelta < collected) return { status: 'partial', reason: 'inventory-delta-unconfirmed', collected, items, observedFree, evidence };
   return { status: 'confirmed', collected, items, observedFree, evidence };

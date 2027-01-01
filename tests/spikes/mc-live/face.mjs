@@ -1,0 +1,30 @@
+const axes = [[1,0],[-1,0],[0,1],[0,-1]];
+
+export function reserveJoin(signal,reserve) {
+  signal.throwIfAborted();
+  if (reserve('join')!==true) throw Error('already-joined');
+  signal.throwIfAborted();
+}
+const solid = name => /^(?:stone|red_sandstone|sandstone|red_sand|dirt|(?:[a-z_]+_)?terracotta)$/.test(name ?? '');
+
+// Deliberately restricted to an already supported stand. No route, jumps,
+// diagonal movement, tunnelling or mining the block under the player's feet.
+export function selectFace(p, read, held) {
+  const x=Math.floor(p.x), y=p.y, z=Math.floor(p.z);
+  if (![x,y,z].every(Number.isSafeInteger) || Math.abs(p.x-x-.5)>.2 || Math.abs(p.z-z-.5)>.2
+    || !solid(read(x,y-1,z)) || read(x,y,z)!=='air' || read(x,y+1,z)!=='air') return;
+  const options=[];
+  for(const [dx,dz] of axes){
+    const a=x+dx,b=z+dz;
+    const block=read(a,y,b);
+    if (!['red_sand','dirt'].includes(block) || (held && held!==block)
+      || read(a,y+1,b)!=='air' || !solid(read(a,y-1,b))) continue;
+    if (axes.some(([i,j])=>[0,1].some(k=>{
+      const name=read(a+i,y+k,b+j);
+      return name!=='air' && !solid(name);
+    }))) continue;
+    options.push({target:[a,y,b],block});
+  }
+  const distance=({target:[a,,b]})=>Math.hypot(a+.5-p.x,b+.5-p.z);
+  return options.sort((a,b)=>distance(a)-distance(b))[0];
+}
