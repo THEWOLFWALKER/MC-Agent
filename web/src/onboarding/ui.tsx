@@ -6,13 +6,20 @@ const paths = {
   tasks: 'M9 6h12M9 12h12M9 18h12M3 5l1.5 1.5L7 3M3 11l1.5 1.5L7 9M3 18h2',
   world: 'M12 2a10 10 0 1 0 .01 0M2 12h20M12 2c-6 6-6 14 0 20 6-6 6-14 0-20',
   settings: 'M10 2h4l.8 3 2 .8 2.7-1.1 2 3.5-2.2 2.2v3.2l2.2 2.2-2 3.5-2.7-1.1-2 .8-.8 3h-4l-.8-3-2-.8-2.7 1.1-2-3.5 2.2-2.2v-3.2L2.5 8.2l2-3.5 2.7 1.1 2-.8z M12 9a3 3 0 1 0 .01 0',
-  cube: 'M12 2 2.8 7v10l9.2 5 9.2-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
   send: 'M12 20V4M5 11l7-7 7 7',
   refresh: 'M20 10a8 8 0 1 0-1 7M20 4v6h-6',
   pause: 'M8 5v14M16 5v14',
   play: 'M7 4v16l13-8z',
 };
-export function Icon({name}: {name: keyof typeof paths}) {
+export function Icon({name}: {name: keyof typeof paths | 'cube'}) {
+  if (name === 'cube') return <svg className="agent-mark" aria-hidden="true" width="32" height="32" viewBox="0 0 48 48">
+    <path fill="#0753ac" d="M2 11 27 3l19 9v25l-19 8-25-9z" />
+    <path fill="#68bcff" d="M2 11 27 3l19 9-19 8z" />
+    <path fill="#2791ec" d="m16 6.5 6-2 6 3-6 2zM32 13l6-2 5 2-6 2z" />
+    <path fill="var(--primary)" d="m2 11 25 9v25L2 36z" />
+    <path fill="#fff" d="m8 22 4 1.5v7L8 29zm11 4 4 1.5v7L19 33z" />
+    <path fill="#1475d5" d="m35 26 5-2v5l-5 2zm5 3 6-2.5v5L40 34z" />
+  </svg>;
   return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
 }
 export function initialChinese() {

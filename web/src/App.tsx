@@ -354,6 +354,7 @@ export default function App() {
 
       {pairingRequired && (
         <section className="panel primary pairing" role="dialog" aria-modal="false" aria-labelledby="pair-title">
+          <Icon name="cube" />
           <h2 id="pair-title">{tr('配对此浏览器', 'Pair this browser')}</h2>
           <p className="hero-explain">{tr('请输入控制服务终端中显示的一次性配对码。', 'Enter the one-time code shown in the running service’s terminal to connect this browser.')}</p>
           <form className="form pairing-form" onSubmit={event => { event.preventDefault(); if (pairCode.trim()) void submitPair(); }}>

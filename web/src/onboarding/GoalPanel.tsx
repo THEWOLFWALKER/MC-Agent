@@ -28,6 +28,8 @@ export function GoalPanel({ target, model, body, chooseModel, chooseBody, text, 
   const tr = (cn: string, en: string) => zh ? cn : en;
   const send = () => { if (ready && !busy && text.trim()) submit(); };
   const name = tr('描述目标', 'Describe your goal');
+  const connectionLabel = tr('游戏连接', 'Game connection');
+  const permissionLabel = tr('授权游戏操作', 'Allow game actions');
   const turn = ({goal, message}: NonNullable<Props['response']>) => <>
     <p className="user-turn">{goal}</p>
     <div className="agent-turn"><Icon name="cube" /><div><strong>MC-Agent</strong>
@@ -59,8 +61,8 @@ export function GoalPanel({ target, model, body, chooseModel, chooseBody, text, 
           </span>
         </label>
         <label>
-          <input type="checkbox" aria-label={tr('游戏连接', 'Game connection')} aria-describedby="connection-identity" disabled={!target.body || busy} checked={Boolean(body && body === target.body)} onChange={e => chooseBody(e.target.checked ? target.body : '')} />
-          <span id="connection-identity"><span className="option-title">{target.body ? tr('授权游戏操作', 'Allow game actions') : tr('游戏连接', 'Game connection')}</span>{target.live && <span>{tr('Minecraft 26.1 · 候选连接', 'Minecraft 26.1 · candidate')}</span>}
+          <input type="checkbox" aria-label={target.body ? `${permissionLabel} (${connectionLabel})` : connectionLabel} aria-describedby="connection-identity" disabled={!target.body || busy} checked={Boolean(body && body === target.body)} onChange={e => chooseBody(e.target.checked ? target.body : '')} />
+          <span id="connection-identity"><span className="option-title">{target.body ? permissionLabel : connectionLabel}</span>{target.live && <span>{tr('Minecraft 26.1 · 候选连接', 'Minecraft 26.1 · candidate')}</span>}
             {bodyIssue && <span>{translate(bodyIssue, zh)}</span>}
           </span>
         </label>
