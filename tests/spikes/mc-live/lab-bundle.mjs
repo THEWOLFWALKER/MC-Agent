@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 export const pins=Object.freeze(['MCowBQYDK2VwAyEAr8LyjpWNPbdBtL+Mji/bymgd1ed50iMTk2UfWwhNrUY=',
   'MCowBQYDK2VwAyEAIRWs0KteFei3/pDKNiFStjffzawM/yzELxNAJiDcgE0=',
   'MCowBQYDK2VwAyEAkPQ+qTQsfcyCtnaCjNtiBwPTiKD6WC+1Cy5IPMNNeuM=',
-  'MCowBQYDK2VwAyEAEGV7p8f4QvzTw9C4t5kuuXID2UEfDqqpZ3KMlGXQ+Gg=',
+  'MCowBQYDK2VwAyEAFzkxM9NodIPMzU8jRtmBvH3bBv7intLz+I+ajpfvsnk=',
   'MCowBQYDK2VwAyEAFzJvk+L0lPmE6V0eqOvG99LwDTdMtyIe+e9KGUZCVsE=',
   'MCowBQYDK2VwAyEAq+8OsoX/2DHyziGTtplIiStzYyyMY+f7TD+JkFs5QBE=']);
 
