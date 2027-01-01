@@ -3,23 +3,30 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { inspect, settings } from './candidate.mjs';
-import { labBundle } from './lab-bundle.mjs';
+import { labBundle, pins } from './lab-bundle.mjs';
+import { createPublicKey } from 'node:crypto';
+import { monitor } from './resources.mjs';
 import { reserveJoin, selectApproach, joinReadiness, corridorPose, allowedMotion } from './face.mjs';
 import { capture, settled } from './wire.mjs';
 
 const check=(ok,reason)=>{if(!ok)throw Error(reason);};
 const inventoryPackets=new Set(['login','window_items','set_slot','set_player_inventory','set_cursor_item','open_window','respawn','transfer','start_configuration']);
 let opened=false;
-export async function agentField({root,port,log,reserve,query,permission,database}) {
+export async function agentField({root,port,log,reserve,query,permission,database,resources}) {
   check(!opened && Number.isInteger(port) && port>1024 && port<=65535 && port!==25565 && typeof log==='function'
     && typeof database==='string' && typeof reserve==='function' && typeof query==='function' && permission instanceof AbortSignal && !permission.aborted,'lab-closed');
   opened=true;
   const {api,Vec3}=await inspect(root);
-  const {gather,sha256}=await labBundle();
+  const round=resources?.round??0;
+  check(!resources || [1,2,3].includes(round),'invalid-round');
+  const {gather,sha256}=await labBundle(round);
   log({stage:'bundle',sha256});
   const ctl=new AbortController();
   const cancel=()=>ctl.abort();
-  const signal=AbortSignal.any([ctl.signal,permission,AbortSignal.timeout(30000)]);
+  const metrics=resources && monitor({...resources,key:createPublicKey({key:Buffer.from(pins[round],'base64'),format:'der',type:'spki'})},cancel);
+  const signal=AbortSignal.any([ctl.signal,permission,AbortSignal.timeout(metrics?620000:30000)]);
+  const actionLimit=setTimeout(cancel,30000);
+  actionLimit.unref();
   reserveJoin(signal,reserve);
   const bot=api.createBot({...settings,host:'127.0.0.1',port});
   const release=()=>{ bot.clearControlStates?.();bot.stopDigging?.(); };
@@ -80,6 +87,7 @@ export async function agentField({root,port,log,reserve,query,permission,databas
       check(performance.now()<until,'join-timeout');await wait(50,undefined,{signal});
     }
     log({stage:'ready',...report()});
+    metrics?.start(bot.time.timeOfDay);
     await still(signal);
     const origin=position().clone();
     const inventory=bot.inventory.items();
@@ -119,6 +127,7 @@ export async function agentField({root,port,log,reserve,query,permission,databas
       }
     };
     async function move(plan,dispatch,valid){
+      metrics?.phase('motion');
       const intent=plan.intent;
       check(!issued && !landed && !walking && allowedMotion(intent,route),'wrong-edge');
       if(intent.kind==='turn'){
@@ -165,6 +174,7 @@ export async function agentField({root,port,log,reserve,query,permission,databas
     }
     const wireComplete=()=>!signal.aborted && issued && stopped && clear() && wire.summary().complete;
     async function execute(stop,recheck){
+      metrics?.phase('dig');
       stop.throwIfAborted();
       check(landed && !walking && clear() && position().distanceTo(center)<=.2 && !issued && reserve('dig')===true,'attempt-spent');
       // Mining aim only after the durable barrier; no second attempt.
@@ -194,12 +204,22 @@ export async function agentField({root,port,log,reserve,query,permission,databas
           landed=position().clone();
         }
         if(performance.now()-last<65)await wait(65-(performance.now()-last),undefined,{signal});
+        const sent=performance.now();
         const reply=await query(req,signal);
+        metrics?.frame(sent,reply);
         last=performance.now();
         log({stage:'witness',...reply});return reply;
       }});
     audit(true);
+    clearTimeout(actionLimit);
+    if(metrics){
+      const safety=()=>{try{audit(true);}catch{cancel();}};
+      bot.on('physicsTick',safety);
+      try{await metrics.observe(query,signal,()=>audit(true));}
+      finally{bot.off('physicsTick',safety);}
+    }
   } finally {
+    metrics?.close();clearTimeout(actionLimit);
     const gates=report();
     release();closing=true;
     if(!ended)bot.end('lab-stop');

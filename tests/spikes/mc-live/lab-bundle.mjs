@@ -7,8 +7,13 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
-const pin='MCowBQYDK2VwAyEAr8LyjpWNPbdBtL+Mji/bymgd1ed50iMTk2UfWwhNrUY=';
-export async function labBundle(){
+export const pins=Object.freeze(['MCowBQYDK2VwAyEAr8LyjpWNPbdBtL+Mji/bymgd1ed50iMTk2UfWwhNrUY=',
+  'MCowBQYDK2VwAyEAIRWs0KteFei3/pDKNiFStjffzawM/yzELxNAJiDcgE0=',
+  'MCowBQYDK2VwAyEAuiSaoxekacjl6yu+cWTbJXsdlBj5bGyFTJLkcWvBoQo=',
+  'MCowBQYDK2VwAyEA5oObNJ6DTUcRkONuT0fLVYvK+DrmgiPg9NBquXwUHDI=']);
+export async function labBundle(index=0){
+  if(!Number.isSafeInteger(index))throw Error('lab-round');
+  const pin=pins[index];
   if(!/^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$/.test(pin))throw Error('lab-closed');
   const file=name=>fileURLToPath(new URL(name,import.meta.url));
   const authority=file('../../../src/motor/experimental-gather.ts');
