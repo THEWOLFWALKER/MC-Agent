@@ -1,0 +1,109 @@
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[15:17:50] [Server thread/INFO]: Timeline minecraft:day is at 11380 tick(s)
+[15:17:50] [Server thread/INFO]: The game time is 35380 tick(s)
+[15:17:50] [Server thread/INFO]: The difficulty is Normal
+[15:17:50] [Server thread/INFO]: Gamerule advance_time is currently set to: true
+[15:17:50] [Server thread/INFO]: There are 2 data pack(s) enabled: [vanilla (built-in)], [file/fec-forest (world)]
+[15:17:50] [Server thread/INFO]: There are 1 whitelisted player(s): FecProbe26
+[15:17:50] [Server thread/INFO]: There are 0 of a max of 2 players online:
+[15:17:51] [Server thread/INFO]: There are 0 of a max of 2 players online:
+[15:17:51] [Server thread/INFO]: The difficulty is Normal
+[15:17:51] [Server thread/INFO]: The game time is 35398 tick(s)
+[15:17:53] [Server thread/INFO]: FecProbe26[loopback] logged in with entity id 101 at (-2.4997193032818115, 97.0, 11.571176723423221)
+[15:17:53] [Server thread/INFO]: FecProbe26 joined the game
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.4997193032818115d, 97.0d, 11.571176723423221d]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [5.597776E-12f, 68.1f]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [{count: 4, Slot: 0b, id: "minecraft:oak_planks"}]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35487 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.4997193032818115d, 97.0d, 11.571176723423221d]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [5.597776E-12f, 68.1f]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: [{count: 4, Slot: 0b, id: "minecraft:oak_planks"}]
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:17:56] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: The game time is 35490 tick(s)
+[15:17:56] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:17:56] [Server thread/INFO]: FecProbe26 lost connection: Disconnected
+[15:17:56] [Server thread/INFO]: FecProbe26 left the game

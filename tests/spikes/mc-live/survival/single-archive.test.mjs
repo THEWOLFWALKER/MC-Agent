@@ -1,0 +1,25 @@
+import {it,expect} from 'vitest';
+import {createHash,createPublicKey,verify} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+const load=name=>readFileSync(new URL(name,import.meta.url),'utf8');
+const hash=text=>createHash('sha256').update(text).digest('hex');
+const key=createPublicKey({key:Buffer.from('MCowBQYDK2VwAyEAJ0P5iCabLF38bHgCoUBmZUHSrEd9/dQENOCEDUXrIrc=','base64'),type:'spki',format:'der'});
+it('binds an actual pickup to one signed frame and a second, refused observation only three ticks later',()=>{
+  const trace=load('single-agent.ndjson'),server=load('single-server.txt');
+  expect(hash(trace)).toBe('16dcc3fd7d82da3387961ad736ea5851725f17c34066261e42d5acefb692de1c');
+  expect(hash(server)).toBe('df5a34745e7f1c1b6c5cd6dc4a6997a7a8daf297b72c033652c2748d8b271e94');
+  const start=JSON.parse(load('single-initial.json')),end=JSON.parse(load('single-final.json'));
+  const rows=trace.trim().split('\n').map(JSON.parse),w=rows[9],r=JSON.parse(w.payload);
+  expect(rows.map(s=>s.stage)).toEqual(['new-task','identity','empty','drop','metadata','collect','stack','gone','settled','witness','witness','closed']);
+  expect(start.inventory).toEqual([]);expect(start.items).toMatchObject([{count:4,digest:rows[3].digest}]);
+  expect(rows.slice(2,8)).toMatchObject([{slots:46,cursor:0},{id:4},{id:4,item:36,count:4},{actor:101,drop:4,count:4},{state:2,slot:36,item:36,count:4},{id:4}]);
+  expect(verify(null,Buffer.from(w.payload),key,Buffer.from(w.signature,'base64'))).toBe(true);
+  expect(r).toMatchObject({taskId:rows[0].taskId,entity:101,tick:35487,phase:'recovery',health:20,noItemWithin8:true,inventory:[{slot:0,item:'oak_planks',count:4}]});
+  const lines=server.trim().split('\n'),a=lines.slice(23,65),b=lines.slice(65,107);
+  expect(a.filter(l=>l.includes('35487 tick'))).toHaveLength(23);
+  expect(b.filter(l=>l.includes('35490 tick'))).toHaveLength(23);
+  expect(a.map(l=>l.replace('35487 tick','35490 tick'))).toEqual(b);
+  expect(rows[10].error).toBe('unverified');expect(rows[10].signature).toBeUndefined();
+  expect(rows[11]).toMatchObject({ended:true,finished:false,aborted:true});
+  expect(end).toMatchObject({pos:start.pos,health:20,ground:1,items:[],inventory:[{Slot:0,id:'minecraft:oak_planks',count:4}]});
+});
