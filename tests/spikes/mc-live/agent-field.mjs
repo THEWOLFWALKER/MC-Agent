@@ -12,13 +12,14 @@ import { capture, settled } from './wire.mjs';
 const check=(ok,reason)=>{if(!ok)throw Error(reason);};
 const inventoryPackets=new Set(['login','window_items','set_slot','set_player_inventory','set_cursor_item','open_window','respawn','transfer','start_configuration']);
 let opened=false;
-export async function agentField({root,port,log,reserve,query,permission,database,resources}) {
+export async function agentField({root,port,log,reserve,query,permission,database,resources,paper}) {
   check(!opened && Number.isInteger(port) && port>1024 && port<=65535 && port!==25565 && typeof log==='function'
     && typeof database==='string' && typeof reserve==='function' && typeof query==='function' && permission instanceof AbortSignal && !permission.aborted,'lab-closed');
   opened=true;
   const {api,Vec3}=await inspect(root);
-  const round=resources?.round??0;
-  check(!resources || [1,2,3].includes(round),'invalid-round');
+  check(paper===undefined || !resources && [1,2].includes(paper) && port===35577,'invalid-paper');
+  const round=paper?paper+3:resources?.round??0;
+  check(resources?[1,2,3].includes(round):!!paper || round===0,'invalid-round');
   const {gather,sha256}=await labBundle(round);
   log({stage:'bundle',sha256});
   const ctl=new AbortController();
@@ -94,6 +95,7 @@ export async function agentField({root,port,log,reserve,query,permission,databas
     check(inventory.length<=1 && (!inventory.length || inventory[0].slot===36),'inventory-scope');
     const before=inventory[0]?.count??0;
     const selection=selectApproach(origin,terrain,inventory[0]?.name);
+    if(!selection)log({stage:'no-neighbour',origin,ground:terrain(Math.floor(origin.x),origin.y-1,Math.floor(origin.z)),before});
     check(selection,'no-neighbour');
     const {target,block,stand}=selection;
     const route={origin:selection.origin,stand};

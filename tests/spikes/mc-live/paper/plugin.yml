@@ -1,0 +1,5 @@
+name: FieldWitness
+version: '1.0.0'
+main: lab.FieldWitness
+api-version: '26.1.2'
+description: Read-only event observations for one dedicated compatibility laboratory.
