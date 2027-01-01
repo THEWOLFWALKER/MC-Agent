@@ -34,3 +34,23 @@ it('requires exactly button, horizontal pressure plate, no L recipe and final ta
   for(const invalid of [stack(0),stack(4,947),stack(1,333),stack(2,752),{...stack(1,752),components:[{}]}])expect(()=>previewGate('oak').receive(2,0,invalid)).toThrow();
   const early=previewGate('oak');expect(early.authorized(2)).toBe(false);expect(()=>early.receive(3,0,stack(1,768))).toThrow();
 });
+it('allows only an intact four-plank saved stack and a single matching pickup in a clean new session',()=>{
+  function attempt(fault){
+    const digest=createHash('sha256').update('forest-task66:one-oak-stack:v1:').update(Buffer.from(ids[0].replaceAll('-',''),'hex')).digest('hex');
+    const source={digest,count:4};
+    const w=reclaim({actor,items:[source],anchor,log(){},single:true}),emit=(name,p)=>w.receive(name,p);
+    const grid=Array(46).fill(stack(0));if(fault==='dirty')grid[3]=stack(1);
+    emit('window_items',{windowId:0,stateId:1,items:grid,carriedItem:stack(0)});
+    const drop={entityId:88,type:71,x:0,y:70,z:0,objectUUID:ids[fault==='foreign'?1:0]};
+    emit('spawn_entity',drop);emit('entity_metadata',meta(88,fault==='short'?3:4));
+    if(fault==='merge')emit('entity_metadata',meta(88,5));
+    if(fault==='two')emit('spawn_entity',{...drop,entityId:89});
+    if(fault==='partial')emit('collect',{collectorEntityId:actor,collectedEntityId:88,pickupItemCount:1});
+    if(fault==='missing')return w.complete();
+    emit('collect',{collectorEntityId:actor,collectedEntityId:88,pickupItemCount:4});
+    emit('entity_destroy',{entityIds:[88]});emit('set_slot',{windowId:0,stateId:2,slot:36,item:stack(fault==='weak'?3:4)});
+    return w.complete();
+  }
+  expect(attempt()).toBe(true);expect(attempt('missing')).toBe(false);
+  for(const k of ['dirty','foreign','short','merge','two','partial','weak'])expect(()=>attempt(k)).toThrow();
+});

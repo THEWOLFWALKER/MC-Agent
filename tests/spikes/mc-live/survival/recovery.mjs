@@ -1,16 +1,17 @@
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {requireThat as check} from './wood.mjs';
-const pub='MCowBQYDK2VwAyEA2PhxOWviay5sXMbPVIHkglUxxPUpN2ZpOqEZfolXM8I=';
+const pub='MCowBQYDK2VwAyEAJ0P5iCabLF38bHgCoUBmZUHSrEd9/dQENOCEDUXrIrc=';
 const key=createPublicKey({key:Buffer.from(pub,'base64'),type:'spki',format:'der'});
 export const anchor=[-2.4997193032818115,97,11.571176723423221];
 export const near=(p,r=.025)=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)&&Math.hypot(...p.map((v,i)=>v-anchor[i]))<r;
 const empty=v=>v?.itemCount===0&&v.itemId==null;
 const stack=(s,id,n)=>s?.itemId===id&&s.itemCount===n&&s.components?.length===0&&s.removeComponents?.length===0;
-export function reclaim({actor,items,anchor,log}){
-  check(items.length===2&&items.map(s=>s.count).sort().join()==='1,3'&&new Set(items.map(s=>s.digest)).size===2,'wrong-initial');
+export function reclaim({actor,items,anchor,log,single=false}){
+  check(single?items.length===1&&items[0].count===4:items.length===2&&items.map(s=>s.count).sort().join()==='1,3'&&new Set(items.map(s=>s.digest)).size===2,'wrong-initial');
+  const domain=single?'forest-task66:one-oak-stack:v1:':'forest-task64:oaks:v1:';
   const seen=new Map();let initial=false,picked=0,received=0,state=-1,failed=false,merged=false;
-  const ready=()=>seen.size===2&&[...seen.values()].every(s=>s.initial);
+  const ready=()=>seen.size===items.length&&[...seen.values()].every(s=>s.initial);
   function receive(name,p){
     check(!failed,'revoked');failed=true;
     if(name==='window_items'){
@@ -19,9 +20,9 @@ export function reclaim({actor,items,anchor,log}){
     }
     if(name==='spawn_entity')check(!seen.has(p.entityId)&&p.entityId!==actor,'reused-id');
     if(name==='spawn_entity'&&p.type===71&&Math.hypot(p.x-anchor[0],p.y-anchor[1],p.z-anchor[2])<8){
-      check(Math.hypot(p.x-anchor[0],p.y-anchor[1],p.z-anchor[2])<1.5&&seen.size<2&&p.entityId!==actor&&!seen.has(p.entityId),'unexpected-item');
+      check(Math.hypot(p.x-anchor[0],p.y-anchor[1],p.z-anchor[2])<1.5&&seen.size<items.length&&p.entityId!==actor&&!seen.has(p.entityId),'unexpected-item');
       check(typeof p.objectUUID==='string'&&/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p.objectUUID),'object-id');
-      const digest=createHash('sha256').update('forest-task64:oaks:v1:').update(Buffer.from(p.objectUUID.replaceAll('-',''),'hex')).digest('hex');
+      const digest=createHash('sha256').update(domain).update(Buffer.from(p.objectUUID.replaceAll('-',''),'hex')).digest('hex');
       const source=items.find(s=>s.digest===digest);check(source&&![...seen.values()].some(s=>s.digest===digest),'unmatched-drop');
       seen.set(p.entityId,{digest,count:source.count});log({stage:'drop',id:p.entityId,digest,pos:[p.x,p.y,p.z]});
     }
@@ -30,7 +31,7 @@ export function reclaim({actor,items,anchor,log}){
       for(const m of p.metadata.filter(m=>m.key===8)){
         check(m.type==='item_stack'&&!s.gone&&!s.taken&&stack(m.value,36,m.value.itemCount),'foreign-item');
         if(m.value.itemCount!==s.count){
-          check(!merged&&ready()&&!picked&&m.value.itemCount===4,'unbound-merge');
+          check(!single&&!merged&&ready()&&!picked&&m.value.itemCount===4,'unbound-merge');
           merged=true;s.count=4;
         }
         s.initial=true;log({stage:'metadata',id:p.entityId,item:36,count:s.count});
@@ -50,7 +51,7 @@ export function reclaim({actor,items,anchor,log}){
       state=p.stateId;log({stage:'empty-result',state});
     }else if(name==='set_slot'){
       check(initial&&p.windowId===0&&p.slot===36&&Number.isSafeInteger(p.stateId)&&p.stateId>state&&p.item.itemCount>received
-        &&p.item.itemCount<=picked&&stack(p.item,36,p.item.itemCount),'foreign-slot');
+        &&p.item.itemCount<=picked&&(!single||p.item.itemCount===4)&&stack(p.item,36,p.item.itemCount),'foreign-slot');
       state=p.stateId;received=p.item.itemCount;log({stage:'stack',state,slot:36,count:received,item:36});
     }
     check(!['set_cursor_item','set_player_inventory','open_window','close_window','respawn','transfer','start_configuration'].includes(name),'menu-reset');

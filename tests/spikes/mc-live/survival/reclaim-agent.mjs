@@ -23,8 +23,8 @@ export async function recoverTable({root,port,log,reserve,query,permission}){
   check(!opened&&port===35578&&typeof log==='function'&&typeof reserve==='function'&&typeof query==='function'
     &&permission instanceof AbortSignal&&!permission.aborted,'closed');opened=true;
   const {api,Vec3}=await inspect(root);
-  const raw=readFileSync(new URL('reclaim-initial.json',import.meta.url));
-  check(createHash('sha256').update(raw).digest('hex')==='7ed371b22af5f42d78c60f6eea16a501f344a1c66c53d18b31b99732f7479999','baseline');
+  const raw=readFileSync(new URL('single-initial.json',import.meta.url));
+  check(createHash('sha256').update(raw).digest('hex')==='ba624db788dfd0ef4321efebb3df600d57ee47f3713d8d18bb805eb33d05848f','baseline');
   const {items}=JSON.parse(raw),taskId=randomUUID();log({stage:'new-task',taskId});
   const ctl=new AbortController(),signal=AbortSignal.any([permission,ctl.signal,AbortSignal.timeout(30000)]);
   const cancel=()=>ctl.abort();reserveJoin(signal,reserve);
@@ -76,7 +76,7 @@ export async function recoverTable({root,port,log,reserve,query,permission}){
       if(name==='update_health'){check(p.health===20,'damage');healthy=true;}
       if(name==='login'){
         check(!wire&&p.worldState?.name==='minecraft:overworld'&&p.worldState.gamemode==='survival'&&p.isHardcore===false,'wrong-world');
-        session=p.entityId;wire=reclaim({actor:session,items,anchor,log});log({stage:'identity',session});
+        session=p.entityId;wire=reclaim({actor:session,items,anchor,log,single:true});log({stage:'identity',session});
       }
       if(menu){
         if(['collect','close_window','set_player_inventory','set_cursor_item','window_items'].includes(name))cancel();
