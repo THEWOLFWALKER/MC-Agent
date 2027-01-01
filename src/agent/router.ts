@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { approvedMinecraft, minecraftBudget, minecraftInventory } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, minecraftBudget, minecraftInventory, minecraftCrafting } from '../adapters/minecraft/candidate.js';
 import { expectedDrop, summarizeHarvest } from '../adapters/minecraft/harvest.js';
 import { quantity } from '../adapters/minecraft/inventory.js';
 import { craftSample, canCraft } from '../skills/inventory-craft.js';
@@ -277,9 +277,9 @@ export class ToolRouter {
             if (observation.freshness !== 'current' || observation.gap || inventory.status !== 'complete') {
               return { callId: call.id, name: call.name, ok: false, error: 'inventory-unavailable' };
             }
-            const slots = minecraftInventory(observation);
+            const slots = minecraftInventory(observation), crafting = minecraftCrafting(observation);
             result = { count: inventory.count, source: body.source, revision: observation.revision, freshness: observation.freshness,
-              evidence: 'observation-frame', ...(slots ? { slots } : {}) };
+              evidence: 'observation-frame', ...(slots ? { slots } : {}), ...(crafting ? { crafting } : {}) };
             break;
           }
           let snapshot;

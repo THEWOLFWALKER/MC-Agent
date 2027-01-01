@@ -35,7 +35,7 @@ const book = z.object({ replace: z.boolean(), entries: z.array(entry).max(8192) 
 const removal = z.object({ recipeIds: z.array(id).max(8192) });
 const dimensions = z.object({ width: id.min(1).max(3), height: id.min(1).max(3) });
 
-/** One instance per connection. Feed decoded inbound PLAY packets in order,
+/** One instance per connection. Feed initial configuration tags, then inbound PLAY in order,
  * never bot.inventory or locally predicted clicks. This projection grants no
  * observation provenance, command attribution, write authority or success. */
 export class CraftingWindow {
@@ -46,6 +46,7 @@ export class CraftingWindow {
   #cursor?: CraftStack | null;
   #reason = 'missing-window-items';
   #tags = new Map<string, number[]>();
+  #bookReason = 'recipe-book-unknown';
   #offers?: Map<number, Offer | undefined>;
   constructor(private readonly name: (id: number) => string | undefined) {}
 
@@ -65,6 +66,7 @@ export class CraftingWindow {
   }
 
   #replaceTags(packet: unknown) {
+    if (this.#offers || this.#bookReason !== 'recipe-book-unknown') this.#bookReason = 'recipe-book-needs-refresh';
     this.#offers = undefined;
     this.#tags.clear();
     const groups = tagList.parse(packet).tags.filter(group => group.tagType === 'minecraft:item');
@@ -102,17 +104,19 @@ export class CraftingWindow {
   }
   #updateBook(name: string, packet: unknown) {
     const prior = this.#offers;
+    this.#bookReason = 'recipe-book-invalid';
     this.#offers = undefined; // malformed updates never leave stale entries active
     if (name === 'recipe_book_remove') {
       const { recipeIds } = removal.parse(packet);
-      if (!prior) return;
+      if (!prior) { this.#bookReason = 'recipe-book-partial'; return; }
       for (const n of recipeIds) if (!prior.delete(n)) return;
       this.#offers = prior;
       return;
     }
     const { replace, entries } = book.parse(packet);
     const next = replace ? new Map<number, Offer | undefined>() : prior;
-    if (!next || next.size + entries.length > 8192) return;
+    if (!next) { this.#bookReason = 'recipe-book-partial'; return; }
+    if (next.size + entries.length > 8192) return;
     for (const { recipe } of entries) {
       if (next.has(recipe.displayId)) return;
       next.set(recipe.displayId, this.#offer(recipe));
@@ -124,9 +128,12 @@ export class CraftingWindow {
     try {
       switch (name) {
         case 'login': case 'respawn': case 'start_configuration': case 'transfer': case 'end': case 'kick_disconnect':
+          this.#bookReason = 'recipe-book-unknown';
           this.#tags.clear(); this.#offers = undefined; this.#menu = undefined; this.#state = -1;
           return this.#invalidate('session-reset');
-        case 'declare_recipes': this.#offers = undefined; return;
+        case 'declare_recipes':
+          if (this.#offers) this.#bookReason = 'recipe-book-needs-refresh';
+          this.#offers = undefined; return;
         case 'tags': return this.#replaceTags(packet);
         case 'recipe_book_add': case 'recipe_book_remove': return this.#updateBook(name, packet);
         case 'open_window': case 'open_horse_window':
@@ -176,12 +183,24 @@ export class CraftingWindow {
     }
   }
 
+  /** Compact operator diagnostics only. An absent field is not an empty slot. */
+  summary() {
+    const view = this.read();
+    const { slots, cursor } = view.status === 'observed' ? view.inventory : view;
+    const fields = { stateId: view.stateId, cursor, ...(slots ? {
+      workspace: 'inventory-2x2', result: slots[0], grid: Object.freeze(slots.slice(1, 5)),
+    } : {}) };
+    return view.status === 'observed'
+      ? Object.freeze({ ...fields, status: view.status, recipes: view.inventory.recipes })
+      : Object.freeze({ ...fields, status: view.status, reason: view.reason });
+  }
+
   read(): CraftingWindowView {
     const slots = this.#slots, cursor = this.#cursor;
     const unknown = (reason: string) => Object.freeze({ status: 'unknown' as const, reason, cursor, slots,
       stateId: this.#state >= 0 ? this.#state : undefined });
     if (!slots || cursor !== null) return unknown(this.#reason);
-    if (!this.#offers) return unknown('recipe-book-unknown');
+    if (!this.#offers) return unknown(this.#bookReason);
     const offers = [...this.#offers.values()].filter((o): o is Offer => !!o);
     const recipes: string[] = [];
     const targets = [...new Set(offers.map(o => o.target))];

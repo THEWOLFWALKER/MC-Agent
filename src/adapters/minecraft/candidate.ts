@@ -11,6 +11,7 @@ import { bodyContextKey } from '../../contracts/context.js';
 import { RuntimeOwnershipLock } from '../../execution/ownership.js';
 import type { BodyAdapter, BodyPort, ObservedCell, WorldObservation } from '../../motor/contracts.js';
 import type { Binding } from '../../motor/observation-authority.js';
+import { CraftingWindow } from './crafting-window.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
 import { DropEvidence, expectedDrop, samePoint, selectTarget, adjacentExposure, aimDirection } from './harvest.js';
 import { approach, clearPath, terrain, walkCell, footing } from './step.js';
@@ -47,9 +48,9 @@ function loadCandidate(root: string) {
   return { api: load('mineflayer'), data };
 }
 
-type Session = { body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
+type Session = { currentRevision(): string; body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
 const sessions = new WeakMap<object, Session>();
-const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList }>();
+const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList; crafting: ReturnType<CraftingWindow['summary']> }>();
 export function approvedMinecraft(body?: object, adapter?: object) {
   const s = body && sessions.get(body);
   return !!s && (!adapter || s.body === body && s.adapter === adapter);
@@ -65,6 +66,12 @@ export function minecraftBinding(frame: WorldObservation, body?: BodyPort, conte
 }
 export function minecraftInventory(frame: WorldObservation) {
   return minecraftBinding(frame) && samples.get(frame)?.slots;
+}
+// A diagnostic of an original, still-current frame, not a WorldObservation
+// craftInventory capability. Never re-read live slots into an earlier sample.
+export function minecraftCrafting(frame: WorldObservation) {
+  const sample = samples.get(frame);
+  if (sample && minecraftBinding(frame) && sample.session.currentRevision() === frame.revision) return sample.crafting;
 }
 function frozenCells(cells: Map<string, ObservedCell>): ReadonlyMap<string, ObservedCell> {
   const view: ReadonlyMap<string, ObservedCell> = Object.freeze({
@@ -87,6 +94,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     worldGenerationId: world, dimension: 'minecraft:overworld', connectionEpoch: randomUUID(), bodyEpoch: randomUUID() });
   const binding = Object.freeze({ context: bodyContextKey(context), observer: Object.freeze({}), id: randomUUID() });
   const inventory = new PlayerInventory(id => data.items[id]?.name);
+  const crafting = new CraftingWindow(id => data.items[id]?.name);
   const owner = new RuntimeOwnershipLock(join(settings.root, `.minecraft-${username.toLowerCase()}`));
   owner.acquire();
   const bot = (() => {
@@ -96,7 +104,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   })();
   let ended = false, invalid = false, spawned = false, positioned = false, identified = false, entity: number | undefined;
   let lastWire = -Infinity, revision = 0, worldRevision = 0;
-  const invalidate = () => { invalid = true; };
+  const invalidate = () => { invalid = true; crafting.accept('end', undefined); };
   // Use only the protocol's two dig packets below: bot.dig would also predict air locally.
   const send = bot._client.write.bind(bot._client);
   bot._client.write = (name: string, p: unknown) => {
@@ -113,15 +121,19 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   bot._client.on('packet', (p: any, { state, name }: { state: string; name: string }) => {
     if (invalid) return;
     try {
-      check(!['add_resource_pack','resource_pack_send','transfer','respawn','start_configuration','open_window','close_window',
+      check(!['add_resource_pack','resource_pack_send','transfer','respawn','start_configuration','open_window','open_horse_window','close_window','kick_disconnect',
         'set_cursor_item','set_player_inventory'].includes(name), 'session-change');
       if (state === 'login' && name === 'success') { check(!identified && p.username === username, 'identity'); identified = true; }
+      // A new projection belongs exclusively to this authenticated connection.
+      // Configuration may contain item tags before the first PLAY login. Do
+      // not replay other pre-login packets or infer missing initial state.
+      if (state === 'configuration' && identified && entity === undefined && name === 'tags') crafting.accept(name, p);
       if (state !== 'play') return;
       if (name === 'login') {
         check(entity === undefined && Number.isInteger(p.entityId) && p.worldState.name === context.dimension
           && p.worldState.gamemode === 'survival' && !p.isHardcore, 'world');
         entity = p.entityId;
-      }
+      } else if (identified && entity !== undefined) crafting.accept(name, p);
       if (name === 'window_items') inventory.reset(p);
       if (name === 'set_slot') inventory.update(p);
       if (proof) {
@@ -174,7 +186,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       freshness: 'current', gap: false, worldRevision: String(worldRevision), revision: String(revision), observedAt: clock.now(),
       threeDimensional: true, coordinateMapping: 'world-xyz', cells: frozenCells(cells), bindingGeneration: binding.id,
       inventoryEvidence: Object.freeze({ evidence: 'complete', count: quantity(slots) }), lastCommandId });
-    samples.set(frame, { session, slots }); return current = frame;
+    samples.set(frame, { session, slots, crafting: crafting.summary() }); return current = frame;
   }
   const deny = (): never => { throw Error('candidate-operation-unavailable'); };
   function safe(walking = false) {
@@ -293,7 +305,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       position: this.position, inventory: this.inventory, cells: {}, ui: 'gameplay', source: 'observed-server', fields: {}, freshness: 'current', gap }; },
     cell: () => 'unknown', walk: deny, place: deny, setUi: deny, shutdown,
   };
-  const session: Session = { body, adapter, binding, ready, moving: () => !!running && !running.signal.aborted && connected(), budget };
+  const session: Session = { body, adapter, binding, ready, currentRevision: () => String(revision), moving: () => !!running && !running.signal.aborted && connected(), budget };
   try {
     const limit = clock.now() + 12000;
     while (!ready()) { check(!invalid && clock.now() < limit, 'join-failed'); await delay(50); }
