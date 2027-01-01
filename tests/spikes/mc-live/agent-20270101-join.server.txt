@@ -1,0 +1,8 @@
+[11:24:43] [Server thread/INFO]: Timeline minecraft:day is at 427 tick(s)
+[11:24:43] [Server thread/INFO]: The difficulty is Normal
+[11:24:43] [Server thread/INFO]: Gamerule advance_time is currently set to: true
+[11:24:43] [Server thread/INFO]: There are 0 of a max of 2 players online:
+[11:25:33] [Server thread/INFO]: FecProbe26[loopback] logged in with entity id 99 at (3.61570218339928, 71.0, -4.499999998533113)
+[11:25:33] [Server thread/INFO]: FecProbe26 joined the game
+[11:25:41] [Server thread/INFO]: FecProbe26 lost connection: Disconnected
+[11:25:41] [Server thread/INFO]: FecProbe26 left the game

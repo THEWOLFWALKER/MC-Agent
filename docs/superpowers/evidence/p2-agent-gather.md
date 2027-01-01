@@ -1,5 +1,13 @@
 # Agent 采集实验：受签名约束的相邻目标，Java 26.1
 
+## 2027-01-01 首次实测：已入服，未就绪，未采集
+
+`f66f13904f61d5a4d029df4ffda9823d6e03a998`，Node 22.23.4，单次加入授权。主控仅为自然进入白天延长空服暂停阈值，未用调时命令。独立[服务器日志](../../../tests/spikes/mc-live/agent-20270101-join.server.txt)（SHA-256 `f74aaf3b16a120b1f5a429c745fcfddf523cfd0f366f9662e79b26b49a8da6b6`）显示 11:24:43 日照 427、Normal、advance_time=true、0 玩家；11:25:33 专用身份实体 99 登录，11:25:41 断开并退服。不是连接失败。
+
+[客户端现场输出](../../../tests/spikes/mc-live/agent-20270101-join.ndjson)（SHA-256 `6a4c36fcfd8d7ebba354c1eac98eafa4c190c8a04f9c98d66fb9e84885fe9c68`）两条，首条为实验核心摘要，末条 `issued:false, ended:true, stopped:false, aborted:false`。标准错误为 `Error: join-timeout`，定位到该版本 `agent-field.mjs:75`，退出码 1。进入等待后 8 s 未同时满足全部就绪条件；没有逐项输出，无法凭此场记录确定每一门的实值。只消耗进服预约，无挖掘预约，**未到选面、签名采样、技能、账本或挖掘，实机成功次数为 0**。无重连或补试，主控已关闭隧道并核实端口释放。
+
+事后离线检查发现独立兼容性问题：历史锁内 `minecraft-data` 的 Java 26.1 `packet_difficulty.difficulty` 将数值 2 映射为字符串 `normal`；`mineflayer/lib/plugins/game.js:134–135` 再将此字段用作数组下标，`difficultyNames['normal']` 为 `undefined`。此冲突可使旧版等待条件一直不满足，但未留存此场原始难度包，不能反推现场所有失败项。
+
 ## 范围
 
 本切片只验证受控 `start_skill(gather_blocks, count=1)`，而不是模型规划。材料和唯一相邻同高目标由 [选面逻辑](../../../tests/spikes/mc-live/face.mjs) 从当前客户端方块、承重、可见邻域和已持有堆栈选择，不接受固定坐标、服务端作弊、预置测试台或传送。限空背包或热栏首格唯一同种堆栈，材料白名单为红沙/泥土；无合格面就退出，不搜索远处、不挖脚下或头顶。**本切片没有行走能力**，不将之前[人工选择路线的两次实测](p2-vanilla-live.md) 计作新调用链结果。
