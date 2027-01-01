@@ -435,6 +435,11 @@ export class ControlService {
     // Once closed the store is gone; refuse every command rather than touching a closed DB.
     if (this.closed) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'runtime-closed', payloadHash };
     const context = { ...this.runtime.bridge.context };
+    if (this.runtime.runtimeProfile === minecraftProfile && ['message','goal.set','goal.revise'].includes(request.command)) {
+      const provider = this.providerMetadata;
+      if (provider.transport !== 'network' || !provider.networkEnabled || !provider.configured || !provider.model?.trim())
+        return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'model-provider-not-configured', payloadHash };
+    }
     if (request.command === 'operator.observe' || request.command === 'operator.gather') {
       const p = (request.command === 'operator.observe' ? OperatorObserve : OperatorGather).safeParse(request.payload);
       if (!workspaceAuthorized?.() || this.runtime.runtimeProfile !== minecraftProfile || !p.success

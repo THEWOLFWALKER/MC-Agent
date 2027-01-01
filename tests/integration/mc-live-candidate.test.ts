@@ -58,6 +58,15 @@ it('acquires the canonical DB lock before any network attempt and frees it after
   const reopened = createRuntime({ db }); expect(reopened.ownership?.held).toBe(true); await reopened.close();
 });
 
+it('refuses fixture providers, conflicting auth and missing model ids before any login', async () => {
+  const db = join(mkdtempSync(join(tmpdir(), 'mc-no-fixture-')), 'test.sqlite');
+  const connect = vi.fn(async () => { throw Error('unexpected-connection'); });
+  for (const options of [{ providers:{} }, { transport:{} as never }, { modelProvider:'scripted' as const },
+    { allowModelNetwork:true }, { modelProvider:'openai' as const }, { modelProvider:'anthropic' as const, allowModelNetwork:true }]) {
+    await expect(createMinecraftRuntime({ db, ...options }, connect)).rejects.toThrow('candidate-model-configuration');
+  }
+  expect(connect).not.toHaveBeenCalled();
+});
 it('never forwards unpaired or simulated operator commands, including parallel and repeated requests', async () => {
   const runtime = createRuntime({ profile: 'simulated-3d' }); const app = createControlServer(runtime);
   const invoke = vi.spyOn(runtime.router, 'invoke');

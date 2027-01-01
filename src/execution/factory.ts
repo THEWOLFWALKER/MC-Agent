@@ -269,6 +269,9 @@ function resolveProvider(options: RuntimeFactoryOptions): ResolvedProvider {
 export async function createMinecraftRuntime(options: RuntimeFactoryOptions & { db: string },
   connect: () => ReturnType<typeof import('../adapters/minecraft/candidate.js').connectMinecraft>): Promise<RuntimeAssembly> {
   if (!options.db || options.db === ':memory:' || options.store) throw new Error('candidate-requires-persistent-store');
+  if (options.providers || options.provider || options.transport || (options.allowModelNetwork
+    ? !['openai','anthropic'].includes(options.modelProvider ?? '') || !options.model?.trim() || !options.apiKey?.trim()
+    : options.modelProvider !== undefined)) throw new Error('candidate-model-configuration');
   const owner = new RuntimeOwnershipLock(options.db, options.lockOptions);
   owner.acquire();
   let session: Awaited<ReturnType<typeof connect>> | undefined;
