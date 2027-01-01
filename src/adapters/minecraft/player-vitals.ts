@@ -2,7 +2,7 @@ type Mirror = { entity?: { id: number }; health: unknown; food: unknown; foodSat
 type Vitals = Readonly<{ health: 20; food: number }>;
 type Evidence = { value: Vitals; saturation: number; at: number; observed: boolean };
 
-function decode(packet: unknown, at: number): Evidence | undefined {
+export function decodeHealth(packet: unknown) {
   if (!packet || typeof packet !== 'object' || Object.getPrototypeOf(packet) !== Object.prototype ||
     Reflect.ownKeys(packet).length !== 3) return;
   function field(name: string) {
@@ -10,10 +10,16 @@ function decode(packet: unknown, at: number): Evidence | undefined {
     if (d?.enumerable && typeof d.value === 'number') return d.value as number;
   }
   const health = field('health'), food = field('food'), saturation = field('foodSaturation');
-  if (health !== 20 || food === undefined || !Number.isInteger(food) || food < 12 || food > 20 ||
+  if ((health !== 20 && health !== 19) || food === undefined || !Number.isInteger(food) || food < 12 || food > 20 ||
     saturation === undefined || !Number.isFinite(saturation) || Math.fround(saturation) !== saturation ||
     saturation < 0 || saturation > food) return;
-  return { value: Object.freeze({ health, food }), saturation, at, observed: false };
+  return { health, food, saturation } as const;
+}
+
+function decode(packet: unknown, at: number): Evidence | undefined {
+  const update = decodeHealth(packet);
+  if (update?.health !== 20) return;
+  return { value: Object.freeze({ health: 20, food: update.food }), saturation: update.saturation, at, observed: false };
 }
 
 // One projection per identified PLAY login. A packet precedes its named mirror

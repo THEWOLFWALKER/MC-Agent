@@ -10,7 +10,7 @@ import { bodyStateFromObservation, legacyBodyStateView, currentBodyObservation, 
 import { ProviderTurnIncomplete } from '../providers/session.js';
 import { CheckpointTurnIncomplete } from '../agent/router.js';
 import { OperatorObserve, OperatorGather } from './dto.js';
-import { approvedMinecraft, isCommissionBody, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory, minecraftVitals } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, firstBagReader, isCommissionBody, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory, minecraftVitals } from '../adapters/minecraft/candidate.js';
 import { projectInventoryView, type InventoryView } from './inventory-view.js';
 import { restoreCheckpoint } from '../providers/checkpoint.js';
 import {
@@ -172,6 +172,47 @@ export class ControlService {
       }
       return projected;
     } catch { return { state: 'unknown' }; }
+  }
+
+  /** Separate evidence, never a replacement for world readiness. Only the
+   * dedicated worker's own adapter can back this read. */
+  private bagReader(owner: RuntimeAssembly) {
+    const adapter = owner.bodyAdapter;
+    if (this.attached !== owner || owner.control !== this || this.commissionOnly || this.paused || this.pausing || this.stopping
+      || this.closed || this.quitting || owner.session.state !== 'running' || owner.sessionSupervisor.managed || owner.bridgeService
+      || !owner.ownership?.held || owner.runtimeProfile !== minecraftProfile || !adapter || adapter.digBlock || owner.inputsEnabled !== false
+      || owner.providerSession || owner.loop.providerSession || owner.canonicalProviderPath !== false || owner.providerMetadata.configured !== false
+      || owner.providerMetadata.networkEnabled !== false || owner.providerMetadata.transport !== 'unavailable'
+      || owner.dependencies.body !== owner.bridge || owner.dependencies.bodyAdapter !== adapter || owner.dependencies.store !== owner.store
+      || !approvedMinecraft(owner.bridge, adapter)) return;
+    return firstBagReader(owner.bridge,adapter);
+  }
+
+  bindFirstBag(owner: RuntimeAssembly): boolean {
+    try {
+      const frame = this.peekBody();
+      if (!frame || !minecraftBinding(frame,owner.bodyAdapter,owner.bridge.context)) return false;
+      const initial = this.bagReader(owner)?.();
+      return initial?.kind === 'normal' && initial.revision === frame.revision;
+    } catch { return false; }
+  }
+
+  firstBagStatus(owner: RuntimeAssembly, pairedHealthy: boolean) {
+    const status = this.status('inventory',owner);
+    // Keep ordinary inventory entirely independent of the narrow exception.
+    if (!pairedHealthy || status.inventoryView?.state !== 'unknown' || status.state !== 'running'
+      || status.observation.freshness !== 'unknown' || status.observation.gap !== true || status.inventory !== undefined
+      || minecraftReady(owner.bridge)) return status;
+    const reader = this.bagReader(owner);
+    const proof = reader?.();
+    if (!reader || proof?.kind !== 'injured') return status;
+    const {kind,revision,slots} = proof;
+    const total = slots.reduce((sum,item)=>sum+item.count,0);
+    const inventoryView = projectInventoryView(revision,total,slots,true);
+    if (inventoryView.state !== 'complete' || reader !== this.bagReader(owner)) return status;
+    const end = reader();
+    if (end?.kind !== kind || end.stamp !== proof.stamp || end.revision !== revision || end.remainingMs < 1) return status;
+    return { ...status, inventoryView, bagRead:{kind,revision,total,remainingMs:end.remainingMs} };
   }
 
   status(view?: 'inventory', equipmentOwner?: RuntimeAssembly) {

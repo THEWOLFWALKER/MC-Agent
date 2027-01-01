@@ -121,6 +121,7 @@ export default function App() {
   // The inventory server marks the entry document before pairing. A later
   // config withdrawal must never switch this tab to a general command surface.
   const inventoryOnly = useRef(typeof document !== 'undefined' && document.getElementById('root')?.hasAttribute('data-player-inventory'));
+  const firstBagOnly = useRef(false);
   const managed = useRef(typeof document !== 'undefined' && document.documentElement.dataset.setupManaged === 'true');
   // Once a fixed config has been observed, withdrawal or a malformed refresh
   // must not turn this tab into a model question or ordinary command surface.
@@ -169,10 +170,12 @@ export default function App() {
   const inventoryConnected = stream === 'open' && !inventoryBlocked && httpReadReady && !readError && !pairingRequired;
   const conflict = fixedConflict(fixedOnly.current, config) || (fixedOnly.current && !!inventoryOnly.current);
   const inventoryMode = !fixedOnly.current && (inventoryOnly.current || config?.playerInventory !== undefined);
-  const allowed = !conflict && (!inventoryMode || inventoryOnlyConfig(config, capabilities, provider, status));
+  const firstBag = inventoryMode && firstBagOnly.current;
+  const allowed = !conflict && (!inventoryMode || (inventoryOnlyConfig(config, capabilities, provider, status)
+    && (!firstBag || (config?.firstBag === true && config.setupManaged === true && config.playerLandmark === undefined))));
   const inventory = useInventory((inventoryMode || activeTab === 'overview') && candidate && !pairingRequired && allowed, inventoryConnected,
     capabilities?.profile === inventoryProfile ? status : undefined, inventoryMode && allowed,
-    inventoryMode && allowed && managed.current && config?.setupManaged === true);
+    inventoryMode && allowed && managed.current && config?.setupManaged === true, firstBag);
   const { invalidate: clearInventory, check: checkInventory } = inventory;
   const landmark = useLandmark(inventoryMode && allowed && inventoryConnected && inventory.view?.state !== 'denied'
     && config?.setupManaged === true && config.playerLandmark === true, status);
@@ -225,6 +228,7 @@ export default function App() {
       signal.throwIfAborted();
       if (generation !== refreshGeneration.current) return;
       if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
+      if (nextConfig && Object.hasOwn(nextConfig,'firstBag')) { firstBagOnly.current = true; inventoryOnly.current = true; }
       if (nextConfig?.setupManaged === true) managed.current = true;
       if (nextConfig?.playerCommission && Object.hasOwn(nextConfig.playerCommission, 'fixed')) fixedOnly.current = true;
       checkInventory(nextStatus, nextCapabilities.profile);

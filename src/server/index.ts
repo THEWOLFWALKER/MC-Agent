@@ -11,7 +11,7 @@ import { redact } from '../diagnostics/redaction.js';
 import { parseStreamCursor, streamCursor } from '../diagnostics/stream-cursor.js';
 import type { ReadonlyModelOptions } from '../providers/model-readonly.js';
 import { admitPlayerReadonly, playerWebRoot, registerPlayerReadonly } from './player-readonly.js';
-import { approvedMinecraft, minecraftProfile } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, firstBagReader, minecraftProfile } from '../adapters/minecraft/candidate.js';
 
 import { admitCommission, type CommissionOption } from './commission-admission.js';
 import { registerPlayerCommission } from './player-commission.js';
@@ -21,6 +21,7 @@ export type ControlServerOptions = {
   /** Only the owning setup process may initiate a clean shutdown. */
   setupManaged?: true;
   playerInventory?: true;
+  firstBag?: true;
   playerLandmarkPort?: number;
   playerCommission?: CommissionOption;
   playerReadonly?: ReadonlyModelOptions;
@@ -146,6 +147,10 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
   const inventory = options.playerInventory !== undefined;
   const managed = options.setupManaged === true;
   const landmark = options.playerLandmarkPort;
+  const bag = options.firstBag === true;
+  let pairedHealthy = false;
+  if ('firstBag' in options && (!bag || !managed || !inventory || landmark !== undefined || !runtime?.bodyAdapter
+    || !firstBagReader(runtime.bridge, runtime.bodyAdapter))) throw Error('first-bag-configuration-invalid');
   if (landmark !== undefined && (!managed || options.playerInventory !== true || !Number.isInteger(landmark)
     || landmark < 1024 || landmark > 65535)) throw Error('player-landmark-configuration-invalid');
   if (options.setupManaged !== undefined && (!managed || options.cliBearer !== undefined
@@ -313,12 +318,22 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const query = request.url.indexOf('?');
     if (query >= 0) reply.header('Cache-Control', 'no-store');
     if (!authorizeRequest(request, reply)) return reply;
-    if (query < 0) return redact(control.status());
     // Match the raw query: duplicate keys must not collapse into a valid opt-in.
-    if (request.url.slice(query) !== '?view=inventory') return reply.code(400).send({ error: { code: 'invalid-status-view' } });
+    if (query >= 0 && request.url.slice(query) !== '?view=inventory') return reply.code(400).send({ error: { code: 'invalid-status-view' } });
+    if (bag && (!runtime?.bodyAdapter || firstBagReader(runtime.bridge,runtime.bodyAdapter)?.terminal() !== false)) {
+      return reply.code(503).send({state:'unavailable'});
+    }
+    if (query < 0) return redact(control.status());
     const bearer = request.headers.authorization?.startsWith('Bearer ') && hasBearer(request);
     if (!bearer && !sessionOf(request)) return reply.code(401).send({ error: { code: 'pairing-session-required' } });
     // This is a property of the admitted setup surface, never a client selector.
+    if (bag && runtime) {
+      const paired = sessionOf(request), csrf = request.headers['x-csrf-token'];
+      if (!paired || typeof csrf !== 'string' || !safeEqualHashes(hash(csrf),paired.csrfHash)) return redact(control.status('inventory', runtime));
+      const read = control.firstBagStatus(runtime,pairedHealthy);
+      if (sessionOf(request) !== paired) return reply.code(403).send({ error:{code:'pairing-session-required'} });
+      return redact(read);
+    }
     if (managed && inventory && runtime) return redact(control.status('inventory', runtime));
     return redact(control.status('inventory'));
   });
@@ -351,6 +366,7 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     return redact({ provider: control.provider(), profile, serverProfileId, runtimeProfile, pairing: Boolean(pairing),
       cliAccess: options.cliBearer ? 'configured' : 'not-configured',
       ...(inventory ? { playerInventory: true } : {}),
+      ...(bag && { firstBag: true }),
       ...(landmark !== undefined ? { playerLandmark: true } : {}),
       ...(managed ? { setupManaged: true } : {}),
       ...(commission ? { playerCommission: 'fixed' in commission.config ? { fixed: true }
@@ -393,6 +409,9 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const body = (request.body ?? {}) as { code?: string };
     if (typeof body.code !== 'string' || !safeEqualHashes(Buffer.from(pairing.codeHash, 'hex'), hash(body.code).toString('hex'))) return reply.code(401).send({ error: { code: 'pairing-code-invalid' } });
     pairing.used = true;
+    if (bag && runtime) {
+      pairedHealthy = control.bindFirstBag(runtime);
+    }
     const session = randomBytes(32).toString('hex');
     const csrf = randomBytes(24).toString('hex');
     // Unlike CSRF, this separate capability must never survive a document reload or a copied tab.

@@ -14,6 +14,7 @@ import type { Binding } from '../../motor/observation-authority.js';
 import { CraftingWindow } from './crafting-window.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
 import { PlayerVitals } from './player-vitals.js';
+import { BagContinuity, type BagRead } from './bag-continuity.js';
 import { DropEvidence, expectedDrop, samePoint, selectTarget, adjacentExposure, aimDirection } from './harvest.js';
 import { approach, approachTarget, clearPath, terrain, walkCell, footing } from './step.js';
 import { Commission, type DirtOncePort } from './commission.js';
@@ -55,6 +56,12 @@ function loadCandidate(root: string) {
 
 type Session = { port: number; currentRevision(): string; body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
 const sessions = new WeakMap<object, Session>();
+type FirstBagReader = (() => BagRead | undefined) & { readonly terminal: () => boolean };
+const readers = new WeakMap<Session, FirstBagReader>();
+export function firstBagReader(body: object, adapter: object): FirstBagReader | undefined {
+  const s = sessions.get(body);
+  if (s && s.body === body && s.adapter === adapter && sessions.get(adapter) === s) return readers.get(s);
+}
 export function matchesMinecraftPort(body: object, port: number): boolean {
   const session = sessions.get(body);
   return !!session && session.body === body && session.port === port;
@@ -107,7 +114,9 @@ function frozenCells(cells: Map<string, ObservedCell>): ReadonlyMap<string, Obse
   return view;
 }
 
-export async function connectMinecraft(settings: ReturnType<typeof requireCandidateSettings>, mode?:{kind:'commission';bind:(port:DirtOncePort)=>void}) {
+export async function connectMinecraft(settings: ReturnType<typeof requireCandidateSettings>, mode?:{kind:'commission';bind:(port:DirtOncePort)=>void}, bag?: true) {
+  if (bag !== undefined) check(bag === true && mode === undefined && settings.maxDigs === 0 &&
+    !('allowApproach' in settings) && settings.materials.length === 0, 'first-bag-settings');
   const { username, world, port } = settings;
   if (mode!==undefined) check(mode?.kind==='commission' && typeof mode.bind==='function' && settings.maxDigs===1
     && settings.materials.length===2 && settings.materials.includes('dirt') && settings.materials.includes('grass_block'),'commission-settings');
@@ -122,6 +131,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   const binding = Object.freeze({ context: bodyContextKey(context), observer: Object.freeze({}), id: randomUUID() });
   const inventory = new PlayerInventory(id => data.items[id]?.name);
   let vitals: PlayerVitals | undefined;
+  let continuity: BagContinuity | undefined;
   const tools = mode && new CommissionInventory(id => data.items[id]?.name);
   let commission: Commission | undefined;
   const crafting = new CraftingWindow(id => data.items[id]?.name);
@@ -134,7 +144,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   })();
   let ended = false, invalid = false, spawned = false, positioned = false, identified = false, entity: number | undefined;
   let lastWire = -Infinity, revision = 0, worldRevision = 0;
-  const invalidate = () => { invalid = true; commission?.port.revoke(); crafting.accept('end', undefined); };
+  const invalidate = () => { invalid = true; continuity?.revoke(); commission?.port.revoke(); crafting.accept('end', undefined); };
   // Use only the protocol's two dig packets below: bot.dig would also predict air locally.
   const send = bot._client.write.bind(bot._client);
   bot._client.write = (name: string, p: unknown) => {
@@ -170,10 +180,12 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
           && p.worldState.gamemode === 'survival' && !p.isHardcore, 'world');
         entity = p.entityId;
         if (identified) vitals = new PlayerVitals(p.entityId, bot);
+        if (identified && bag) continuity = new BagContinuity(p.entityId, bot);
       } else if (identified && entity !== undefined) crafting.accept(name, p);
       vitals?.packet(name, p, clock.now());
       if (name === 'window_items') inventory.reset(p);
       if (name === 'set_slot') inventory.update(p);
+      continuity?.packet(name, p, clock.now(), lastWire);
       if (tools && identified && entity!==undefined) {
         tools.accept(name,p);
         if (!tools.valid) commission?.port.revoke();
@@ -186,13 +198,15 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       revision++; lastWire = clock.now();
     } catch { invalidate(); }
   });
-  const connected = () => !invalid && !ended && identified && spawned && positioned && entity !== undefined && bot.entity?.id === entity
+  const connectionBase = () => !invalid && !ended && identified && spawned && positioned && entity !== undefined && bot.entity?.id === entity
     && bot.version === '26.1' && bot.protocolVersion === 775 && bot.game?.gameMode === 'survival' && bot.game.dimension === 'overworld'
     && !bot.currentWindow && !!inventory.read() && !bot.entity.isInWater && !bot.entity.isInLava
-    && bot.food >= 12 && bot.health === 20 && clock.now() - lastWire <= 2000 && worldRevision > 0;
+    && bot.food >= 12 && clock.now() - lastWire <= 2000 && worldRevision > 0;
+  const connected = () => connectionBase() && bot.health === 20;
   const ready = () => {
     const ok = connected() && bot.entity.onGround === true;
     vitals?.checkObserved(clock.now());
+    continuity?.observe(clock.now(), lastWire, ok || (bot.health === 19 && connectionBase() && bot.entity.onGround === true));
     return ok;
   };
   async function shutdown() {
@@ -209,6 +223,22 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     const eye = bot.entity.position.offset(0,bot.entity.eyeHeight,0);
     const delta = point.offset(0.5,dy,0.5).minus(eye);
     return bot.world.raycast(eye, aimDirection(delta), delta.norm()+0.01);
+  }
+  function injuryGate() {
+    if (!connectionBase() || bot.health !== 19 || bot.entity.onGround !== true) return false;
+    const { position, velocity, effects } = bot.entity, feet = position.floored();
+    if (position.y !== feet.y || ![velocity.x,velocity.y,velocity.z].every(Number.isFinite) ||
+      Math.hypot(velocity.x,velocity.z) >= .025 || Math.abs(velocity.y) > .1 ||
+      (effects !== undefined && (!effects || typeof effects !== 'object' || Array.isArray(effects) || Object.keys(effects).length))) return false;
+    const below = feet.offset(0,-1,0), support = bot.blockAt(below,false);
+    if (!support || support.boundingBox !== 'block' || support.shapes.length !== 1 ||
+      support.shapes[0].join(',') !== '0,0,0,1,1,1' || !/^[a-z0-9_]+$/.test(support.name) ||
+      /air|fire|magma|lava|water|cactus|campfire|powder_snow|berry_bush|wither_rose/.test(support.name)) return false;
+    if (![feet,feet.offset(0,1,0)].every(p => bot.blockAt(p,false)?.name === 'air')) return false;
+    return [0.5,0.99].some(dy => {
+      const hit = sight(below,dy);
+      return hit && samePoint(hit.position,below);
+    });
   }
   function sample(): WorldObservation {
     const slots = inventory.read();check(ready() && slots, 'not-ready');
@@ -462,6 +492,19 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     const limit = clock.now() + 12000;
     while (!ready()) { check(!invalid && clock.now() < limit, 'join-failed'); await delay(50); }
     sample(); sessions.set(body, session); sessions.set(adapter, session);
+    if (bag && continuity) {
+      const projection = continuity;
+      const read = () => {
+        try {
+          const normal = ready();
+          const atRevision = revision;
+          return projection.read(() => clock.now(), lastWire, String(atRevision), inventory.read(), normal,
+            () => injuryGate() && atRevision === revision);
+        } catch { return projection.revoke(); }
+      };
+      // A temporary unknown observation is not proof of terminal loss.
+      readers.set(session, Object.freeze(Object.assign(read, {terminal: () => invalid || ended})));
+    }
     if (mode) {
       commission=new Commission({
         matches:(b,a)=>b===body && a===adapter && sessions.get(b)===session && sessions.get(a)===session,

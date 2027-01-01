@@ -11,9 +11,11 @@ import { installInboundFixture } from './player-setup-wire.js';
 // Opt in on a clean Node 22 build with the trusted, locked *test* dependency tree.
 // No package installation or browser download is performed. The operator supplies neither a game nor credentials.
 const install = process.env.FEC_SETUP_TEST_INSTALL;
-it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'fixed'] as const)('opens and reopens a managed %s child; only the wizard may end it', async scenario => {
+it.skipIf(!install).each(['bag','disconnected','inventory', 'questions', 'commission', 'landmark', 'fixed'] as const)('opens and reopens a managed %s child; only the wizard may end it', async scenario => {
+  const bag = scenario === 'bag' || scenario === 'disconnected' ? true : undefined;
+  const injury = !!bag || scenario === 'inventory';
   const fixed = scenario === 'fixed';
-  const mode = scenario === 'landmark' ? 'inventory' : scenario;
+  const mode = scenario === 'landmark' || scenario === 'bag' || scenario === 'disconnected' ? 'inventory' : scenario;
   expect(process.versions.node.split('.')[0]).toBe('22');
   const dist = realpathSync('dist'), webRoot = join(dist, 'web');
   const built = (name: string) => import(pathToFileURL(join(dist, 'launcher', name + '.js')).href);
@@ -44,14 +46,14 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
   const browser = await chromium.launch({ executablePath: process.env.FEC_SETUP_TEST_CHROMIUM, headless: true,
     args: ['--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
   try {
-    installInboundFixture(install!, root, log, fixed, scenario === 'inventory');
+    installInboundFixture(install!, root, log, fixed, injury);
     let priorEpoch = '', priorCode = '', priorTicket = '', priorSession = '', database = 0;
     // Same dedicated DB, three independent launches. The middle launch deliberately stays opted out.
     const launches = scenario === 'landmark' ? ['save', undefined, 'distance'] : [undefined, undefined];
     const landmarkPath = '/api/v1/player-landmark/';
     for (const [round, op] of launches.entries()) {
       const reopen = round > 0;
-      const previous = Array.from({ length: round }, () => fixed ? ['joined', 'start', 'finish', 'quit'] : scenario === 'inventory' ? ['joined','hurt','quit'] : ['joined', 'quit']).flat();
+      const previous = Array.from({ length: round }, () => fixed ? ['joined', 'start', 'finish', 'quit'] : scenario==='disconnected' ? ['joined','hurt','disconnected'] : bag ? ['joined','hurt','healed','quit'] : injury ? ['joined','hurt','quit'] : ['joined', 'quit']).flat();
       const action = fixed && !reopen ? ['start','finish'] : [];
       const fixedWrites: string[] = [];
       const requests: string[] = [];
@@ -68,9 +70,9 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         writeFileSync(stub, source.replace(spawn, 'position: new Vec3(-1.25, 8, -5.75)').replace(support, 'position.y === 7'));
       }
       const started = performance.now();
-      const host = openSetupHost({ state, root, port, webRoot, ...(apiKeyFile ? {apiKeyFile} : {}) });
+      const host = openSetupHost({ state, root, port, webRoot, ...(apiKeyFile ? {apiKeyFile} : {}) },bag);
       const code = randomBytes(20).toString('hex');
-      const app = await createSetupHttp({ controller: createSetupController(host), code, webRoot });
+      const app = await createSetupHttp({ controller: createSetupController(host,bag), code, webRoot });
       const context = await browser.newContext({ locale: 'en-US', serviceWorkers: 'block' });
       try {
         const addr = app.server.address();
@@ -117,8 +119,8 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         } else {
           await name.fill(selection.username);
           await wizard.locator('[aria-describedby=world-hint]').fill(selection.world);
-          await wizard.locator('[aria-describedby=port-hint]').fill(String(port));
-          await wizard.locator('select').selectOption(mode);
+          if (!bag) await wizard.locator('[aria-describedby=port-hint]').fill(String(port));
+          if (!bag) await wizard.locator('select').selectOption(mode);
         }
         priorSession = session;
         expect((await post('preview', { ...selection, version: '26.3' })).status()).toBe(409);
@@ -157,6 +159,8 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         const popup = context.waitForEvent('page');
         await wizard.getByRole('link').click();
         const page = await popup;
+        const reads:string[]=[];
+        page.on('request',req=>{ if(req.url()===api+'status?view=inventory') reads.push(req.method()); });
         await page.waitForLoadState('domcontentloaded');
         expect(await page.locator('html').getAttribute('data-setup-managed')).toBe('true');
         await page.locator('input[type=password]').fill(childCode);
@@ -176,7 +180,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         if (mode === 'inventory' && !reopen) expect(status.inventoryView.vitals).toEqual({health:20,food:17});
         else expect(status.inventoryView).not.toHaveProperty('vitals');
         if (mode === 'inventory') {
-          const offhand = scenario === 'inventory' && !reopen ? { item:'dirt',count:3 } : null;
+          const offhand = injury && !reopen ? { item:'dirt',count:3 } : null;
           expect(status.inventoryView.equipment).toEqual({head:null,chest:null,legs:null,feet:null,offhand});
           const line = page.locator('.equipment [data-slot="offhand"]');
           await line.waitFor({timeout:2000});
@@ -282,13 +286,64 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         if (fixed) inspectStopped();
         expect(await (await context.request.get(api + 'status')).json()).toMatchObject({ stopping: false, context: status.context });
         expect(events()).toEqual([...previous, 'joined', ...action]);
-        if (scenario === 'inventory' && !reopen) {
+        if (injury && !reopen) {
           writeFileSync(log+'.hurt','', {flag:'wx',mode:0o600});
           await vi.waitFor(()=>expect(events().at(-1)).toBe('hurt'),{timeout:2000});
           action.push('hurt');
-          expect((await (await context.request.get(api+'status?view=inventory')).json()).inventoryView).toEqual({state:'unknown'});
-          await page.locator('.vitals').waitFor({state:'hidden',timeout:6000});
-          expect(await page.getByText(/cannot monitor injuries/).count()).toBe(1);
+          const hurt = await context.request.get(api+'status?view=inventory');
+          if (bag) {
+            const ordinary = await hurt.json();
+            expect(ordinary.inventoryView).toEqual({state:'unknown'});
+            expect(ordinary).not.toHaveProperty('bagRead');
+            expect(status).not.toHaveProperty('bagRead');
+            for (const kind of ['injured','normal']) {
+              if (kind === 'normal') {
+                writeFileSync(log+'.heal','',{flag:'wx',mode:0o600});
+                await vi.waitFor(()=>expect(events().at(-1)).toBe('healed'),{timeout:2000});
+                action.push('healed');
+              }
+              const poll = await (await context.request.get(api+'status')).json();
+              expect(poll).not.toHaveProperty('bagRead');
+              expect(poll).not.toHaveProperty('inventoryView');
+              if (kind === 'injured') {
+                expect(poll.observation).toMatchObject({freshness:'unknown',gap:true,revision:'unknown'});
+                expect(poll).not.toHaveProperty('inventory');
+                expect(poll.body).not.toHaveProperty('pose');
+              }
+              const hand = page.locator('.equipment [data-slot="offhand"]');
+              await hand.waitFor({state:'hidden',timeout:6000});
+              expect(reads).toHaveLength(kind==='injured'?1:2);
+              const result = page.waitForResponse(api+'status?view=inventory');
+              await page.getByRole('button',{name:/View inventory/}).click();
+              const actual = await (await result).json();
+              if (kind === 'injured') {
+                expect(actual.bagRead).toEqual({kind,revision:actual.inventoryView.revision,total:9,remainingMs:expect.any(Number)});
+                expect(actual.bagRead.remainingMs).toBeGreaterThan(0);
+                expect(actual.bagRead.remainingMs).toBeLessThanOrEqual(10000);
+              } else expect(actual).not.toHaveProperty('bagRead');
+              expect(actual.inventoryView).toMatchObject({state:'complete',items:[{item:'dirt',count:9}],equipment:{offhand:kind==='injured'?null:{item:'dirt',count:3}}});
+              if(kind==='injured') expect(actual.inventoryView).not.toHaveProperty('vitals');
+              expect(await hand.innerText()).toMatch(kind==='injured'?/Empty/:/dirt[\s\S]*3/);
+              if (scenario==='disconnected') {
+                writeFileSync(log+'.disconnect','',{flag:'wx',mode:0o600});
+                await vi.waitFor(()=>expect(events().at(-1)).toBe('disconnected'),{timeout:2000});
+                action.push('disconnected');
+                for(const endpoint of ['status','status?view=inventory']) {
+                  const unavailable = await context.request.get(api+endpoint);
+                  expect(unavailable.status()).toBe(503);
+                  expect(await unavailable.json()).toEqual({state:'unavailable'});
+                }
+                await hand.waitFor({state:'hidden',timeout:5000});
+                expect(await wizard.getByRole('button',{name:'Stop'}).isEnabled()).toBe(true);
+                break;
+              }
+            }
+            expect(reads).toEqual(scenario==='disconnected'?['GET','GET']:['GET','GET','GET']);
+          } else {
+            expect((await hurt.json()).inventoryView).toEqual({state:'unknown'});
+            await page.locator('.vitals').waitFor({state:'hidden',timeout:6000});
+            expect(await page.getByText(/cannot monitor injuries/).count()).toBe(1);
+          }
         }
         const stopping = wizard.waitForResponse(setup + '/setup/v1/stop', { timeout: 18_000 });
         await wizard.getByRole('button', { name: /^Stop$|^停止$/ }).click();
@@ -302,7 +357,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         if (reopen) expect(inode).toBe(database);
         database = inode;
         inspectStopped(fixed ? 'observed' : mode === 'commission' ? 'unclaimed' : undefined);
-        expect(events()).toEqual([...previous, 'joined', ...action, 'quit']);
+        expect(events()).toEqual([...previous, 'joined', ...action, ...(action.includes('disconnected') ? [] : ['quit'])]);
         expect(fixedWrites).toEqual(fixed && !reopen ? ['propose','approve'] : []);
         expect(requests).toEqual(op ? [`POST ${landmarkPath}${op}`] : []);
         if (scenario === 'landmark') {

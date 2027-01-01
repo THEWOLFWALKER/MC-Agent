@@ -16,7 +16,7 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   const unavailable = new Set<string>();
   const sample:{items:{item:string;count:number}[];equipment?:unknown;vitals?:unknown}={items:[{item:'dirt',count:2}]};
   await page.addInitScript(()=>{window.EventSource=class extends EventTarget {
-    constructor(){super();setTimeout(()=>this.dispatchEvent(new Event('init')),5);this.addEventListener('init',()=>this.onopen?.());}
+    constructor(){super();Object.assign(window,{fixtureStream:this});setTimeout(()=>this.dispatchEvent(new Event('init')),5);this.addEventListener('init',()=>this.onopen?.());}
     onopen?:()=>void;close(){}
   } as unknown as typeof EventSource;});
   await page.route('**/*', async route=>{
@@ -128,6 +128,124 @@ test('a stalled status read cannot pin a stale bag or require browser reload',as
     release(); await refresh.click(); await expect(refresh).toBeEnabled();
     await expect(page.locator('.inventory li')).toContainText('dirt');
   } finally {release();void failed.catch(()=>{});}
+});
+test('first bag: ordinary SSE retains HTTP readiness but cannot bypass a stream gap',async({page})=>{
+  const f=await fixture(page); Object.assign(f.config,{setupManaged:true,firstBag:true});
+  f.status.observation.revision='10';
+  const open=page.getByRole('button',{name:'View inventory',exact:true});
+  await f.pair();await open.click();
+  const list=page.locator('.inventory li');await expect(list).toContainText('dirt');
+  // Block later status polling so a bad transition cannot repair itself during the assertion.
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/api/v1/status',async route=>{await hold;await route.fallback();});
+  const send=(cursor:string,gap:boolean)=>page.evaluate(data=>{
+    const stream=(window as unknown as {fixtureStream:EventTarget}).fixtureStream;
+    stream.dispatchEvent(new MessageEvent('snapshot',{lastEventId:`boot:${data.cursor}`,data:JSON.stringify(data)}));
+  },{...f.status,cursor,gap,executionsTotal:0});
+  try {
+    await send('1',false);await expect(list).toContainText('dirt');
+    await send('2',true);await expect(list).toHaveCount(0);await expect(open).toHaveCount(0);
+    await send('3',false);await expect(open).toHaveCount(0);
+    expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory']);
+  } finally {release();}
+});
+test('first bag: identical totals through injury and recovery revoke delayed responses without another read',async({page})=>{
+  const f=await fixture(page);
+  Object.assign(f.config,{setupManaged:true,firstBag:true});
+  const equipment={head:null,chest:null,legs:null,feet:null,offhand:null};
+  const frame=(kind:'normal'|'injured',revision:string)=>{
+    const injured=kind==='injured';
+    const observation={...f.status.observation,revision:injured?'unknown':revision,freshness:injured?'unknown':'current',gap:injured};
+    return {...f.status,inventory:injured?undefined:2,observation,
+      body:{...observation,dimension:f.status.context.dimension,context:f.status.context}};
+  };
+  let current=frame('normal','10'),reads=0;
+  await page.route('**/api/v1/status',route=>route.fulfill({json:current}));
+  let release!:()=>void;
+  const delayed=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/api/v1/status?view=inventory',async route=>{
+    const attempt=++reads, captured=current, injured=captured.observation.gap;
+    expect(route.request().headers()['x-csrf-token']).toBe(injured?'a'.repeat(48):undefined);
+    if(attempt===2) await delayed;
+    const revision=injured?'12':captured.observation.revision;
+    const slots=injured?{...equipment,offhand:{item:'stone',count:1}}:equipment;
+    await route.fulfill({json:{...captured,...(injured?{bagRead:{kind:'injured',revision,total:2,remainingMs:5000}}:{}),
+      inventoryView:{state:'complete',scope:'player-5-45',revision,equipment:slots,
+        items:[{item:injured?'stone':'dirt',count:2}],...(!injured?{vitals:{health:20,food:18}}:{})}}});
+  });
+  const open=page.getByRole('button',{name:'View inventory',exact:true});
+  const update=page.getByRole('button',{name:'Refresh',exact:true});
+  const items=page.locator('.inventory li');
+  await f.pair(); await open.click(); await expect(items).toContainText('dirt');
+  current=frame('normal','11');await update.click();await expect(update).toBeEnabled();await expect(items).toHaveCount(1);
+  await page.getByRole('button',{name:'Refresh inventory'}).click();
+  try {
+    await expect.poll(()=>reads).toBe(2);
+    current=frame('injured','12');await update.click();
+    await expect(page.getByText(/State unconfirmed/)).toBeVisible();
+    await expect(page.getByText(/injured/i)).toHaveCount(0);
+    await expect(open).toBeVisible();await expect(items).toHaveCount(0);
+    await expect(page.locator('.vitals')).toHaveCount(0);
+    await open.click();await expect(items).toContainText('stone');
+    await expect(page.getByRole('alert')).toContainText('Stop now');
+    await expect(page.locator('[data-slot=offhand]')).toContainText('stone');
+    await expect(page.locator('.vitals')).toHaveCount(0);
+    current=frame('normal','13');await update.click();await expect(open).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  } finally { release(); }
+  await update.click();await expect(update).toBeEnabled();
+  await expect(items).toHaveCount(0);expect(reads).toBe(3);
+  await open.click();await expect(items).toContainText('dirt');
+  await expect(page.getByText(/Since the previous manual check/)).toHaveCount(0);
+});
+test('a denied uncertain read cannot lock out healthy cookie-only inventory',async({page})=>{
+  const f=await fixture(page);Object.assign(f.config,{setupManaged:true,firstBag:true});
+  const observation={...f.status.observation,freshness:'unknown',revision:'unknown',gap:true};
+  const gap={...f.status,inventory:undefined,observation,body:{...observation,dimension:f.status.context.dimension,context:f.status.context}};
+  let healthy=false;
+  await page.route('**/api/v1/status',route=>route.fulfill({json:healthy?f.status:gap}));
+  await page.route('**/api/v1/status?view=inventory',route=>{
+    expect(route.request().headers()['x-csrf-token']).toBe(healthy?undefined:'a'.repeat(48));
+    return healthy?route.fallback():route.fulfill({status:403,json:{}});
+  });
+  const open=page.getByRole('button',{name:'View inventory',exact:true});
+  await f.pair();await open.click();
+  await expect(page.getByRole('alert')).toContainText('Stop for safety');
+  await page.evaluate(()=>sessionStorage.removeItem('furevercraft.csrf'));
+  healthy=true;await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await open.click();await expect(page.locator('.inventory li')).toContainText('dirt');
+});
+test('unconfirmed manual checks survive same-scope polling and expire without replay',async({page})=>{
+  const f=await fixture(page);Object.assign(f.config,{setupManaged:true,firstBag:true});
+  const observation={...f.status.observation,freshness:'unknown',revision:'unknown',gap:true};
+  const status={...f.status,inventory:undefined,observation,body:{...observation,dimension:f.status.context.dimension,context:f.status.context}};
+  await page.route('**/api/v1/status',route=>route.fulfill({json:status}));
+  let reads=0,release!:()=>void;
+  const pending=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/api/v1/status?view=inventory',async route=>{
+    const attempt=++reads;
+    if(attempt===1) await pending;
+    await route.fulfill({json:{...status,bagRead:{kind:'injured',revision:'15',total:1,remainingMs:attempt===1?9000:800},
+      inventoryView:{state:'complete',scope:'player-5-45',revision:'15',items:[{item:attempt===1?'stone':'dirt',count:1}],
+        equipment:{head:null,chest:null,legs:null,feet:null,offhand:null}}}});
+  });
+  const open=page.getByRole('button',{name:'View inventory',exact:true});
+  await f.pair();await open.click();
+  try {
+    await expect.poll(()=>reads).toBe(1);
+    const update=page.getByRole('button',{name:'Refresh',exact:true});
+    const poll=page.waitForResponse(`${origin}/api/v1/status`);
+    await update.click();await poll;await expect(update).toBeEnabled();
+    await expect(page.getByText('Checking inventory…')).toBeVisible({timeout:1000});
+  } finally {release();}
+  await expect(page.locator('.inventory li')).toContainText('stone');
+  expect(reads).toBe(1);
+  await page.getByRole('button',{name:'Refresh inventory'}).click();await expect(page.locator('.inventory li')).toContainText('dirt');
+  await expect(page.locator('.inventory li')).toHaveCount(0);
+  await expect(page.getByText(/State unconfirmed/)).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(reads).toBe(2);
 });
 test('last received vitals are replaced only on manual reads and cleared with inventory',async({page})=>{
   const f=await fixture(page); f.config.setupManaged=true;

@@ -45,6 +45,7 @@ export type Capabilities = {
 };
 export type Config = { provider?: Provider; profile?: string; pairing?: boolean; cliAccess?: string;
   playerInventory?: true;
+  firstBag?: true;
   playerLandmark?: true;
   setupManaged?: true;
   playerCommission?: { provider: string; model: string; endpointHost: string; fixed?: never }
@@ -175,21 +176,55 @@ export function inventoryItems(response: unknown, currentKey?: string): Inventor
   return inventorySnapshot(response,currentKey,false)?.items;
 }
 
+const positiveDecimal = (value:unknown): value is string => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
+
+// Inventory-only evidence. Never supply this as a current observation to other consumers.
+export function firstBagKey(status?: Status): string | undefined {
+  if (!status || Object.hasOwn(status,'bagRead')) return;
+  return inventoryKey(status) ?? uncertainBagKey(status);
+}
+
+function uncertainBagKey(status:Status): string | undefined {
+  const scope = inventoryScope(status.context);
+  if (!scope) return;
+  const frame = status.observation, body = status.body;
+  if (Object.hasOwn(status,'inventory') || status.state !== 'running' || status.closed || status.paused !== false || status.stopping !== false
+      || status.session?.state !== 'running' || (status.session.clientState !== undefined && status.session.clientState !== 'ready')
+      || !frame || frame.error !== undefined || !body || body.dimension !== status.context?.dimension || inventoryScope(body.context) !== scope
+      || body.legacy2d === true || [frame,body].some(part => part.source !== 'observed-server' || part.freshness !== 'unknown'
+        || part.gap !== true || part.revision !== 'unknown' || part.mode !== '3d' || part.threeDimensional !== true)) return;
+  return `${scope}:unknown`;
+}
+
 export const equipmentSlots = ['head','chest','legs','feet','offhand'] as const;
 export type InventorySnapshot = {
   items: InventoryItem[];
   equipment?: Record<typeof equipmentSlots[number],InventoryItem | null>;
   vitals?: { health: 20; food: number };
+  injuryLease?: number;
 };
-export function inventorySnapshot(response: unknown, currentKey: string | undefined, dedicated: boolean, managed = false): InventorySnapshot | undefined {
+export function inventorySnapshot(response: unknown, currentKey: string | undefined, dedicated: boolean, managed = false, minimumRevision?: string): InventorySnapshot | undefined {
   if (!response || typeof response !== 'object' || !currentKey) return;
-  const status = response as Status & { inventoryView?: Record<string, unknown> };
+  const status = response as Status & { inventoryView?: Record<string, unknown>; bagRead?: Record<string,unknown> };
   const view = status.inventoryView;
-  if (inventoryKey(status) !== currentKey || view?.state !== 'complete' || view.scope !== 'player-5-45'
-    || view.revision !== status.observation?.revision
+  const bag = status.bagRead;
+  const injured = Object.hasOwn(status,'bagRead');
+  if (injured) {
+    if (!dedicated || !managed || minimumRevision !== 'unknown' || uncertainBagKey(status) !== currentKey
+      || !bag || !exact(bag,['kind','revision','total','remainingMs']) || bag.kind !== 'injured' || !positiveDecimal(bag.revision)
+      || typeof bag.remainingMs !== 'number' || !Number.isSafeInteger(bag.remainingMs) || bag.remainingMs < 1 || bag.remainingMs > 10000) return;
+  } else {
+    if (inventoryKey(status) !== currentKey) return;
+    const revision = status.observation?.revision;
+    if (positiveDecimal(minimumRevision) && (!positiveDecimal(revision) || revision.length < minimumRevision.length
+      || (revision.length === minimumRevision.length && revision < minimumRevision))) return;
+  }
+  if (view?.state !== 'complete' || view.scope !== 'player-5-45'
+    || view.revision !== (injured ? bag?.revision : status.observation?.revision)
     || !Array.isArray(view.items) || view.items.length > 41) return;
   const withSlots = dedicated === true && Object.hasOwn(view,'equipment');
-  const withVitals = withSlots && managed === true && Object.hasOwn(view,'vitals');
+  if (injured && !withSlots) return;
+  const withVitals = !injured && withSlots && managed === true && Object.hasOwn(view,'vitals');
   if (!exact(view,['state','scope','revision','items',...(withSlots ? ['equipment'] : []),...(withVitals ? ['vitals'] : [])])) return;
   const items: InventoryItem[] = [], seen = new Set<string>();
   let total = 0, slots = 0;
@@ -203,7 +238,7 @@ export function inventorySnapshot(response: unknown, currentKey: string | undefi
     slots += Math.ceil(count / 64);
     items.push({ item, count });
   }
-  if (total !== status.inventory || slots > 41) return;
+  if (total !== (injured ? bag?.total : status.inventory) || slots > 41) return;
   if (!withSlots) return { items };
   if (!exact(view.equipment,[...equipmentSlots])) return;
   const equipment: NonNullable<InventorySnapshot['equipment']> = { head:null, chest:null, legs:null, feet:null, offhand:null };
@@ -220,6 +255,7 @@ export function inventorySnapshot(response: unknown, currentKey: string | undefi
   }
   // A partially filled equipment slot cannot share its capacity with a bag stack.
   if ([...remaining.values()].reduce((n,count) => n + Math.ceil(count / 64),0) > 36) return;
+  if (injured) return { items,equipment,injuryLease:bag!.remainingMs as number };
   if (!withVitals) return { items,equipment };
   if (!exact(view.vitals,['health','food'])) return;
   const {health,food} = view.vitals as Record<string,unknown>;
@@ -437,9 +473,16 @@ export const api = {
     if (response.status !== 200) throw new ApiError('question-refused', response.status, undefined);
     return playerAnswer(await response.json());
   },
-  inventory: (signal: AbortSignal) => fetch('/api/v1/status?view=inventory', {
-    credentials: 'same-origin', cache: 'no-store', signal,
-  }).then(r => json<unknown>(r)),
+  inventory: async (signal: AbortSignal, uncertain = false) => {
+    const valid = uncertain ? commissionPair() : undefined;
+    if (valid && !valid()) throw new ApiError('pair-required',401,undefined);
+    const result = await fetch('/api/v1/status?view=inventory', {
+      credentials: 'same-origin', cache: 'no-store', signal,
+      ...(uncertain ? { mode:'same-origin' as const, redirect:'error' as const, headers:{'x-csrf-token':csrfToken!} } : {}),
+    }).then(r => json<unknown>(r));
+    if (valid && !valid()) throw new ApiError('pair-required',401,undefined);
+    return result;
+  },
   status: (signal?: AbortSignal) => fetch('/api/v1/status', { credentials: 'same-origin', signal }).then(r => json<Status>(r)),
   goals: (signal?: AbortSignal) => fetch('/api/v1/goals', { credentials: 'same-origin', signal }).then(r => json<Goal[]>(r)),
   executions: (signal?: AbortSignal) => fetch('/api/v1/executions', { credentials: 'same-origin', signal }).then(r => json<Execution[]>(r)),

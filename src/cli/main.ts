@@ -717,7 +717,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
   if (provider !== undefined && provider !== 'openai' && provider !== 'anthropic') throw new Error('config-invalid:provider');
   if (provider && !allowModelNetwork) throw new Error('model-network-gate-disabled');
   if (!provider && allowModelNetwork) throw new Error('model-provider-required');
-  const apiKey = commissionConfig || playerReadonly ? undefined : options.apiKey ?? process.env.MINECRAFT_AGENT_MODEL_API_KEY;
+  const apiKey = commissionConfig || playerReadonly || bag ? undefined : options.apiKey ?? process.env.MINECRAFT_AGENT_MODEL_API_KEY;
   if (provider && !apiKey?.trim()) throw new Error('model-provider-not-configured');
   if (provider && !options.model?.trim()) throw new Error('model-id-required');
   if (options.loopbackPlayer && (profile !== 'simulated' || host !== '127.0.0.1' || allowModelNetwork || provider)) {
@@ -747,7 +747,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
   };
   const commission = commissionConfig ? await createCommissionRuntime(db, requireCandidateSettings(profileConfig), options.initPlayerCommission === true, fixed ? 'fixed' : undefined) : undefined;
   const runtime = commission ? commission.runtime : options.loopbackPlayer ? createLoopbackPlayer(db, { disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect }).runtime
-    : profile === minecraftProfile ? await createMinecraftRuntime(runtimeOptions, () => connectMinecraft(requireCandidateSettings(profileConfig)))
+    : profile === minecraftProfile ? await createMinecraftRuntime(runtimeOptions, () => connectMinecraft(requireCandidateSettings(profileConfig), undefined, bag ? true : undefined))
     : createRuntime(runtimeOptions);
   let server: ReturnType<typeof createControlServer> | undefined;
   try {
@@ -757,6 +757,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
     server = createControlServer(runtime, { host, pairing, pairingCode: codes.pairingCode, cliBearer, webRoot: options.webRoot, allowedOrigin: options.allowedOrigin, playerReadonly,
       ...(setup ? { setupManaged: true as const } : {}),
       ...(setup?.inventory ? { playerInventory: true as const } : {}),
+      ...(bag && { firstBag: true as const }),
       ...(playerLandmarkPort !== undefined ? { playerLandmarkPort } : {}),
       playerCommission: commission && commissionConfig ? { config: commissionConfig, port: commission.port } : undefined });
     await runtime.start();

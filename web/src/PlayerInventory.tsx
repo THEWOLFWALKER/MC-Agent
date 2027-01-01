@@ -27,7 +27,7 @@ export function SetupStopNotice({zh}: {zh: boolean}) {
 
 export function PlayerInventory({zh, changeLanguage, pairing, inventory, status, ready, conflict, refresh, refreshing, landmark}: Props) {
   const tr = (cn: string, en: string) => zh ? cn : en;
-  const context = ready && inventoryKey(status) ? status?.context : undefined;
+  const context = ready && (inventory.firstBag ? inventory.readable : inventoryKey(status)) ? status?.context : undefined;
   return <div className="workspace">
     <header className="app-bar">
       <div className="toolbar-title"><span className="brand-mark"><Icon name="cube" /></span><h1>{tr('玩家背包','Player inventory')}</h1></div>
@@ -38,8 +38,12 @@ export function PlayerInventory({zh, changeLanguage, pairing, inventory, status,
     </header>
     <main>{pairing || <div className="overview-grid row-main">
       {conflict ? <p className="error" role="alert">{tr('配置不一致，无法查看背包。请返回设置页核对。','Settings conflict. Check the setup page before viewing inventory.')}</p>
+        : !context && inventory.firstBag ? <p className="error" role="alert">{tr('无法确认本次背包读取权限或状态。请回设置页安全停止玩家。','Inventory access or state is unconfirmed. Return to setup and select Stop for safety.')}</p>
         : !context ? <p role="status">{tr('尚未确认当前玩家状态，暂不能查看背包。','Current player state unconfirmed. Inventory unavailable.')}</p>
         : <>
+          {inventory.uncertain && !inventory.injured && <p className="notice" role="status">{tr('状态未确认，请在向导停止。如需核对，可尝试手动查看背包。','State unconfirmed. Select Stop in setup. To check inventory, you can try a manual read.')}</p>}
+          {inventory.injured && <p className="error" role="alert"><strong>{tr('查询时玩家受伤，可能继续受到伤害。请立即回设置页点击“停止”。','Player injured at the time of the check. Further damage is possible. Return to setup and select Stop now.')}</strong>{' '}
+            {tr('查看背包不会暂停游戏。','Viewing inventory does not pause the game.')}</p>}
           <div className="current-goal">
             <span>{landmark.scope ? tr('背包只读 · 本机记点','Read-only inventory · Local landmark') : tr('本地只读','Local · Read only')}</span>
             <h2 className="hero-explain">{String(context.accountId)}</h2>
@@ -52,7 +56,7 @@ export function PlayerInventory({zh, changeLanguage, pairing, inventory, status,
           <p className="muted">{tr('清单来自本次连接的协议快照，不代表已独立核实游戏结果。',
             'This connection’s inventory snapshot is not independent proof of a game result.')}</p>
         </>}
-    </div>}{!pairing && <p className="muted">{tr('查看背包要求生命值为 20、饥饿值至少为 12。受伤时可能无法查看，不能用于持续监测。',
+    </div>}{!pairing && !inventory.firstBag && <p className="muted">{tr('查看背包要求生命值为 20、饥饿值至少为 12。受伤时可能无法查看，不能用于持续监测。',
       'Inventory requires health of 20 and hunger of at least 12. This view cannot monitor injuries.')}</p>}
       <SetupStopNotice zh={zh} /></main>
   </div>;

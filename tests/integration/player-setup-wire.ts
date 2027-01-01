@@ -60,10 +60,24 @@ export function installInboundFixture(install: string, root: string, log: string
         setControlState: forbidden, lookAt: forbidden, dig: forbidden,
         quit() { clearInterval(heartbeat); record('quit'); bot.emit('end'); },
       });
+      let hurt = false;
       const heartbeat = setInterval(() => {
-        if (${splitOffhand} && itemCount === 9 && bot.health === 20 && existsSync(${JSON.stringify(log + '.hurt')})) {
+        if (hurt && existsSync(${JSON.stringify(log + '.disconnect')})) {
+          clearInterval(heartbeat); bot.emit('end'); record('disconnected'); return;
+        }
+        if (${splitOffhand} && itemCount === 9 && !hurt && existsSync(${JSON.stringify(log + '.hurt')})) {
+          hurt = true;
           const update = {health:19,food:17,foodSaturation:2.5};
-          packet('update_health',update); Object.assign(bot,update); record('hurt');
+          packet('update_health',update); Object.assign(bot,update);
+          packet('set_slot',{windowId:0,stateId:2,slot:9,item:stack(9)});
+          packet('set_slot',{windowId:0,stateId:3,slot:45,item:{itemCount:0}});
+          record('hurt');
+        } else if (hurt && bot.health === 19 && existsSync(${JSON.stringify(log + '.heal')})) {
+          const update = {health:20,food:17,foodSaturation:2.5};
+          packet('update_health',update); Object.assign(bot,update);
+          packet('set_slot',{windowId:0,stateId:4,slot:9,item:stack(6)});
+          packet('set_slot',{windowId:0,stateId:5,slot:45,item:stack(3)});
+          record('healed');
         }
         packet('keep_alive', {});
       }, 250);

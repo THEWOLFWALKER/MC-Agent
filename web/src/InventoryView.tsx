@@ -1,11 +1,16 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, equipmentSlots, inventorySnapshot, inventoryKey, inventoryProfile, inventoryScope, proposalWindow, type InventoryItem, type InventorySnapshot, type Status } from './api';
+import { api, ApiError, equipmentSlots, firstBagKey, hasPairToken, inventorySnapshot, inventoryKey, inventoryProfile, inventoryScope, proposalWindow, type InventoryItem, type InventorySnapshot, type Status } from './api';
 import { Icon } from './onboarding/ui';
 
 const lifetime = 10_000;
+export function bagLeaseLeft(limit:number,wall:number,mono:number,now=Date.now(),tick=performance.now()) {
+  const elapsed = [now-wall,tick-mono];
+  if (elapsed.some(n=>!Number.isFinite(n) || n < 0)) return 0;
+  return Math.max(0,Math.floor(limit - Math.max(...elapsed)));
+}
 type Failure = 'unknown' | 'lost' | 'denied' | 'expired';
 type View = { state: 'loading' | Failure } | ({ state: 'complete'; queried: number } & InventorySnapshot);
-type Request = { key: string; dedicated: boolean; managed: boolean; loading: boolean; controller: AbortController; timeout: number };
+type Request = { key: string; dedicated: boolean; managed: boolean; loading: boolean; controller: AbortController; timeout: number; expired?: () => boolean };
 
 type Lease = { scope: string; wall: number; mono: number; samePair: () => boolean };
 type Sample = Lease & { revision: string; items: InventoryItem[] };
@@ -63,15 +68,25 @@ export function inventoryComparison() {
   };
 }
 
+export function firstBagAccess(status?: Status, paired?: boolean) {
+  const key = firstBagKey(status);
+  if (!key || inventoryKey(status)) return key;
+  return (paired ?? hasPairToken()) ? key : undefined;
+}
+
 /** Each manual read owns one lease, including time spent in flight. Revocation is
  * synchronous: even a reconnect batched into the same React render can't revive it. */
-export function useInventory(visible: boolean, connected: boolean, status?: Status, compare = false, managed = false) {
+export function useInventory(visible: boolean, connected: boolean, status?: Status, compare = false, managed = false, firstBag = false) {
   const [view, setView] = useState<View>();
   const [history] = useState(inventoryComparison);
   const [tick, update] = useState(0);
   const active = useRef<Request>();
-  const key = visible && connected ? inventoryKey(status) : undefined;
-  const scope = compare && key ? inventoryScope(status?.context) : undefined;
+  const key = !visible || !connected ? undefined : !firstBag ? inventoryKey(status)
+    : compare && managed ? firstBagAccess(status) : undefined;
+  const uncertain = firstBag && !!key && !inventoryKey(status);
+  const lastUncertain = useRef(uncertain);
+  const injured = uncertain && view?.state === 'complete' && !!view.injuryLease;
+  const scope = compare && key && !uncertain ? inventoryScope(status?.context) : undefined;
   const cancel = useCallback(() => {
     const request = active.current;
     if (!request) return;
@@ -85,22 +100,31 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     setView(previous => previous && { state });
   }, [cancel, history]);
   const check = useCallback((next: Status, profile: unknown) => {
-    const nextKey = profile === inventoryProfile ? inventoryKey(next) : undefined;
-    history.check(compare && nextKey ? inventoryScope(next.context) : undefined);
+    if (active.current?.expired?.()) return invalidate('expired');
+    const nextKey = profile !== inventoryProfile ? undefined : !firstBag ? inventoryKey(next) : firstBagAccess(next);
+    const unknownPoll = firstBag && !inventoryKey(next);
+    history.check(compare && nextKey && !unknownPoll ? inventoryScope(next.context) : undefined);
+    // A repeated unknown frame neither revokes this same-scope read nor renews its lease.
     if (active.current && nextKey !== active.current.key) {
+      if (firstBag) {
+        if (active.current.loading) history.clear();
+        cancel(); setView(undefined); return;
+      }
       if (!compare || !nextKey || active.current.loading) return invalidate('unknown');
       cancel(); setView({state:'unknown'});
     }
-  }, [cancel, compare, history, invalidate]);
+  }, [cancel, compare, firstBag, history, invalidate]);
   useLayoutEffect(() => {
     history.check(scope);
-    if (!visible) { cancel(); setView(undefined); }
+    const changed = lastUncertain.current !== uncertain;
+    lastUncertain.current = uncertain;
+    if (!visible || changed) { cancel(); setView(undefined); }
     else if (active.current && (active.current.dedicated !== compare || active.current.managed !== managed)) invalidate('unknown');
     else if (active.current && active.current.key !== key) {
       if (scope && !active.current.loading) { cancel(); setView({state:'unknown'}); }
       else invalidate(connected ? 'unknown' : 'lost');
     }
-  }, [visible, connected, compare, managed, key, scope, history, cancel, invalidate]);
+  }, [visible, connected, compare, managed, uncertain, key, scope, history, cancel, invalidate]);
   useLayoutEffect(() => {
     if (!scope) return;
     const left = history.expiresIn();
@@ -135,14 +159,21 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     active.current = request;
     setView({ state: 'loading' });
     try {
-      const result = await api.inventory(request.controller.signal);
+      const result = await api.inventory(request.controller.signal,uncertain);
       if (active.current !== request) return;
-      const snapshot = inventorySnapshot(result, key, compare, managed);
+      const snapshot = inventorySnapshot(result, key, compare, managed, firstBag ? status?.observation?.revision : undefined);
       if (active.current !== request) return;
-      if (document.hidden || Date.now() - queried >= lifetime || performance.now() - start >= lifetime) invalidate('expired');
+      const left = bagLeaseLeft(snapshot?.injuryLease ?? lifetime,queried,start);
+      if (document.hidden || !left) invalidate('expired');
       else if (!snapshot) invalidate('unknown');
       else {
         request.loading = false;
+        if (snapshot.injuryLease) {
+          const limit = snapshot.injuryLease;
+          request.expired = () => bagLeaseLeft(limit,queried,start) === 0;
+          window.clearTimeout(request.timeout);
+          request.timeout = window.setTimeout(() => { if (active.current === request) invalidate('expired'); },left);
+        }
         if (scope) history.complete(scope, (result as Status).observation!.revision!, snapshot.items);
         setView({ state: 'complete', ...snapshot, queried });
       }
@@ -155,7 +186,8 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
   const total = view?.state === 'complete' && active.current?.key === key && key
     ? view.items.reduce((sum, row) => sum + row.count, 0) : undefined;
   const changes = scope && total !== undefined ? history.changes() : undefined;
-  return { view, total, load, close, invalidate, check, changes, managed: compare && managed };
+  return { view, total, load, close, invalidate, check, changes, managed: compare && managed && !uncertain,
+    firstBag, uncertain, injured, readable: !!key && view?.state !== 'denied' };
 }
 
 const names = new Map<string, [string, string]>([
@@ -197,7 +229,7 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
       <p className="muted">{tr('热栏、主背包、装备和副手，不含容器。', 'Hotbar, main inventory, armor and offhand. Excludes containers.')}</p>
       <p role="status">{view.state === 'complete'
         ? <>{tr('上次核验快照 · 查询时间 ', 'Last verified snapshot · Queried at ')}<time dateTime={new Date(view.queried).toISOString()}>{new Date(view.queried).toLocaleTimeString(zh ? 'zh-CN' : 'en')}</time>{!view.items.length && tr(' · 背包为空', ' · Inventory is empty')}</>
-        : messages[view.state]}</p>
+        : inventory.uncertain && view.state !== 'loading' ? tr('未能确认有效清单，请回设置页停止玩家。','No verified inventory. Return to setup and select Stop.') : messages[view.state]}</p>
       {inventory.managed && view.state === 'complete' && equipment && <section className="vitals" aria-label={vitalsTitle}>
         <strong>{vitalsTitle}</strong>
         <div className="kv-row"><span className="kv-key">{tr('生命值','Health')}</span><span className="kv-value">{view.vitals?.health ?? tr('未知','Unknown')}</span></div>
