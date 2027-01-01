@@ -6,7 +6,7 @@ import { observationBinding, observationSequence, type Binding } from './observa
 import { Motor3D } from './primitives.js';
 import { ProgressController } from './progress.js';
 import {
-  DEFAULT_ARRIVAL_TOLERANCE, edgeProgress, horizontalDistance, observationUsable, poseBlock, preconditionKeys, stepDirection, stepLanded,
+  DEFAULT_ARRIVAL_TOLERANCE, MovementWindow, edgeProgress, horizontalDistance, observationUsable, poseBlock, poseDistance, preconditionKeys, stepDirection, stepLanded,
   stepTarget, targetCenter, withinArrivalTolerance, worldFromObservation, yawDelta, type TemporaryFailure,
 } from './route.js';
 import type { ActionCapability, BlockPos, MotorAsyncDeps, NavRoute, Pose3D, RouteStep } from './types.js';
@@ -31,8 +31,10 @@ export const DEFAULT_CONTROL_BUDGET: ControlBudget = {
   maxTicks: 400,
   maxWallClockMs: 30_000,
   maxReplans: 3,
-  maxTicksPerStep: 40,
-  stallTicks: 8,
+  // Tick ceilings are backstops for a frozen clock. At 20 ms/tick allow
+  // the elapsed-time wedge detector to fire before the tick limit.
+  maxTicksPerStep: 250,
+  stallTicks: 250,
   observationMaxAgeMs: 500,
   yawToleranceDegrees: 8,
   observeTimeoutMs: 250,
@@ -193,12 +195,18 @@ export class MotionController {
     let ticks = 0;
     const tick = () => ++ticks;
     let replans = 0;
+    let retriedStall = false;
+    let unknownWorld: string | undefined;
     let pose: Pose3D | undefined;
     const target = request.target;
     const tolerance = request.tolerance ?? DEFAULT_ARRIVAL_TOLERANCE;
 
     const finish = async (status: NavigationStatus, outcome: NavigationOutcome, reason?: string, reasonCode?: string): Promise<NavigationResult> => {
       await this.stopAndRelease();
+      const beforeSettle = this.body.advance && this.inputIssued ? this.latest : undefined;
+      if (outcome === 'confirmed' && beforeSettle && !this.guardRun?.() && this.body.advance) {
+        this.body.advance(1); tick();
+      }
       this.running = false;
       this.currentOwnerToken = undefined;
       this.currentLeaseId = undefined;
@@ -211,7 +219,9 @@ export class MotionController {
           if (!final) finalIssue = 'arrival-authority-unavailable';
           else {
             finalIssue = this.observationIssue(final) ?? this.correctionIssue(final, target);
-            if (!finalIssue && (!this.isAfterDispatch(final) || !this.reached(final.pose, target, tolerance, observationSupport(final)))) {
+            if (!finalIssue && (!this.isAfterDispatch(final) || !this.reached(final.pose, target, tolerance, observationSupport(final))
+              || beforeSettle && (final.observedAt <= beforeSettle.observedAt || final.revision === beforeSettle.revision)
+              || finalPose && poseDistance(final.pose, finalPose) >= 0.1)) {
               finalIssue = 'arrival-authority-unavailable';
             }
             if (!finalIssue) finalPose = final.pose;
@@ -222,7 +232,7 @@ export class MotionController {
         reason = reasonCode = revoked ?? finalIssue ?? 'arrival-authority-unavailable';
         status = this.inputIssued ? 'partial' : 'failed';
         outcome = this.inputIssued ? 'ambiguous' : 'failed';
-      } else if (this.inputIssued && reason && /^(observation-|control-budget-exhausted|clock-not-monotonic|support-unknown|landing-support-unknown|settle-support-unavailable|motion-dispatch-|action-context-changed|control-generation-changed|input-disabled|lease-|disconnected|focus-lost)/.test(reason)
+      } else if (this.inputIssued && reason && /^(observation-|control-budget-exhausted|clock-not-monotonic|support-unknown|landing-support-unknown|settle-support-unavailable|motion-dispatch-|action-context-changed|control-generation-changed|control-release-uncertain|input-disabled|lease-|disconnected|focus-lost)/.test(reason)
         && outcome !== 'canceled') {
         status = 'partial'; outcome = 'ambiguous';
       }
@@ -240,6 +250,7 @@ export class MotionController {
     const stopReason = (): string | undefined => {
       if (this.abortReason) return this.abortReason;
       if (request.signal?.aborted) return 'canceled';
+      if (this.releaseFailed) return 'control-release-uncertain';
       if (request.isPaused?.()) return 'paused';
       if (request.targetRevision && request.targetRevision.current() !== request.targetRevision.expected) return 'target-revision-changed';
       return request.watch?.();
@@ -279,6 +290,11 @@ export class MotionController {
         this.lastObservedPose = observed.pose;
         const issue = this.observationIssue(observed);
         if (issue) { this.abort(issue); return await finish('failed', 'failed', issue, issue); }
+        if (unknownWorld !== undefined) {
+          if (observed.worldRevision === unknownWorld) return await finish('partial', 'partial', this.currentRoute?.reason, 'plan:NEEDS_OBSERVATION');
+          unknownWorld = undefined;
+          replans++;
+        }
 
         const support = observationSupport(observed);
         // Unknown support cannot confirm arrival and is not evidence of being
@@ -316,6 +332,11 @@ export class MotionController {
           return await this.finishStop(finish, 'canceled');
         }
         if (planned.status !== 'COMPLETE') {
+          if (planned.status === 'NEEDS_OBSERVATION' && replans < this.budget.maxReplans) {
+            unknownWorld = observed.worldRevision;
+            await this.releaseInput();
+            continue;
+          }
           const partial = planned.status === 'NEEDS_OBSERVATION' || planned.status === 'BUDGET_EXHAUSTED' || planned.status === 'PARTIAL';
           const status: NavigationStatus = partial ? 'partial' : 'failed';
           const outcome: NavigationOutcome = partial ? 'partial' : 'failed';
@@ -373,8 +394,15 @@ export class MotionController {
             break;
           }
 
-          const executed = await this.executeStep(step, request, () => ++ticks, stopReason, budgetExhausted);
+          // A turn from the edge of a cell clips the inside corner even though
+          // the planner proved the centre-to-centre sweep. Finish the approach.
+          const next = this.currentRoute.steps[stepIndex + 1];
+          const corner = next && (stepDirection(step).x === 0) !== (stepDirection(next).x === 0);
+          const approach = corner ? { ...step, landingTolerance: Math.min(0.1, step.landingTolerance) } : step;
+          const executed = await this.executeStep(approach, request, tick, stopReason, budgetExhausted);
           pose = executed.pose ?? pose;
+          const interrupted = stopReason();
+          if (interrupted) { this.abort(interrupted); return await this.finishStop(finish, interrupted); }
           if (executed.outcome === 'canceled') {
             if (executed.reason) this.abort(executed.reason);
             return await this.finishStop(finish, executed.reason ?? 'canceled');
@@ -388,6 +416,10 @@ export class MotionController {
           }
           if (executed.outcome === 'replan') {
             this.noteStepFailure(step, executed.reason ?? 'stalled');
+            if (executed.reason === 'no-progress') {
+              if (retriedStall) return await finish('failed', 'failed', 'stall-recovery-budget-exhausted', 'stall-recovery-budget-exhausted');
+              retriedStall = true;
+            }
             if (replans >= this.budget.maxReplans) return await finish('failed', 'failed', executed.reason ?? 'replan-budget-exhausted', 'replan-budget-exhausted');
             replans += 1;
             replanNeeded = true;
@@ -516,6 +548,8 @@ export class MotionController {
       if ((direction.x || direction.z) && Math.abs(yawDelta(pose.yaw, Math.atan2(direction.z, direction.x) * 180 / Math.PI)) > this.budget.yawToleranceDegrees) {
         return { outcome: 'replan', pose, reason: 'yaw-not-reached' };
       }
+      const movement = new MovementWindow(this.clock.now(), pose);
+      let validatedWorld = observation.worldRevision;
       const submission = step.edge.kind === 'jump_short'
         ? await motor.jumpShort(step.edge.to, direction, observation)
         : await motor.walk(step.edge.to, direction, observation);
@@ -539,6 +573,16 @@ export class MotionController {
         observation = read.observation; pose = observation.pose;
         const issue = this.observationIssue(observation);
         if (issue) return { outcome: 'canceled', pose, reason: issue };
+
+        if (movement.stalled(this.clock.now(), pose)) return { outcome: 'replan', pose, reason: 'no-progress' };
+        // A held input can outlive the geometry it was authorized against.
+        // Revalidate only the active edge (its origin is not the mid-air pose).
+        if (observation.worldRevision !== validatedWorld) {
+          const planner = new ActionPlanner(worldFromObservation(observation), this.plannerOptions());
+          const check = planner.validateRoute({ ...this.currentRoute!, steps: [step] });
+          if (!check.ok) return { outcome: 'replan', pose, reason: check.reason ?? 'precondition-invalidated' };
+          validatedWorld = observation.worldRevision;
+        }
 
         if (stepLanded(step, pose)) {
           // Stop input and verify a stable, supported landing before claiming the edge.
@@ -739,6 +783,7 @@ export class MotionController {
     if (this.reached(pose, target, tolerance, support) && !this.correctionIssue(observation, target)) return { outcome: 'confirmed', pose };
 
     const motor = this.motorFor(request, sample => this.correctionIssue(sample, target));
+    const movement = new MovementWindow(this.clock.now(), pose);
     let issued = false;
     let lastSign: { x: number; z: number } | undefined;
     try {
@@ -788,6 +833,12 @@ export class MotionController {
         observation = read.observation; pose = observation.pose;
         const issue = this.observationIssue(observation);
         if (issue) return { outcome: 'partial', pose, reason: issue };
+        if (movement.stalled(this.clock.now(), pose)) {
+          // There is no alternative graph edge inside the target cell.
+          await this.releaseInput();
+          issued = false;
+          return { outcome: 'partial', pose, reason: 'no-progress' };
+        }
         support = observationSupport(observation);
         if (support === 'unknown') return { outcome: 'partial', pose, reason: 'support-unknown' };
         if (support === 'unsupported') return { outcome: 'partial', pose, reason: 'support-unsupported' };
@@ -810,6 +861,7 @@ export class MotionController {
     const pose = sample.pose;
     const world = worldFromObservation(sample);
     const center = targetCenter(target);
+    if (world.support(target).status !== 'blocked') return 'settle-support-unavailable';
     const clearance = world.queryAabb({
       minX: Math.min(center.x, pose.x) - BODY_HALF_WIDTH, maxX: Math.max(center.x, pose.x) + BODY_HALF_WIDTH,
       minY: pose.y, maxY: pose.y + BODY_HEIGHT,
@@ -876,7 +928,7 @@ export class MotionController {
     // Orientation/pose deviations are controller issues; only transitions whose
     // world preconditions or observed progress failed are worth avoiding during
     // the local replan window.
-    const avoid = /precondition|clearance|support|landing|no-progress|stall/.test(reason);
+    const avoid = !reason.startsWith('unknown-') && /precondition|clearance|support|landing|no-progress|stall/.test(reason);
     const failure = this.progress.noteFailure(step.edge.edgeId, reason, 2_000, avoid);
     void preconditionKeys(step);
     return failure;

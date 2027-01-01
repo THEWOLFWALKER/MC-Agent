@@ -109,6 +109,23 @@ export function poseDistance(a: Pose3D, b: Pose3D): number {
   return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2);
 }
 
+/** One continuous movement attempt, sampled on the controller's monotonic clock.
+ * Keep the nearest sample at or before the window boundary, not a tick count
+ * or accumulated travel (jitter in place is not progress). */
+export class MovementWindow {
+  private readonly samples: { at: number; pose: Pose3D }[];
+
+  constructor(at: number, pose: Pose3D) { this.samples = [{ at, pose }]; }
+
+  stalled(at: number, pose: Pose3D): boolean {
+    const cutoff = at - 2_000;
+    while (this.samples.length > 1 && this.samples[1]!.at <= cutoff) this.samples.shift();
+    const start = this.samples[0]!;
+    this.samples.push({ at, pose });
+    return start.at <= cutoff && poseDistance(start.pose, pose) < 0.1 - Number.EPSILON;
+  }
+}
+
 export function stepTarget(step: RouteStep): Pose3D {
   return centerOf(step.edge.to);
 }
