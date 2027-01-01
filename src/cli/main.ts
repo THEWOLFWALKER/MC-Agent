@@ -1094,8 +1094,47 @@ async function syntheticCommand(args: string[]) {
   }
 }
 
+async function playerCheck(args: string[]) {
+  const fields = new Map<string, string>();
+  const report = (reason: import('../launcher/player-readiness.js').PlayerReadinessReason) => {
+    if (reason !== 'local-checks-passed') process.exitCode = 2;
+    console.log(JSON.stringify({ scope: 'offline-only', launchAuthorized: false, reason }));
+  };
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i], value = args[i + 1];
+    if (!['--root', '--state', '--target-port', '--api-key-file'].includes(flag) || fields.has(flag)
+      || !value || (flag !== '--target-port' && !value.startsWith('/'))) return report('invalid-options');
+    fields.set(flag, value);
+  }
+  const port = fields.get('--target-port') ?? '';
+  if (!fields.has('--root') || !fields.has('--state') || !/^[1-9]\d{3,4}$/.test(port)
+    || Number(port) < 1024 || Number(port) > 65535) return report('invalid-options');
+  try {
+    const { playerReadiness } = await import('../launcher/player-readiness.js');
+    const check = playerReadiness({ root: fields.get('--root'), state: fields.get('--state'), port: Number(port),
+      ...(fields.has('--api-key-file') ? { apiKeyFile: fields.get('--api-key-file') } : {}) });
+    return report(check.reason);
+  } catch { return report('unknown'); }
+}
+
 export function main(argv = process.argv) {
   const args = argv.slice(2);
+  // Never route malformed check arguments through Commander's value-echoing diagnostics.
+  if (args[0] === 'player-check') return playerCheck(args.slice(1));
+  // A bare global flag can swallow the command and otherwise start the default demo.
+  // Stop at another actual command: its values are not diagnostic requests.
+  let swallowed = false;
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (token === 'player-check') return playerCheck([]);
+    if (token === '--profile' || token === '--db') {
+      if (args[++i] === 'player-check') swallowed = true;
+    } else if (!token.startsWith('-')) {
+      swallowed = false;
+      break;
+    } else if (swallowed && token !== '--' && !/^--(?:profile|db)=/.test(token)) return playerCheck([]);
+  }
+  if (swallowed) return playerCheck([]);
   if (args.includes('synthetic') && args.includes('model-readonly')) {
     // Ignore global option values only for command identification. Strict validation
     // still receives every original token, including malformed leading flags.
@@ -1146,6 +1185,7 @@ export function main(argv = process.argv) {
     if (!serve || !seen.has('--player-commission')) return fail();
   }
   const program = new Command();
+  program.addHelpText('after', '\nLocal diagnostic: player-check --root <path> --state <path> --target-port <port> [--api-key-file <path>] (offline only)');
   program.name('minecraft-agent').option('--profile <profile>', 'profile', 'simulated').option('--db <path>', 'SQLite path');
   program.command('demo').option('--db <path>').option('--scenario <scenario>').action((options) => { void runDemo(options.db, options.scenario); });
   program.command('player-setup').description('Local player wizard for a trusted installation; does not join on launch')
