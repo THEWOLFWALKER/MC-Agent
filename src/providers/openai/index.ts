@@ -32,6 +32,15 @@ function normalizeTransportError(error: unknown): unknown {
     : error;
 }
 
+// Only local, completed single-use responses can identify a decoding boundary.
+// Never attach metadata to an exception or inspect an upstream thrown value.
+type DecodeBoundary = 'empty' | 'utf8' | 'json';
+const decodeFailures = new WeakMap<object, { owner: FetchTransport; boundary: DecodeBoundary }>();
+export function decodeBoundary(transport: FetchTransport, error: unknown) {
+  const failure = typeof error === 'object' && error !== null ? decodeFailures.get(error) : undefined;
+  return failure?.owner === transport ? failure.boundary : undefined;
+}
+
 export class FetchTransport implements HttpTransport {
   constructor(private readonly options: { allowModelNetwork?: boolean; now?: () => number; maxResponseBytes?: number; onResponseBytes?: (bytes: number) => void; singleUseBody?: true } = {}) {}
   private assertNetworkAllowed() { if (!this.options.allowModelNetwork) throw new ProviderError('model-network-disabled', undefined, undefined, false); }
@@ -82,8 +91,19 @@ export class FetchTransport implements HttpTransport {
       throw normalizeTransportError(error);
     } finally { reader.releaseLock(); }
     this.options.onResponseBytes?.(bytes);
-    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))) as unknown; }
-    catch { throw new ProviderError('provider-invalid-response'); }
+    let boundary: DecodeBoundary | undefined;
+    try {
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      const buffer = Buffer.concat(chunks);
+      boundary = 'utf8';
+      const text = decoder.decode(buffer);
+      boundary = bytes === 0 ? 'empty' : 'json';
+      return JSON.parse(text) as unknown;
+    } catch {
+      const error = new ProviderError('provider-invalid-response');
+      if (boundary && this.options.singleUseBody === true) decodeFailures.set(error, { owner: this, boundary });
+      throw error;
+    }
   }
   async post(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal) {
     const r = await this.request(url, body, headers, signal);

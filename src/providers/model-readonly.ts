@@ -6,9 +6,9 @@ import { OBSERVATION_MAX_AGE_MS } from '../motor/observation-authority.js';
 import { assertSyntheticWirePair, runSyntheticSession, type SyntheticResult, type SyntheticScenario } from '../agent/synthetic-qa.js';
 import { isDeepStrictEqual } from 'node:util';
 import { expectedPlayerWire, validPlayerCall } from './player-readonly.js';
-import { commissionBody, commissionDecision } from './player-commission.js';
+import { commissionBody, commissionDecision, decisionBoundary } from './player-commission.js';
 import type { ModelProvider, ToolCall } from './scripted/index.js';
-import { FetchTransport, OpenAIProvider } from './openai/index.js';
+import { decodeBoundary, FetchTransport, OpenAIProvider } from './openai/index.js';
 import { parseToolArguments, ProviderRequestRunner, validateResponseStop, type HttpTransport } from './shared.js';
 
 export const READONLY_PROVIDER = Object.freeze({ provider: 'openai', model: 'deepseek-v4.1-flash-1214', baseUrl: 'https://laneai.dev/v1' } as const);
@@ -321,6 +321,13 @@ export function validatePlayerReadonly(config: ReadonlyModelOptions): void {
 
 type CommissionFailure = 'preflight' | 'transport-unconfirmed' | 'response-invalid' | 'revoked';
 const commissionFailures = new WeakMap<object, CommissionFailure>();
+type ResponseBoundary = 'empty' | 'utf8' | 'json' | 'envelope' | 'choice' | 'semantic';
+const responseBoundaries = new WeakMap<object, ResponseBoundary>();
+
+/** @internal Offline assertions only. Never forward to status, logs, or receipts. */
+export function commissionStageForTest(error: unknown): ResponseBoundary | undefined {
+  return typeof error === 'object' && error !== null ? responseBoundaries.get(error) : undefined;
+}
 
 /** Only local wrapper identity carries a checkpoint. Never inspect a thrown value. */
 export function commissionFailure(error: unknown): CommissionFailure | undefined {
@@ -331,6 +338,8 @@ export function commissionFailure(error: unknown): CommissionFailure | undefined
 export async function proposeDirtGain(config: ReadonlyModelOptions, question: string, authorized: () => boolean,
   signal: AbortSignal): Promise<'proposed' | 'declined'> {
   let stage: CommissionFailure | undefined = 'preflight';
+  let boundary: ResponseBoundary | undefined;
+  let decoding: FetchTransport | undefined;
   const checkpoint = (): CommissionFailure | undefined => {
     if (stage === 'transport-unconfirmed' || stage === 'response-invalid') {
       try { if (signal.aborted) return 'revoked'; } catch { return undefined; }
@@ -355,20 +364,30 @@ export async function proposeDirtGain(config: ReadonlyModelOptions, question: st
         throw new Error('revoked');
       }
     };
+    decoding = transport;
     const raw = await runner.run(async active => {
       const key = playerCredential(config);
       check(); // credential and TLS validation may have consumed the remaining authorization
       stage = 'transport-unconfirmed';
       return transport.post(`${baseUrl}/chat/completions`, body, { authorization: `Bearer ${key}` }, active);
     }, signal);
-    syntheticEnvelope.parse(raw); // fixed model, usage consistency, exactly one assistant and no provider error
-    const result = commissionDecision(raw);
+    decoding = undefined;
+    const envelope = syntheticEnvelope.safeParse(raw);
+    if (!envelope.success) { boundary = 'envelope'; throw envelope.error; }
+    // Validate the original, not Zod's stripped envelope.
+    let result: 'proposed' | 'declined';
+    try { result = commissionDecision(raw); }
+    catch (error) { boundary = decisionBoundary(error); throw error; }
     check();
     return result;
-  } catch {
+  } catch (cause) {
     const error = new Error('commission-provider-failed');
     const reason = checkpoint();
     if (reason) commissionFailures.set(error, reason);
+    if (reason === 'response-invalid') {
+      const failed = decoding ? decodeBoundary(decoding, cause) : boundary;
+      if (failed) responseBoundaries.set(error, failed);
+    }
     throw error;
   }
 }
