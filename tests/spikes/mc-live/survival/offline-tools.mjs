@@ -7,10 +7,10 @@ import {planMenu,transact} from './tool-menu.mjs';
 const root=process.argv[2];await inspect(root);const req=createRequire(root+'/package.json');
 const registry=req('prismarine-registry')('26.1'),Item=req('prismarine-item')(registry),windows=req('prismarine-windows')(registry);
 const serializer=req('minecraft-protocol').createSerializer({state:'play',isServer:false,version:'26.1'});
-for(const [kind,rows] of [['boards',[[9,333,1],[36,134,2]]],['boards',[[9,333,1],[10,36,4],[36,134,1]]],['sticks',[[9,333,1],[10,36,8]]],['equipTable',[[9,333,1],[10,36,6],[11,947,4]]],['wood',[[11,36,6],[12,947,4]]],['stone',[[11,36,3],[12,947,2],[37,914,1],[38,35,3]]]]){
+for(const [kind,rows] of [['furnace',[[11,35,12],[37,914,1],[40,924,1]]],['iron',[[11,905,3],[12,947,2]]],['boards',[[9,333,1],[36,134,2]]],['boards',[[9,333,1],[10,36,4],[36,134,1]]],['sticks',[[9,333,1],[10,36,8]]],['equipTable',[[9,333,1],[10,36,6],[11,947,4]]],['wood',[[11,36,6],[12,947,4]]],['stone',[[11,36,3],[12,947,2],[37,914,1],[38,35,3]]]]){
   const client=new EventEmitter();const bot=Object.assign(new EventEmitter(),{registry,supportFeature:registry.supportFeature,version:'26.1',_client:client,QUICK_BAR_START:36});
   req('mineflayer/lib/plugins/inventory')(bot,{});
-  if(['wood','stone'].includes(kind))bot.currentWindow=windows.createWindow(1,'minecraft:crafting','craft');
+  if(['furnace','iron','wood','stone'].includes(kind))bot.currentWindow=windows.createWindow(1,'minecraft:crafting','craft');
   const w=bot.currentWindow??bot.inventory;let stateId=1;
   function rx(name,p){client.emit('packet',p,{name});client.emit(name,p);}
   const items=w.slots.map(()=>Item.toNotch(null));for(const [k,id,n] of rows)items[k]=Item.toNotch(new Item(id,n));

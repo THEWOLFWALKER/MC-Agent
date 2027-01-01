@@ -4,6 +4,8 @@ import {requireThat as check} from './wood.mjs';
 // Each plan makes a single result using ordinary left/right clicks, never
 // shift-click, drag, number-swap, recipe-book autofill or local result injection.
 const recipes={boards:[[[134,[1]]],[36,4]],sticks:[[[36,[1,3]]],[947,4]],
+  furnace:[[[35,[1,2,3,4,6,7,8,9]]],[335,1]],iron:[[[905,[1,2,3]],[947,[5,8]]],[934,1]],
+  coalTorch:[[[897,[1]],[947,[3]]],[323,4]],charTorch:[[[898,[1]],[947,[3]]],[323,4]],
   wood:[[[36,[1,2,3]],[947,[5,8]]],[914,1]],stone:[[[35,[1,2,3]],[947,[5,8]]],[924,1]]};
 const same=(v,a)=>a?v?.type===a[0]&&v.count===a[1]:!v;
 const pair=(id,n)=>n?[id,n]:null;
@@ -14,13 +16,13 @@ export function summary(w){
     const v=w.slots[k];if(!v)continue;
     const s=k-w.inventoryStart+9;
     const row={slot:s>=36?s-36:s,item:v.name,count:v.count};
-    if([914,924].includes(v.type))row.damage=v.durabilityUsed??0;
+    if([914,924,934].includes(v.type))row.damage=v.durabilityUsed??0;
     a.push(row);
   }
   return a.sort((a,b)=>a.slot-b.slot);
 }
 export function planMenu(w,kind){
-  const table=kind==='wood'||kind==='stone';
+  const table=['wood','stone','furnace','iron'].includes(kind);
   check(intact(w)&&w.type===(table?'minecraft:crafting':'minecraft:inventory')&&w.inventoryStart===(table?10:9),'wrong-menu');
   const hot=w.inventoryStart+27,slots=w.slots.map(v=>v?[v.type,v.count]:null),steps=[];
   const pick=f=>slots.findIndex((s,k)=>k>=w.inventoryStart&&k<w.inventoryEnd&&f(s,k));
