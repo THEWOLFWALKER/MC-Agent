@@ -98,11 +98,22 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
     const controller = new AbortController();
     reading.current = controller;
     clear(); show({ state: 'checking' });
+    // Only the record GET: the original tab may hold the sole fixed grant.
+    // Release the read even if the transport never settles after abort.
+    const expire = () => {
+      if (reading.current !== controller) return;
+      reading.current = undefined;
+      show({ state: 'unknown' });
+      controller.abort();
+    };
+    const started = performance.now();
+    const timer = window.setTimeout(expire, 4000);
     try {
       const expected = sent.current?.scope === scope ? sent.current : undefined;
       const phase = expected && (expected.plan ? 'approval' : 'proposal');
       const record = commissionRecord(await api.commission(controller.signal), expected?.requestId, phase, fixed);
       if (controller.signal.aborted) return;
+      if (performance.now() - started >= 4000) return expire();
       const mismatch = expected && record && (expected.plan
         ? record.state === 'declined' || record.state === 'no-target' || (record.plan && expected.plan !== fingerprint(record.plan))
         : record.state === 'observed');
@@ -111,7 +122,10 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
       if (controller.signal.aborted) return;
       if (forbidden(error)) reject(true);
       show({ state: 'unknown' });
-    } finally { if (reading.current === controller) reading.current = undefined; }
+    } finally {
+      window.clearTimeout(timer);
+      if (reading.current === controller) reading.current = undefined;
+    }
   }, [scope, clear, fixed]);
   useLayoutEffect(() => { lastConfig.current = config; }, [config]);
   useLayoutEffect(() => {

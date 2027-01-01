@@ -151,6 +151,45 @@ test('lost approval reply only checks stored status, never retries or cancels', 
   expect(f.posts.map(p => p.path)).toEqual(['/propose', '/approve']);
 });
 
+test('a timed out read cannot overwrite a newer result even if the old transport ignores abort', async ({ flow: f, page }) => {
+  f.state.drop = true;
+  await f.start(); await f.consent.check(); await f.approve.click();
+  const check = f.panel.getByRole('button', { name: 'Check result' });
+  await check.waitFor();
+  await page.evaluate(path => {
+    const original = window.fetch;
+    window.fetch = async (url, init) => {
+      if (String(url) !== path) return original(url, init);
+      window.fetch = original;
+      const stale = await original(url, { ...init, signal: undefined });
+      await new Promise<void>(resolve => window.addEventListener('release-stale-read', () => resolve(), { once: true }));
+      const read = stale.json.bind(stale);
+      stale.json = async () => {
+        const body = await read();
+        document.documentElement.dataset.stale = 'returned';
+        return body;
+      };
+      return stale;
+    };
+  }, root);
+  const observed = f.state.record;
+  f.state.record = { state: 'ready' };
+  await check.click();
+  await expect(check).toBeHidden();
+  await expect(check).toBeVisible({ timeout: 6500 });
+  expect(f.state.reads).toBe(2);
+  f.state.record = observed;
+  await check.click();
+  await expect(f.panel).toContainText(/not independently verified/i);
+  await page.evaluate(() => window.dispatchEvent(new Event('release-stale-read')));
+  await expect(page.locator('html')).toHaveAttribute('data-stale', 'returned');
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await expect(f.panel).toContainText(/not independently verified/i);
+  await expect(f.consent).toHaveCount(0);
+  expect(f.state.reads).toBe(3);
+  expect(f.posts.map(p => p.path)).toEqual(['/propose', '/approve']);
+});
+
 test('one step down explicitly warns about the drop and return jump', async ({ flow: f }) => {
   f.state.plan = { ...plan, stand: { ...plan.stand, y: 63 } };
   await f.start();
