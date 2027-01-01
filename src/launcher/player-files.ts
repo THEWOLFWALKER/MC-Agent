@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { Selection } from './player-contract.js';
-import { assertCommissionMarker } from '../persistence/player-commission.js';
+import { assertCommissionMarker, stoppedCommissionState } from '../persistence/player-commission.js';
 
 type Options = { root: string; state: string; port: number; apiKeyFile?: string };
 const selection = z.object({ version: z.literal('26.1'), auth: z.literal('offline'), port: z.number().int().min(1024).max(65535),
@@ -80,13 +80,18 @@ function create(path: string, contents: string) {
 }
 // A readonly SQLite connection can still create -wal/-shm. After a confirmed
 // shutdown and with no sidecars, inspect only a bounded, private memory copy.
-function checkStopped(bytes: Buffer, saved: Selection) {
+function inspectImage<T>(bytes: Buffer, inspect: (db: Database.Database) => T): T {
   check(bytes.length >= 100 && bytes.subarray(0, 16).toString() === 'SQLite format 3\0' && bytes[18] === 2 && bytes[19] === 2);
   const image = Buffer.from(bytes);
   image[18] = image[19] = 1; // deserialized databases cannot run WAL
   const db = new Database(image, { readonly: true });
   try {
     check(db.pragma('quick_check', { simple: true }) === 'ok');
+    return inspect(db);
+  } finally { db.close(); }
+}
+function checkStopped(bytes: Buffer, saved: Selection) {
+  inspectImage(bytes, db => {
     check(db.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all().join(',') === '1,2,3,4,5,6,7,8,9');
     check(db.prepare('SELECT status FROM runtime_control_interlock WHERE id=1').pluck().get() === 'clean');
     const rows = db.prepare<[], { key: unknown; value: unknown }>(
@@ -97,7 +102,87 @@ function checkStopped(bytes: Buffer, saved: Selection) {
         accountId: saved.username, worldGenerationId: saved.world, dimensionId: 'minecraft:overworld' },
       saved.mode === 'fixed' ? 'fixed' : undefined);
     } else check(!rows.length);
-  } finally { db.close(); }
+  });
+}
+
+function profileBytes(root: string, port: number, s: Selection) {
+  return JSON.stringify({ profile: 'minecraft-26.1-candidate', targetHost: '127.0.0.1', targetPort: port,
+    allowMinecraftUpstream: true, allowModelNetwork: s.mode === 'questions' || s.mode === 'commission', candidate: {
+      root, username: s.username, world: s.world, maxDigs: commissioned(s.mode) ? 1 : 0,
+      ...(commissioned(s.mode) && { materials: ['dirt', 'grass_block'], allowApproach: s.approach }) } });
+}
+
+const generation = (s: BigIntStats) => [s.dev, s.ino, s.mode, s.uid, s.nlink, s.size, s.ctimeNs, s.mtimeNs].join(':');
+const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+// Hold the private directory open throughout: a rename must not redirect a later
+// read to a different directory, even if the original name is restored afterwards.
+// These are snapshot checks, not a lease: transient activity that leaves all bytes,
+// identities and filesystem timestamps unchanged between checks cannot be excluded.
+export function stoppedPlayerCommission(root: string, state: string, port: number):
+  'unclaimed' | 'unknown' | 'observed' | 'declined' | 'no-target' {
+  const descriptors: number[] = [];
+  try {
+    check(arguments.length === 3 && process.platform === 'linux' && process.versions.node.startsWith('22.'));
+    check(Number.isInteger(port) && port >= 1024 && port <= 65535);
+    check(root === resolve(root) && root !== '/' && !root.includes('\0') && root !== state &&
+      !root.startsWith(state + '/') && !state.startsWith(root + '/'));
+    directories(state, true);
+    const initial = lstatSync(state, { bigint: true });
+    check(initial.isDirectory() && Number(initial.uid) === uid && (initial.mode & 0o7777n) === 0o700n);
+    const dir = openSync(state, readFlags | constants.O_DIRECTORY);
+    descriptors.push(dir);
+    const anchor = `/proc/self/fd/${dir}`;
+    function verifyDirectory() {
+      directories(state, true);
+      check(generation(fstatSync(dir, { bigint: true })) === generation(initial));
+      check(readdirSync(anchor).sort().join('/') === 'player.sqlite/profile.json/stopped.json');
+      check(generation(lstatSync(state, { bigint: true })) === generation(initial));
+    }
+    verifyDirectory();
+    function pin(name: string, limit: number) {
+      const path = join(anchor, name), info = lstatSync(path, { bigint: true });
+      check(info.isFile() && info.nlink === 1n && Number(info.uid) === uid && (info.mode & 0o7777n) === 0o600n &&
+        info.size > 0n && info.size <= BigInt(limit));
+      const fd = openSync(path, readFlags);
+      descriptors.push(fd);
+      function verify() {
+        check(generation(fstatSync(fd, { bigint: true })) === generation(info));
+        check(generation(lstatSync(path, { bigint: true })) === generation(info));
+      }
+      verify();
+      function read(expected?: Buffer) {
+        verify();
+        const size = Number(info.size), data = Buffer.alloc(expected ? Math.min(size, 65536) : size);
+        for (let offset = 0; offset < size;) {
+          const n = readSync(fd, data, expected ? 0 : offset, Math.min(data.length, size - offset), offset);
+          check(n > 0);
+          if (expected) check(data.subarray(0, n).equals(expected.subarray(offset, offset + n)));
+          offset += n;
+        }
+        verify();
+        return expected ?? data;
+      }
+      return { info, read };
+    }
+    const receipt = pin('stopped.json', 4096), config = pin('profile.json', 16384), store = pin('player.sqlite', 64 * 1024 * 1024);
+    verifyDirectory();
+    const raw = receipt.read();
+    const row = cleanRecord.parse(JSON.parse(raw.toString('utf8')));
+    const saved = row.saved;
+    check(raw.equals(Buffer.from(JSON.stringify(row))) && commissioned(saved.mode) && saved.port === port);
+    const profile = config.read();
+    check(profile.equals(Buffer.from(profileBytes(root, port, saved))));
+    const data = store.read();
+    check(row.database === sha(`${store.info.dev}:${store.info.ino}:${sha(data)}`));
+    const result = inspectImage(data, db => stoppedCommissionState(db, {
+      serverProfileId: 'minecraft-26.1-candidate', accountId: saved.username,
+      worldGenerationId: saved.world, dimensionId: 'minecraft:overworld',
+    }, saved.mode === 'fixed' ? 'fixed' : undefined));
+    store.read(data); config.read(profile); receipt.read(raw); verifyDirectory();
+    return result;
+  } catch { throw Error('player-setup-unavailable'); }
+  finally { for (const fd of descriptors.reverse()) closeSync(fd); }
 }
 
 export function openPlayerFiles(options: Options, inventoryOnly?: true) {
@@ -137,10 +222,7 @@ export function openPlayerFiles(options: Options, inventoryOnly?: true) {
     return value;
   }
   function profile(s: Selection) {
-    return JSON.stringify({ profile: 'minecraft-26.1-candidate', targetHost: '127.0.0.1', targetPort: port,
-      allowMinecraftUpstream: true, allowModelNetwork: s.mode === 'questions' || s.mode === 'commission', candidate: {
-        root, username: s.username, world: s.world, maxDigs: commissioned(s.mode) ? 1 : 0,
-        ...(commissioned(s.mode) && { materials: ['dirt', 'grass_block'], allowApproach: s.approach }) } });
+    return profileBytes(root, port, s);
   }
   function database(stopped?: Selection) {
     const info = fileInfo(db, 64 * 1024 * 1024);

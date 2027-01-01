@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
+import Database from 'better-sqlite3';
 import { z } from 'zod';
 import { canonicalJson, canonicalScopeKey, resolveStableScope, StableScopeSchema, type StableScope } from '../contracts/context.js';
 import type { BodyContext } from '../contracts/index.js';
@@ -50,10 +51,10 @@ function identity(context: BodyContext | StableScope, mode?: 'fixed') {
 
 // A dedicated DB is always born on v9. Compare its full DDL (including indexes,
 // constraints and absence of triggers) against a pristine store, never migrate it here.
-const schema = (store: SQLiteStore) => JSON.stringify(store.db.prepare(
+const schema = (store: Pick<SQLiteStore, 'db'>) => JSON.stringify(store.db.prepare(
   `SELECT type,name,sql FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name`).all());
 let pristine: string | undefined;
-function verifySchema(store: SQLiteStore) {
+function verifySchema(store: Pick<SQLiteStore, 'db'>) {
   if (!pristine) {
     const reference = new SQLiteStore();
     try { pristine = schema(reference); } finally { reference.close(); }
@@ -78,11 +79,36 @@ function parseMarker(key: unknown, value: unknown, binding: ReturnType<typeof id
 export function assertCommissionMarker(key: unknown, value: unknown, scope: StableScope, mode?: 'fixed'): void {
   parseMarker(key, value, identity(StableScopeSchema.strict().parse(scope), mode));
 }
-function load(store: SQLiteStore, binding: ReturnType<typeof identity>) {
+function load(store: Pick<SQLiteStore, 'db'>, binding: ReturnType<typeof identity>) {
   const rows = store.db.prepare(markers).all() as Array<{ key: unknown; value: unknown }>;
   requireValid(rows.length === 1);
   return parseMarker(rows[0].key, rows[0].value, binding);
 }
+
+/** Classify only the caller's detached snapshot. No paths, migration, ownership or resume capability. */
+export function stoppedCommissionState(db: Database.Database, scope: StableScope, mode?: 'fixed'): 'unclaimed' | Terminal {
+  try {
+    requireValid(db instanceof Database && db.open && db.memory && db.readonly && db.name === ':memory:' && !db.inTransaction);
+    const binding = identity(StableScopeSchema.strict().parse(scope), mode);
+    const attached = db.pragma('database_list') as Array<{ name: string; file: string }>;
+    // SQLite can register its empty temp schema when first queried (including by verifySchema).
+    requireValid(attached.some(r => r.name === 'main') && attached.every(r => !r.file && (r.name === 'main' || r.name === 'temp')));
+    verifySchema({ db });
+    requireValid(db.pragma('main.integrity_check(1)', { simple: true }) === 'ok');
+    requireValid(!db.prepare('PRAGMA main.foreign_key_check').get());
+    requireValid(!db.prepare('SELECT 1 FROM main.goals LIMIT 1').get());
+    const locks = db.prepare(`SELECT updated_at FROM main.runtime_control_interlock
+      WHERE id=1 AND status='clean' AND child_identity_json IS NULL AND helper_identity_json IS NULL AND reason IS NULL`).pluck().all();
+    requireValid(locks.length === 1 && typeof locks[0] === 'string' && new Date(locks[0]).toISOString() === locks[0]);
+    const { data } = load({ db }, binding);
+    switch (data.state) {
+      case 'ready': return 'unclaimed';
+      case 'declined': case 'observed': case 'no-target': return data.state;
+      default: return 'unknown';
+    }
+  } catch { throw new Error('commission-unavailable'); }
+}
+
 export function assertOrdinaryDatabase(path: string): void {
   const store = new SQLiteStore(path, { readonly: true });
   try { requireValid(!hasCommissionMarker(store)); } finally { store.close(); }

@@ -45,17 +45,22 @@ it.runIf(process.platform==='linux' && process.env.PLAYER_COMMISSION_BROWSER==='
       await page.getByLabel('配对码',{exact:true}).fill('a'.repeat(40));
       await page.getByRole('dialog').getByRole('button').click();
       const panel=page.getByRole('region',{name:'固定目标 · 非模型'});
+      await page.getByRole('button',{name:'更新状态（不重载）',exact:true}).waitFor();
+      const warning=page.getByText(/整页刷新.*即使未使用/).first();
+      await warning.waitFor();
       await panel.getByRole('checkbox').check();
       await panel.getByRole('button',{name:'预览固定目标'}).click();
       if(endpoint==='approve') {
         const approve=panel.getByRole('button',{name:'授权一次'});
         await approve.waitFor();
         expect(await approve.isDisabled()).toBe(true);
+        expect(await warning.isVisible()).toBe(true);
         expect(f.wire).not.toHaveBeenCalled();
         await panel.getByRole('checkbox').check();
         await approve.click();
       }
       await panel.getByRole('status').filter({hasText:'请查询委托记录，不要重复发送'}).waitFor();
+      expect(await warning.isVisible()).toBe(true);
       expect(await panel.getByRole('checkbox').count()).toBe(0);
       expect(lost).toBe(1);
       await page.close();

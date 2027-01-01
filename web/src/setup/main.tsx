@@ -32,6 +32,21 @@ const landmarkNote = t('开启不等于保存。仅在本机长期保留一个�
   'Enabling does not save a point. One foot cell is kept locally long term. This version cannot overwrite or delete it. Repeated checks may reveal location. Disable after a server, mapping or save change or reset.');
 const withoutLandmark = ({landmark, ...rest}: Selection): Selection => rest;
 
+export function RunningPlayer({child,mode,inventoryOnly,show,setShow}: {
+  child: NonNullable<SetupView['child']>; mode: Selection['mode']; inventoryOnly:boolean; show:boolean; setShow:(value:boolean)=>void;
+}) {
+  const link = <><a target="_blank" rel="noreferrer noopener" href={child.url}>{t('打开玩家页面','Open player page')}</a><p>{child.url}</p></>;
+  return <>
+    {mode === 'fixed' && <p>{t('请保留首次配对的玩家页。关闭或整页刷新会失去操作权限，即使未使用也无法恢复。请用页内“更新状态（不重载）”。重开只能查记录，查不到不代表未发送，请勿补发。要停止玩家，请点击本页顶部的“停止”。',
+      'Keep the original paired player tab open. Closing or reloading it permanently removes action permission, even if unused. Use Update status (no reload). Reopening only allows history checks. A missing record does not mean the request was not sent. Do not resend. To stop the player, select Stop above.')}</p>}
+    {!inventoryOnly && link}
+    <p>{inventoryOnly ? t('点击“显示配对码”，在玩家页手动配对，再点击“查看背包”。关闭此页不会停止玩家，请使用顶部的停止按钮。','Select Show pairing code, pair manually on the player page, then select View inventory. Closing this page does not stop the player. Use Stop above.') : t('请在新页面手动配对，查看背包或可用记录。关闭此页不会停止玩家，请使用顶部的停止按钮。','Pair manually on the new page to see inventory or available history. Closing this page does not stop the player. Use Stop above.')}</p>
+    <button aria-expanded={show} onClick={()=>setShow(!show)}>{show?t('隐藏配对码','Hide pairing code'):t('显示配对码','Show pairing code')}</button>
+    {show && <code>{child.code}</code>}
+    {inventoryOnly && link}
+  </>;
+}
+
 function Setup() {
   const session = useRef(''), sequence = useRef(0), inflight = useRef<Op>(), deadline = useRef(0);
   const optIn = useRef(false);
@@ -163,11 +178,7 @@ function Setup() {
           <p>{t('请保留状态文件，由启动器管理员检查进程和数据库。不要删除锁或重新初始化。','Preserve the state files. Ask the operator to inspect the process and database. Do not remove locks or reset.')}</p></section>}
         {!busy && !uncertain && phase==='running' && view?.child && <section>
           <p>{saved?.username} · {saved?.world} · {modes[current.mode]}</p>
-          <a target="_blank" rel="noreferrer noopener" href={view.child.url}>{t('打开玩家页面','Open player page')}</a>
-          <p>{view.child.url}</p>
-          <p>{inventoryOnly ? t('点击“显示配对码”，在玩家页手动配对，再点击“查看背包”。关闭此页不会停止玩家，请使用顶部的停止按钮。','Select Show pairing code, pair manually on the player page, then select View inventory. Closing this page does not stop the player. Use Stop above.') : t('请在新页面手动配对，查看背包或可用记录。关闭此页不会停止玩家，请使用顶部的停止按钮。','Pair manually on the new page to see inventory or available history. Closing this page does not stop the player. Use Stop above.')}</p>
-          <button aria-expanded={show} onClick={()=>setShow(!show)}>{show?t('隐藏配对码','Hide pairing code'):t('显示配对码','Show pairing code')}</button>
-          {show && <code>{view.child.code}</code>}
+          <RunningPlayer child={view.child} mode={current.mode} inventoryOnly={inventoryOnly} show={show} setShow={setShow} />
         </section>}
         {canEdit && view && <section>
           <p>{saved?t('设置已锁定。预览不会登录；重新连接需单独确认。','Settings are locked. Preview stays offline. Reconnecting requires confirmation.'):

@@ -210,6 +210,16 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
     } };
 }
 
+export const updateStatusLabel = (zh: boolean) => zh ? '更新状态（不重载）' : 'Update status (no reload)';
+
+export function FixedRecoveryNotice({zh}: {zh:boolean}) {
+  return <div className="panel notice">
+    <strong>{zh ? '请保留首次配对的玩家页。' : 'Keep the original paired player tab open.'}</strong>{' '}
+    {zh ? `关闭或整页刷新会失去操作权限，即使未使用也无法恢复。请用页内“${updateStatusLabel(zh)}”。重开只能查记录；查不到不代表未发送，请勿补发。`
+      : `Closing or reloading it permanently removes action permission, even if unused. Use ${updateStatusLabel(zh)}. Reopening only allows history checks. A missing record does not mean the request was not sent. Do not resend.`}
+  </div>;
+}
+
 export function PlayerCommission({ entry, zh }: { entry: ReturnType<typeof useCommission>; zh: boolean }) {
   const tr = (cn: string, en: string) => zh ? cn : en;
   const { fixed, view, scope, question, live, consent, historyOnly, linked } = entry;
@@ -247,6 +257,7 @@ export function PlayerCommission({ entry, zh }: { entry: ReturnType<typeof useCo
   return <section className="player-question" aria-label={title}>
     <h2>{title}</h2>
     {scope && historyOnly && <p className="notice">{tr('本页仅可查询历史记录，没有操作权限。查询不会重发委托或恢复授权。', 'Read-only history. This tab has no action permission. Checking the record will not resend the request or restore permission.')}</p>}
+    {fixed && scope && historyOnly && view.state === 'ready' && <p className="notice">{tr('暂无记录不代表请求未发送，请勿补发。', 'A missing record does not mean the request was not sent. Do not resend.')}</p>}
     {scope && !linked && ['pending', 'declined', 'no-target', 'unknown'].includes(state) && 'requestId' in view && <p className="muted">{tr('保存的历史记录，无法核实原连接代次。','Saved history. The original connection is unconfirmed.')}</p>}
     <p role="status">{label}</p>
     {(hint || entry.approvalUnconfirmed) && <p className="notice">{hint}{entry.approvalUnconfirmed || checkpoint === 'action-unconfirmed' || checkpoint === 'revoked'

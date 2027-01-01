@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -24,6 +25,19 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
   mkdirSync(state, { mode: 0o700 });
   const events = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
   const port = 12435;
+  function inspectStopped(expected?: 'observed' | 'unclaimed') {
+    const before = () => [state,...readdirSync(state).sort().map(name=>join(state,name))].map(path=>{
+      const stat=lstatSync(path,{bigint:true});
+      return [stat.ino,stat.ctimeNs,stat.mode,stat.size];
+    });
+    const files=before();
+    const result=spawnSync(process.execPath,['stopped-commission.mjs','--root',root,'--state',state,'--target-port',String(port)],
+      {env:{},encoding:'utf8',timeout:5000});
+    expect(before()).toEqual(files);
+    expect(result.status).toBe(expected?0:1);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toEqual({scope:'local-record-only',launchAuthorized:false,gameResult:'unverified',state:expected??'unavailable'});
+  }
   const selection = { version: '26.1', auth: 'offline', port, username: 'Observer', world: 'fixture', mode, approach: false };
   const apiKeyFile = mode === 'inventory' || fixed ? undefined : join(dir, 'fixture-only');
   if (apiKeyFile) writeFileSync(apiKeyFile, 'synthetic-noncredential-do-not-send', { mode: 0o600, flag: 'wx' });
@@ -262,6 +276,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
           expect(await denied.json()).toEqual(fixed && reopen ? {error:{code:'csrf-failed'}} : { state: 'rejected', code: 'setup-managed-stop-required' });
         }
         expect((await (await post('status', {})).json()).phase).toBe('running');
+        if (fixed) inspectStopped();
         expect(await (await context.request.get(api + 'status')).json()).toMatchObject({ stopping: false, context: status.context });
         expect(events()).toEqual([...previous, 'joined', ...action]);
         const stopping = wizard.waitForResponse(setup + '/setup/v1/stop', { timeout: 18_000 });
@@ -275,6 +290,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         const inode = lstatSync(join(state, 'player.sqlite')).ino;
         if (reopen) expect(inode).toBe(database);
         database = inode;
+        inspectStopped(fixed ? 'observed' : mode === 'commission' ? 'unclaimed' : undefined);
         expect(events()).toEqual([...previous, 'joined', ...action, 'quit']);
         expect(fixedWrites).toEqual(fixed && !reopen ? ['propose','approve'] : []);
         expect(requests).toEqual(op ? [`POST ${landmarkPath}${op}`] : []);

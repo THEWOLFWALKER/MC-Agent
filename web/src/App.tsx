@@ -5,7 +5,7 @@ import { InventoryView, useInventory } from './InventoryView';
 import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
 import { useLandmark } from './PlayerLandmark';
 import { PlayerReadonly, useQuestion } from './PlayerReadonly';
-import { fixedConflict, PlayerCommission, useCommission } from './PlayerCommission';
+import { fixedConflict, FixedRecoveryNotice, PlayerCommission, updateStatusLabel, useCommission } from './PlayerCommission';
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
@@ -435,6 +435,7 @@ export default function App() {
   const issue = blocked || status?.paused || sessionRecoverable || target.readOnly ? undefined : target.bodyReason;
   const mode = commissionMode ? config?.playerCommission : config?.playerReadonly;
   const fixedMode = commissionMode && fixedOnly.current;
+  const updateLabel = fixedMode ? updateStatusLabel(zh) : tr('刷新', 'Refresh');
   const modelNotice = fixedMode ? <div className="panel notice">
     {commission.fixed ? tr('固定目标 · 非模型。不会自动切换模式。','Fixed goal · No model. No automatic fallback.')
       : tr('固定目标配置不一致，已停用。','Fixed goal settings conflict. Commission disabled.')}
@@ -467,14 +468,17 @@ export default function App() {
         </div>
         <div className="app-bar-actions">
           {stream === 'open' ? <span className="stream-state">{tr('实时更新', 'live')}</span> : stream === 'error' && !gap && !blocked && <span className="stream-error">{tr('实时更新中断', 'Live updates interrupted')}</span>}
-          <button className="refresh-button" aria-label={tr('刷新', 'Refresh')} title={tr('刷新', 'Refresh')} aria-busy={refreshing} onClick={() => void refresh()} disabled={busy || refreshing}><Icon name="refresh" /></button>
+          <button className={fixedMode ? 'text-action' : 'refresh-button'} aria-label={updateLabel} title={updateLabel} aria-busy={refreshing} onClick={() => void refresh()} disabled={busy || refreshing}><Icon name="refresh" />{fixedMode && updateLabel}</button>
           {target.live && (status?.paused ? <button disabled={Boolean(actionReasons.resume) || turnPending} onClick={() => void run('resume', {})}><Icon name="play" />{tr('恢复会话', 'Resume session')}</button> :
             <button className="danger-quiet" disabled={Boolean(actionReasons.pause)} onClick={() => void run('pause', {})}><Icon name="pause" />{tr('暂停并取消执行', 'Pause and cancel active work')}</button>)}
         </div>
       </header>
       <main id="workspace" tabIndex={-1}>
+      {fixedMode && <FixedRecoveryNotice zh={zh} />}
       {managed.current && <SetupStopNotice zh={zh} />}
-      {gap && <div className="panel notice" role="status">{tr('实时更新有中断，请刷新确认当前状态。', 'Live updates were interrupted. Refresh to check the current state.')}</div>}
+      {gap && <div className="panel notice" role="status">{fixedMode
+        ? tr('实时更新有中断。请点击页内“更新状态（不重载）”，不要整页刷新。','Live updates were interrupted. Use Update status (no reload), not the browser reload button.')
+        : tr('实时更新有中断，请点击页内刷新按钮确认当前状态。', 'Live updates were interrupted. Use the in-page Refresh button to check the current state.')}</div>}
       {readError && !pairingRequired && <div className="panel error" role="alert">{tr('暂时无法读取状态，已显示的数据可能过期。', `Read failed: ${readError} Unavailable values are shown as —.`)}</div>}
       {commandError && <div className="panel error" role="alert">{tr(commandError.startsWith('The connection changed.') ? '连接已变化，目标未发送。请重新选择模型和游戏连接。' : '请求未完成。请核对连接和任务记录后再试。', `Command failed: ${commandError}`)}</div>}
       {feedback && (activeTab !== 'overview' || !feedback.endsWith(': terminal')) && <div className="panel notice" role="status">{tr('服务已返回回执，结果未确认。', `${feedback}. Check the current state below.`)}</div>}
