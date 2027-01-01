@@ -188,6 +188,12 @@ export class ActionPlanner {
     if (startSupport.status === 'unknown') return { ...base, status: 'NEEDS_OBSERVATION', reason: `unknown-start-support:${startKey}` };
     if (startSupport.status !== 'blocked') return { ...base, status: 'NO_PATH_IN_KNOWN_GRAPH', reason: `start-unsupported:${startKey}` };
 
+    // Every landing needs this clearance. Unknown cells on an unrelated
+    // frontier cannot make an observed collision at the goal traversable.
+    if (this.world.queryAabb(bodyAabb(target)).status === 'blocked') {
+      return { ...base, status: 'NO_PATH_IN_KNOWN_GRAPH', reason: `target-blocked:${targetKey}` };
+    }
+
     const open: OpenNode[] = [{ at: { ...start }, edges: [], cost: 0, priority: this.heuristic(start, target) }];
     const best = new Map<string, number>([[startKey, 0]]);
     let expanded = 0;

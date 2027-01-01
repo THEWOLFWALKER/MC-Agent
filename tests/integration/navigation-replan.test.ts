@@ -147,7 +147,7 @@ describe('P4.2 simulated navigation recovery', () => {
 
 describe('P4.2 synthetic terrain, three spawn lanes per profile', () => {
   // Five trials per case vary spawn lane and facing, not real world seeds.
-  for (const terrain of ['step', 'pit', 'wall', 'unknown'] as const) {
+  for (const terrain of ['step', 'pit', 'wall', 'unknown', 'occupied'] as const) {
     it.each([-1, 0, 1, -1, 1].map((z, i) => ({ z, yaw: i * 45 })))(`${terrain} lane $z yaw $yaw`, async ({ z, yaw }) => {
       const world = buildWorld(mcContext, { radius: 2, width: terrain === 'unknown' ? 1 : 2 });
       const f = makeFixture({ world, start: { z: z + 0.5, yaw } });
@@ -155,6 +155,7 @@ describe('P4.2 synthetic terrain, three spawn lanes per profile', () => {
       if (terrain === 'pit') world.setAir({ x: 1, y: -1, z });
       if (terrain === 'unknown') for (const lane of [-1, 0, 1]) world.setUnknown({ x: 1, y: -1, z: lane });
       const target = terrain === 'step' ? { x: 1, y: 1, z } : { ...goal, z };
+      if (terrain === 'occupied') world.setBlock(target);
       const result = await navigateBody(f.adapter, f.clock, target, {
         ...nav, onProgress: stage => {
           if (stage === 'plan' && terrain === 'wall' && world.get({ x: 1, y: 0, z }).cell === 'free') {
@@ -163,6 +164,11 @@ describe('P4.2 synthetic terrain, three spawn lanes per profile', () => {
         },
       });
       expect(f.body.ownerToken).toBeUndefined();
+      if (terrain === 'occupied') {
+        expect(result).toMatchObject({ outcome: 'failed', reasonCode: 'plan:NO_PATH_IN_KNOWN_GRAPH', replans: 0 });
+        expect(f.sink).toHaveLength(0);
+        return;
+      }
       if (terrain === 'unknown') {
         expect(result).toMatchObject({ outcome: 'partial', reasonCode: 'plan:NEEDS_OBSERVATION', replans: 0 });
         expect(f.sink).toHaveLength(0);
@@ -175,6 +181,32 @@ describe('P4.2 synthetic terrain, three spawn lanes per profile', () => {
       if (terrain === 'wall') expect(result.replans).toBe(1);
     });
   }
+
+  it('distinguishes observed head collision from missing clearance and honors interruption', async () => {
+    const { world } = makeFixture();
+    const start = { x: 0, y: 0, z: 0 }, head = { ...goal, y: 1 };
+    const planner = new ActionPlanner(world);
+    world.setBlock(head);
+    expect(planner.plan(start, goal)).toMatchObject({ status: 'NO_PATH_IN_KNOWN_GRAPH', reason: 'target-blocked:2,0,0', expanded: 0, edges: [] });
+    expect(new ActionPlanner(world, 0).plan(start, goal).status).toBe('NO_PATH_IN_KNOWN_GRAPH');
+    expect(await planner.planRouteAsync(start, goal, { deadline: 0, now: () => 0 })).toMatchObject({ status: 'BUDGET_EXHAUSTED' });
+    expect(await planner.planRouteAsync(start, goal, { signal: AbortSignal.abort() })).toMatchObject({ status: 'CANCELED' });
+    world.setUnknown(goal); // An inconclusive clearance query is not a collision.
+    expect(planner.plan(start, goal).status).toBe('NEEDS_OBSERVATION');
+    world.setAir(goal);
+    world.setBlock(head, 'upper_slab');
+    expect(planner.plan(start, goal).status).toBe('NO_PATH_IN_KNOWN_GRAPH');
+    world.setUnsupported(head);
+    const unsupported = planner.plan(start, goal);
+    expect(unsupported.reason).not.toMatch(/^target-blocked/);
+    expect(unsupported.status).not.toBe('COMPLETE');
+    expect(unsupported.edges).toEqual([]);
+    world.setUnknown(head);
+    expect(planner.plan(start, goal).status).toBe('NEEDS_OBSERVATION');
+    world.setAir(head);
+    expect(planner.plan(start, goal).status).toBe('COMPLETE');
+    expect(new ActionPlanner(world, 0).plan(start, goal).status).toBe('BUDGET_EXHAUSTED');
+  });
 
   it.each(['PARTIAL', 'BUDGET_EXHAUSTED', 'NO_PATH_IN_KNOWN_GRAPH'] as const)('does not execute %s', async status => {
     const f = makeFixture();
