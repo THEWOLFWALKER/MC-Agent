@@ -1,6 +1,13 @@
 import { quantity, singleGain, requireFact as check, type StackList } from './inventory.js';
 
 type Point = { x: number; y: number; z: number };
+export function aimDirection<T extends { norm(): number }>(delta: { unit(): T }): T { return delta.unit(); }
+export function adjacentExposure(feet: Point, target: Point, clear: (via: Point) => boolean) {
+  const dx = Math.abs(target.x-feet.x), dz = Math.abs(target.z-feet.z), dy = target.y-feet.y;
+  if (dy < 0 || dy > 1) return false;
+  if (dx+dz === 1) return true;
+  return dy === 0 && dx === 1 && dz === 1 && (clear({ ...feet, x: target.x }) || clear({ ...feet, z: target.z }));
+}
 export function expectedDrop(block?: string) {
   if (block === 'grass_block' || block === 'dirt') return 'dirt';
   return block && /^[a-z_]+_log$/.test(block) ? block : undefined;

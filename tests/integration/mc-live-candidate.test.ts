@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeOwnershipLock } from '../../src/execution/ownership.js';
 import { createControlServer } from '../../src/server/index.js';
-import { DropEvidence, expectedDrop, selectTarget } from '../../src/adapters/minecraft/harvest.js';
+import { DropEvidence, expectedDrop, selectTarget, aimDirection, adjacentExposure } from '../../src/adapters/minecraft/harvest.js';
+import { createRequire } from 'node:module';
 import { parseProfileConfig } from '../../src/config/profile.js';
 import { createRuntime, createMinecraftRuntime } from '../../src/execution/factory.js';
 import { FakeClientBridge } from '../../src/bridge/fake/index.js';
@@ -77,6 +78,21 @@ it('replans over reachable terrain and skips an already satisfied material floor
   expect(selectTarget([two, { ...one, reachable: false }], 'grass_block', [], 1)).toBe(two);
   expect(selectTarget([two], 'grass_block', [{ item: 'dirt', slot: 12, count: 1 }], 1)).toBeUndefined();
   expect(selectTarget([one], 'oak_log', [], 1)).toBeUndefined();
+});
+it('excludes support and inaccessible diagonals before raycasting', () => {
+  const pose = {x:0, y:1, z:0};
+  expect(adjacentExposure(pose, { ...pose, y:0 }, () => true)).toBe(false);
+  expect(adjacentExposure(pose, { x:1,y:0,z:1 }, () => true)).toBe(false);
+  expect(adjacentExposure(pose, { x:1,y:1,z:1 }, () => false)).toBe(false);
+  expect(adjacentExposure(pose, { x:1,y:1,z:1 }, p => p.z === 0)).toBe(true);
+  expect(adjacentExposure(pose, { x:1,y:2,z:0 }, () => false)).toBe(true);
+});
+it.runIf(process.env.MC_TEST_LOCK_ROOT)('casts a real eye vector with the operator-trusted locked Vec3 library', () => {
+  const load = createRequire(join(process.env.MC_TEST_LOCK_ROOT!, 'node_modules/mineflayer/package.json'));
+  const { Vec3 } = load('vec3');
+  const delta = new Vec3(-2, 0, 1);
+  expect(aimDirection(delta).norm()).toBeCloseTo(1);
+  expect(delta.x).toBe(-2);
 });
 
 it('requires the actual player to pick up that newly spawned stack and the exact named slot gain', () => {

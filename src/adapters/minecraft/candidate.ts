@@ -12,7 +12,7 @@ import { RuntimeOwnershipLock } from '../../execution/ownership.js';
 import type { BodyAdapter, BodyPort, ObservedCell, WorldObservation } from '../../motor/contracts.js';
 import type { Binding } from '../../motor/observation-authority.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
-import { DropEvidence, expectedDrop, samePoint, selectTarget } from './harvest.js';
+import { DropEvidence, expectedDrop, samePoint, selectTarget, adjacentExposure, aimDirection } from './harvest.js';
 
 export const minecraftProfile = 'minecraft-26.1-candidate';
 export function requireCandidateSettings(config?: ProfileConfig) {
@@ -138,15 +138,26 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     bot.quit('runtime-close'); await end;
   }
   let current: WorldObservation | undefined;
+  const offsets: number[][] = [];
+  for (let x=-3;x<=3;x++) for (let y=-2;y<=2;y++) for (let z=-3;z<=3;z++) {
+    if (x*x+z*z <= 10 && (x || z || y >= -1)) offsets.push([x,y,z]);
+  }
+  function sight(point: any) {
+    const eye = bot.entity.position.offset(0,bot.entity.eyeHeight,0);
+    const delta = point.offset(0.5,0.5,0.5).minus(eye);
+    return bot.world.raycast(eye, aimDirection(delta), delta.norm()+0.01);
+  }
   function sample(): WorldObservation {
     const slots = inventory.read();check(ready() && slots, 'not-ready');
     const { position, velocity, yaw, pitch } = bot.entity, origin = position.floored();
     const cells = new Map<string, ObservedCell>();
-    for (const [dx,dy,dz] of [[0,-1,0],[0,0,0],[0,1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[1,-1,0],[-1,-1,0],[0,-1,1],[0,-1,-1]]) {
+    for (const [dx,dy,dz] of offsets) {
       const point = origin.offset(dx,dy,dz), raw = bot.blockAt(point,false);
-      if (!raw || dy < 0 && (dx || dz) && bot.blockAt(point.offset(0,1,0),false)?.boundingBox !== 'empty') continue;
+      if (!raw) continue;
       const { x,y,z } = point, free = raw.name === 'air', solid = raw.boundingBox === 'block' && raw.shapes.length === 1 && raw.shapes[0].join(',') === '0,0,0,1,1,1';
       if (!solid && !free) continue;
+      const ray = sight(point);
+      if (free ? ray : !ray || !samePoint(ray.position, point)) continue;
       cells.set(`${x},${y},${z}`, Object.freeze({ pos: Object.freeze({ x,y,z }), block: raw.name, cell: free ? 'free' : 'blocked',
         shape: free ? 'air' : 'full_cube', revision: String(worldRevision) }));
     }
@@ -171,14 +182,17 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
   function choose(block: string, finishing = false) {
     if (finishing ? !safe() : !budget(block)) return;
     const frame = adapter.peek!(), pos = bot.entity.position, eye = pos.offset(0,bot.entity.eyeHeight,0), root = pos.floored();
-    const choices = [...frame.cells.values()].filter(c => c.block === block).map(c => {
+    const choices = [...frame.cells.values()].filter(c => c.block === block && adjacentExposure(root, c.pos, p => {
+      const at = (dy: number) => frame.cells.get(`${p.x},${p.y+dy},${p.z}`);
+      return at(0)?.cell === 'free' && at(1)?.cell === 'free' && at(-1)?.shape === 'full_cube';
+    })).map(c => {
       const point = root.offset(c.pos.x-root.x,c.pos.y-root.y,c.pos.z-root.z);
       const delta = point.offset(0.5,0.5,0.5).minus(eye), distance = delta.norm();
-      const hit = bot.world.raycast(eye, delta.normalized(), 3);
-      const adjacent = Math.abs(point.x-root.x)+Math.abs(point.z-root.z) === 1 && point.y === root.y;
-      const reachable = adjacent && hit && Number.isInteger(hit.face) && samePoint(hit.position,point) && hit.name === block
+      const hit = sight(point), below = bot.blockAt(point.offset(0,-1,0),false);
+      const reachable = hit && Number.isInteger(hit.face) && samePoint(hit.position,point) && hit.name === block
+        && bot.canDigBlock(hit) && Math.max(Math.abs(point.x+0.5-pos.x), Math.abs(point.z+0.5-pos.z)) <= 1.15
         && bot.blockAt(point.offset(0,1,0),false)?.name === 'air'
-        && bot.blockAt(point.offset(0,-1,0),false)?.boundingBox === 'block'
+        && below?.boundingBox === 'block' && /^(dirt|grass_block|stone|andesite|granite|diorite|[a-z_]+_log)$/.test(below.name)
         && [[1,0],[-1,0],[0,1],[0,-1]].every(([x,z]) => {
           const neighbor = bot.blockAt(point.offset(x,0,z),false);
           return neighbor && !/water|lava|fire|torch|ladder|cactus/.test(neighbor.name);
