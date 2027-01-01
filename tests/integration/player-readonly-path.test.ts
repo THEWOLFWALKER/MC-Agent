@@ -28,7 +28,7 @@ async function start() {
   writeFileSync(apiKeyFile, 'dummy-not-a-secret', { mode: 0o600 });
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     posts.push(url);
-    const req: typeof requests[number] = JSON.parse(String(init.body));
+    const req: typeof requests[number] = await new Response(init.body).json();
     requests.push(req);
     const text = req.messages.find(m => m.role === 'user')?.content;
     const tool = req.messages.find(m => m.role === 'tool');

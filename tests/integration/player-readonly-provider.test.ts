@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync, readSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { createPlayerReadonlyProvider, READONLY_PROVIDER, validatePlayerReadonly, type ReadonlyModelOptions } from '../../src/providers/model-readonly.js';
 import { createReadonlyTools, runReadonlySession } from '../../src/agent/model-readonly-session.js';
 import type { ModelMessage } from '../../src/providers/scripted/index.js';
@@ -56,6 +57,89 @@ describe.skipIf(process.platform !== 'linux')('player read-only bounded provider
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each(['question','observation'])('uses only one native request source for %s on 421', async stage => {
+    vi.unstubAllGlobals();
+    const native = globalThis.fetch;
+    vi.stubGlobal('fetch',fetchSpy);
+    let connections=0, started=0, complete=0, nonEmpty=0, authorized=0, responseStatus:number|undefined;
+    const server=createServer((req,res)=>{
+      started++;
+      if (req.headers.authorization==='Bearer fixture-only') authorized++;
+      let size=0;
+      req.on('data',chunk=>{size+=chunk.byteLength;}).on('end',()=>{
+        complete++;if(size) nonEmpty++;res.writeHead(421).end('{}');
+      });
+    });
+    server.on('connection',()=>{connections++;});
+    await new Promise<void>((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok));
+    try {
+      const address=server.address();
+      if (!address || typeof address==='string') throw Error();
+      const {provider,requests}=make();
+      const first=stage==='question';
+      if(!first){fetchSpy.mockResolvedValueOnce(Response.json(read(rawCall())));await provider.complete(ask,tools);}
+      fetchSpy.mockImplementationOnce(async (_,init)=>{
+        const reply=await native(`http://127.0.0.1:${address.port}/`,init);
+        responseStatus=reply.status;
+        return reply;
+      });
+      await expect(provider.complete(first?ask:pair(),tools)).rejects.toThrow();
+      await expect(provider.complete(first?ask:pair(),tools)).rejects.toThrow();
+      expect(requests()).toBe(first?1:2);
+      expect(fetchSpy).toHaveBeenCalledTimes(requests());
+      expect(gate).toHaveBeenCalledTimes(requests());
+      // Fetch can reject before a subsequent empty, authenticated POST reaches the listener.
+      await new Promise(resolve=>setTimeout(resolve,250));
+      expect({connections,started,complete,nonEmpty,authorized,responseStatus}).toEqual({connections:1,started:1,complete:1,nonEmpty:1,authorized:1,responseStatus:421});
+    } finally {
+      server.closeAllConnections(); await new Promise<void>(ok=>server.close(()=>ok()));
+    }
+  });
+
+  it.each([200,421,307,0])('keeps the three Chinese turns on the same loopback origin and stops on %i', async status => {
+    vi.unstubAllGlobals();
+    const native=globalThis.fetch;
+    vi.stubGlobal('fetch',fetchSpy);
+    const bodies:Buffer[]=[], lengths:number[]=[];
+    const args='{"radius":1}';
+    const server=createServer((req,res)=>{
+      const chunks:Buffer[]=[];
+      req.on('data',chunk=>chunks.push(chunk)).on('end',()=>{
+        bodies.push(Buffer.concat(chunks)); lengths.push(Number(req.headers['content-length']));
+        if (bodies.length===1) res.end(JSON.stringify(read(rawCall())));
+        else if (bodies.length===2) res.end(JSON.stringify(read(rawCall('second','query_local_world',args))));
+        else if (!status) req.socket.destroy();
+        else res.writeHead(status,{location:'/again'}).end(JSON.stringify(answer('石头')));
+      });
+    });
+    await new Promise<void>((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok));
+    try {
+      const address=server.address();
+      if (!address || typeof address==='string') throw Error();
+      fetchSpy.mockImplementation((_,init)=>native(`http://127.0.0.1:${address.port}/`,init));
+      const {provider,requests}=make();
+      const question='背包里有什么，周围是什么？';
+      const result={dimension:'overworld',pose:{x:.5,y:0,z:0,yaw:0,pitch:0},cells:[{x:1,y:0,z:0,cell:'blocked',block:'stone'}]};
+      const turns=structuredClone([ask,pair(),pair('second',{ok:true,result},args)]);
+      for(const messages of turns) messages[1].content=question;
+      turns[2][2].toolCalls![0].name='query_local_world';
+      await provider.complete(turns[0],tools);
+      await provider.complete(turns[1],tools);
+      const last=provider.complete(turns[2],tools);
+      if(status===200) expect((await last).text).toBe('石头');
+      else await expect(last).rejects.toThrow();
+      await expect(provider.complete(turns[2],tools)).rejects.toThrow();
+      await new Promise(resolve=>setTimeout(resolve,250));
+      expect(bodies).toHaveLength(3);
+      expect(requests()).toBe(3);expect(gate).toHaveBeenCalledTimes(3);expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(lengths).toEqual(bodies.map(b=>b.byteLength));
+      for(const body of bodies) expect(JSON.parse(body.toString()).messages[1].content).toBe(question);
+      expect(bodies.map(b=>[b.includes('dirt'),b.includes('stone')])).toEqual([[false,false],[true,false],[false,true]]);
+    } finally {
+      server.closeAllConnections();await new Promise<void>(ok=>server.close(()=>ok()));
+    }
+  });
+
   it('preflights file, network and fixed destination without sending', () => {
     validatePlayerReadonly(config);
     for (const change of [{ model: 'secret-marker' }, { baseUrl: 'https://invalid.invalid' }, { provider: 'other' },
@@ -83,6 +167,7 @@ describe.skipIf(process.platform !== 'linux')('player read-only bounded provider
     expect(response.text).toBe('two');
     expect(requests()).toBe(2);
     expect(JSON.stringify(fetchSpy.mock.calls)).not.toContain('secret-marker');
+    for (const [,init] of fetchSpy.mock.calls) expect(await new Response(init?.body).text()).not.toContain('secret-marker');
   });
 
   it('checks the lease once after each file read and sends only a verified pair', async () => {
@@ -98,8 +183,11 @@ describe.skipIf(process.platform !== 'linux')('player read-only bounded provider
     for (const [url, init] of fetchSpy.mock.calls) {
       expect(url).toBe('https://laneai.dev/v1/chat/completions');
       expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { authorization: 'Bearer fixture-only' } });
-      expect(JSON.parse(String(init?.body))).toMatchObject({ model, max_tokens: 2048 });
-      expect(String(init?.body)).not.toContain('fixture-only');
+      expect(init?.body).toBeInstanceOf(ReadableStream);
+      const text = await new Response(init?.body).text();
+      expect(JSON.parse(text)).toMatchObject({ model, max_tokens: 2048 });
+      expect(new Headers(init?.headers).get('content-length')).toBe(String(Buffer.byteLength(text)));
+      expect(text).not.toContain('fixture-only');
     }
     await expect(provider.complete(pair(), tools)).rejects.toThrow();
     expect(requests()).toBe(2);
@@ -193,7 +281,7 @@ describe.skipIf(process.platform !== 'linux')('player read-only bounded provider
         fetchSpy.mockResolvedValueOnce(Response.json(answer('stone')));
         expect((await provider.complete(messages, tools)).text).toBe('stone');
         expect(requests()).toBe(3);
-        expect(String(fetchSpy.mock.calls.at(-1)?.[1]?.body)).not.toContain('dirt');
+        expect(await new Response(fetchSpy.mock.calls.at(-1)?.[1]?.body).text()).not.toContain('dirt');
       }
     }
   });

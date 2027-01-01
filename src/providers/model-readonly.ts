@@ -397,7 +397,8 @@ export function createPlayerReadonlyProvider(config: ReadonlyModelOptions, guard
   provider: ModelProvider; requests: () => number;
 } {
   const { baseUrl, model } = READONLY_PROVIDER;
-  const fetcher = new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES });
+  // A 421 must not initiate a second connection outside the per-POST grant.
+  const fetcher = new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES, singleUseBody: true });
   const stop = new AbortController();
   const deadline = performance.now() + 60_000;
   const ids = new Set<string>();
