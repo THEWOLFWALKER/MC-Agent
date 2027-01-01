@@ -1,0 +1,5 @@
+{"stage":"bundle","sha256":"4a396879fd10d526d80b2f4aef957ffc5f409cb3fe7da5be1367ff14e61a5ab6"}
+{"stage":"ready","identified":true,"spawned":true,"positioned":true,"grounded":true,"inventory":true,"clock":true,"difficultyOK":true,"difficultySeen":true,"difficultyType":"string","difficulty":"normal","ready":true}
+{"stage":"stationary","ticks":11,"pos":{"x":4.5,"y":70,"z":-7.5}}
+{"stage":"no-neighbour","origin":{"x":4.5,"y":70,"z":-7.5},"ground":"red_sand","before":0}
+{"stage":"closed","issued":false,"ended":true,"stopped":false,"aborted":false,"gates":{"identified":true,"spawned":true,"positioned":true,"grounded":true,"inventory":true,"clock":true,"difficultyOK":true,"difficultySeen":true,"difficultyType":"string","difficulty":"normal","ready":true}}

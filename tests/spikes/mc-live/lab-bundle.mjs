@@ -12,7 +12,7 @@ export const pins=Object.freeze(['MCowBQYDK2VwAyEAr8LyjpWNPbdBtL+Mji/bymgd1ed50i
   'MCowBQYDK2VwAyEAkPQ+qTQsfcyCtnaCjNtiBwPTiKD6WC+1Cy5IPMNNeuM=',
   'MCowBQYDK2VwAyEAEGV7p8f4QvzTw9C4t5kuuXID2UEfDqqpZ3KMlGXQ+Gg=',
   'MCowBQYDK2VwAyEAFzJvk+L0lPmE6V0eqOvG99LwDTdMtyIe+e9KGUZCVsE=',
-  'MCowBQYDK2VwAyEAAFuoIyZVG2jiLpFoc5SkBmwOg36jLiXUj138gJNPbos=']);
+  'MCowBQYDK2VwAyEAq+8OsoX/2DHyziGTtplIiStzYyyMY+f7TD+JkFs5QBE=']);
 
 // Swap both fixed world literals and the profile as a single lab-only build.
 // No alternate world accepted at runtime and no changes to protocol or data.

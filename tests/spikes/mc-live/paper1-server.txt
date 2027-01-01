@@ -1,0 +1,49 @@
+[12:46:57 INFO]: [bootstrap] Loading Paper 26.1.2-74-ver/26.1.2@e4e17fc (2026-07-06T16:51:09Z) for Minecraft 26.1.2
+ - FieldWitness (1.0.0)
+[12:47:07 INFO]: This server is running Paper version 26.1.2-74-ver/26.1.2@e4e17fc (2026-07-06T16:51:09Z) (Implementing API version 26.1.2.build.74-stable)
+[12:47:09 INFO]: [FieldWitness] Loading server plugin FieldWitness v1.0.0
+[12:47:09 INFO]: Preparing level "lab-paper-2612"
+[12:47:20 INFO]: [FieldWitness] Enabling FieldWitness v1.0.0
+[12:47:20 INFO]: [FieldWitness] monitor enabled for FecProbe26
+[12:47:28 INFO]: There are 0 of a max of 2 players online:
+[12:47:28 INFO]: Timeline minecraft:day is at 140 tick(s)
+[12:47:28 INFO]: The game time is 140 tick(s)
+[12:47:28 INFO]: Gamerule advance_time is currently set to: true
+[12:47:28 INFO]: The difficulty is Normal
+[12:47:28 INFO]: There are 1 whitelisted player(s): FecProbe26
+[12:47:28 INFO]:  - FieldWitness
+[12:51:03 INFO]: There are 0 of a max of 2 players online:
+[12:51:21 INFO]: [FieldWitness] Disabling FieldWitness v1.0.0
+mc-agent-paper2612.service: Deactivated successfully.
+[12:51:53 INFO]: [bootstrap] Loading Paper 26.1.2-74-ver/26.1.2@e4e17fc (2026-07-06T16:51:09Z) for Minecraft 26.1.2
+ - FieldWitness (1.0.0)
+[12:52:04 INFO]: This server is running Paper version 26.1.2-74-ver/26.1.2@e4e17fc (2026-07-06T16:51:09Z) (Implementing API version 26.1.2.build.74-stable)
+[12:52:05 INFO]: [FieldWitness] Loading server plugin FieldWitness v1.0.0
+[12:52:05 INFO]: Preparing level "lab-paper-2612-control"
+[12:52:17 INFO]: [FieldWitness] Enabling FieldWitness v1.0.0
+[12:52:17 INFO]: [FieldWitness] monitor enabled for FecProbe26
+[12:52:24 INFO]: There are 0 of a max of 2 players online:
+[12:52:24 INFO]: There are 1 whitelisted player(s): FecProbe26
+[12:52:24 INFO]: The game time is 134 tick(s)
+[12:52:24 INFO]: The difficulty is Normal
+[12:52:24 INFO]: Gamerule advance_time is currently set to: true
+[12:53:57 INFO]: There are 0 of a max of 2 players online:
+[12:53:57 INFO]: The difficulty is Normal
+[12:53:57 INFO]: The game time is 1998 tick(s)
+[12:56:17 INFO]: The game time is 4796 tick(s)
+[12:56:17 INFO]: Timeline minecraft:day is at 4796 tick(s)
+[12:56:17 INFO]: There are 0 of a max of 2 players online:
+[12:59:37 INFO]: Timeline minecraft:day is at 8798 tick(s)
+[12:59:37 INFO]: The game time is 8798 tick(s)
+[12:59:37 INFO]: There are 0 of a max of 2 players online:
+[12:59:37 INFO]: The difficulty is Normal
+[12:59:37 INFO]: Gamerule advance_time is currently set to: true
+[12:59:49 INFO]: There are 0 of a max of 2 players online:
+[12:59:49 INFO]: The difficulty is Normal
+[12:59:49 INFO]: The game time is 9046 tick(s)
+[12:59:56 INFO]: [FieldWitness] event=join entity=1 tick=9174 world=lab-paper-2612-control location=4.500000,70.000000,-7.500000 -
+[12:59:56 INFO]: FecProbe26 joined the game
+[12:59:56 INFO]: FecProbe26[loopback] logged in with entity id 1 at ([minecraft:overworld]4.5, 70.0, -7.5)
+[12:59:57 INFO]: FecProbe26 lost connection: Disconnected
+[12:59:57 INFO]: [FieldWitness] event=quit entity=1 tick=9196 world=lab-paper-2612-control location=4.500000,70.000000,-7.500000 -
+[12:59:57 INFO]: FecProbe26 left the game
