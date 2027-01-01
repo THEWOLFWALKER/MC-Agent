@@ -1,4 +1,5 @@
 import { quantity, singleGain, requireFact as check, type StackList } from './inventory.js';
+import { z } from 'zod';
 
 type Point = { x: number; y: number; z: number };
 export function aimDirection<T extends { norm(): number }>(delta: { unit(): T }): T { return delta.unit(); }
@@ -11,6 +12,31 @@ export function adjacentExposure(feet: Point, target: Point, clear: (via: Point)
 export function expectedDrop(block?: string) {
   if (block === 'grass_block' || block === 'dirt') return 'dirt';
   return block && /^[a-z_]+_log$/.test(block) ? block : undefined;
+}
+
+const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const frame = z.object({ inventory: count, drop: z.object({ item:z.string(), count }) });
+const gain = z.object({ status:z.literal('confirmed'), intent:z.object({ kind:z.literal('dig'), block:z.string() }),
+  evidence:z.object({ baseline:frame, observation:frame, observedFree:z.literal(true), inventoryDelta:z.literal(1) }) });
+
+/** Read once from this execution's ledger. The live backpack is not historical evidence. */
+export function summarizeHarvest(block: string, rows: readonly { status:string; intent:unknown; evidence?:unknown }[]) {
+  const item = expectedDrop(block);
+  let confirmedGain = 0, unresolved = 0;
+  for (const row of rows) {
+    if (row.status === 'prepared') continue; // The dispatch barrier was never crossed.
+    const result = gain.safeParse(row);
+    if (result.success && result.data.intent.block === block && item) {
+      const { baseline:before, observation:after } = result.data.evidence;
+      if (before.drop.item === item && after.drop.item === item && after.drop.count === before.drop.count + 1
+        && after.inventory === before.inventory + 1 && before.drop.count <= before.inventory) {
+        confirmedGain++;
+        continue;
+      }
+    }
+    unresolved++;
+  }
+  return { item, confirmedGain, unresolved };
 }
 export function selectTarget<T extends { block: string; distance: number; reachable: boolean }>(
   cells: T[], block: string, inventory: StackList, minimum?: number,

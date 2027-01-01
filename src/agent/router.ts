@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { approvedMinecraft, minecraftBudget, minecraftInventory } from '../adapters/minecraft/candidate.js';
-import { expectedDrop } from '../adapters/minecraft/harvest.js';
+import { expectedDrop, summarizeHarvest } from '../adapters/minecraft/harvest.js';
 import { quantity } from '../adapters/minecraft/inventory.js';
 import { craftSample, canCraft } from '../skills/inventory-craft.js';
 import { craftGoal, craftParameters, offeredTargets, resolveCraft } from '../skills/inventory-recipes.js';
@@ -760,16 +760,34 @@ export class ToolRouter {
     // reported as failures; a partial effect may still have changed the world and must not look
     // complete.
     gateway.forget(effects);
+    const durableEffects = sideEffect ? this.store.listEffects(execution.executionId) : [];
+    const harvest = liveDig ? summarizeHarvest(String(args.block), durableEffects) : undefined;
+    let result: unknown = execution;
+    if (harvest) {
+      // A final local position is not a path proof. Never re-observe or re-issue a write on replay.
+      let position: unknown = null;
+      try {
+        const frame = admittedBody?.peek?.();
+        if (frame && admittedBody && getAttachedBodyAdapter(this.bridge) === admittedBody
+          && leaseContextEpoch(this.bridge.context) === admittedEpoch && this.observationAvailable()
+          && matchesBodyObservation(frame, admittedBody, admittedContext)
+          && currentBodyObservation(frame, admittedBody, admittedContext, false) && minecraftInventory(frame)) {
+          const { x,y,z } = frame.pose;
+          position = { x,y,z, revision:frame.revision };
+        }
+      } catch { /* unavailable pose must not hide a settled effect */ }
+      result = { ...execution, harvest, positionAtResult:position };
+    }
     if (execution.status !== 'succeeded' || execution.outcome !== 'confirmed') {
-      return { ok: false, result: execution, error: execution.reason ?? execution.outcome ?? execution.status };
+      return { ok: false, result, error: execution.reason ?? execution.outcome ?? execution.status };
     }
     if (sideEffect) {
-      const durableEffects = this.store.listEffects(execution.executionId);
-      if (!durableEffects.length || durableEffects.some(effect => effect.status !== 'confirmed')) {
-        return { ok: false, result: execution, error: 'effect-not-confirmed' };
+      if (!durableEffects.length || durableEffects.some(effect => effect.status !== 'confirmed')
+        || harvest && (harvest.unresolved || harvest.confirmedGain !== Number(args.count ?? 1))) {
+        return { ok: false, result, error: 'effect-not-confirmed' };
       }
     }
-    return { ok: true, result: execution };
+    return { ok: true, result };
   }
 }
 

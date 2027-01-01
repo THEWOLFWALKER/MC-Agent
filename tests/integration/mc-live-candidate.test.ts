@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeOwnershipLock } from '../../src/execution/ownership.js';
 import { createControlServer } from '../../src/server/index.js';
-import { DropEvidence, expectedDrop, selectTarget, aimDirection, adjacentExposure } from '../../src/adapters/minecraft/harvest.js';
+import { DropEvidence, expectedDrop, selectTarget, aimDirection, adjacentExposure, summarizeHarvest } from '../../src/adapters/minecraft/harvest.js';
 import { createRequire } from 'node:module';
 import { approach, coast } from '../../src/adapters/minecraft/step.js';
 import { parseProfileConfig } from '../../src/config/profile.js';
@@ -16,6 +16,18 @@ import { approvedMinecraft, minecraftProfile, requireCandidateSettings } from '.
 
 const settings = { profile: 'minecraft-26.1-candidate', targetHost: '127.0.0.1', targetPort: 50001,
   allowMinecraftUpstream: true, candidate: { root: '/operator/isolated', username: 'TestPlayer', world: 'local-forest' } };
+it('reports only durable per-item gains and never upgrades uncertain work to success', () => {
+  const action = { kind:'dig', block:'grass_block' };
+  const sample = (count:number) => ({ drop:{ item:'dirt',count }, inventory:count+30 });
+  const row = {status:'confirmed', intent:action, evidence:{ baseline:sample(8), observation:sample(9), observedFree:true, inventoryDelta:1 }};
+  expect(summarizeHarvest('grass_block', [row])).toEqual({ item:'dirt', confirmedGain:1, unresolved:0 });
+  expect(summarizeHarvest('grass_block', [row,{ ...row,status:'ambiguous' }])).toEqual({ item:'dirt', confirmedGain:1, unresolved:1 });
+  expect(summarizeHarvest('grass_block', [{ ...row,status:'prepared' }])).toEqual({ item:'dirt', confirmedGain:0, unresolved:0 });
+  for (const evidence of [null, {}, { ...row.evidence, observation:sample(10) }, { ...row.evidence, observedFree:false },
+    { ...row.evidence, baseline:{drop:{item:'stone',count:8},inventory:38} }]) {
+    expect(summarizeHarvest('grass_block', [{...row,evidence}])).toEqual({ item:'dirt', confirmedGain:0, unresolved:1 });
+  }
+});
 it('requires an explicit paired local mode; never treats missing or forged sessions as a simulated body', () => {
   const config = parseProfileConfig(settings, 'serve');
   expect(requireCandidateSettings(config).maxDigs).toBe(0);
