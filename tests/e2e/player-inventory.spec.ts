@@ -31,7 +31,7 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
     if(path==='/favicon.ico')return route.fulfill({status:204});
     if (r.method()==='GET' && !url.searchParams.has('view')) background.push(path.slice(8));
     if(r.method()!=='GET'||path.includes('view=')||!Object.hasOwn(api,path.slice(8)))calls.push(path);
-    if(path==='/api/v1/pair'){paired=true;return route.fulfill({json:{paired:true,expiresInMs:60000,csrfToken:'a'.repeat(48)}});}
+    if(path==='/api/v1/pair'){paired=true;return route.fulfill({json:{paired:true,expiresInMs:60000,csrfToken:'a'.repeat(48),...(config.playerLandmark===true && {landmarkToken:'b'.repeat(48)})}});}
     if(!paired)return route.fulfill({status:401,json:{}});
     if (unavailable.has(path.slice(8))) return route.fulfill({status:503,json:{}});
     if(managed && path==='/api/v1/player-commission' && r.method()==='GET')return route.fulfill({json:{state:'ready'}});
@@ -43,6 +43,46 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
 const consoleOnly=['goals','places','effects?limit=100','executions'];
+for(const variant of ['late','moved','aged']) test(`same save landmark ${variant} does not imply current distance`,async({page})=>{
+  const f=await fixture(page);
+  Object.assign(f.config,{setupManaged:true,playerLandmark:true});
+  function pose(x:number,y:number,z:number,revision:string) {
+    f.status.observation.revision=revision;
+    Object.assign(f.status,{body:{...f.status.observation,legacy2d:false,supported:true,context:f.status.context,dimension:f.status.context.dimension,x,y,z,pose:{x,y,z}}});
+  }
+  pose(-1.25,8,-5.75,'45');
+  let count=0,release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/api/v1/player-landmark/distance',async route=>{
+    const request=++count;
+    if(request===1&&variant==='late') await held;
+    await route.fulfill({json:{state:'distance',blocks:request===1?7:0}});
+  });
+  await f.pair();
+  const panel=page.getByRole('region',{name:'Landmark and distance'}), confirm=panel.getByRole('checkbox');
+  const check=panel.getByRole('button',{name:'Check distance'}), old=panel.getByText(/7 blocks/);
+  await confirm.check();await check.click();await expect.poll(()=>count).toBe(1);
+  if(variant!=='late') await expect(old).toBeVisible();
+  if(variant==='aged') {
+    pose(-1.02,8,-5.2,'46');
+    const next=page.waitForResponse(origin+'/api/v1/status');await page.getByRole('button',{name:'Refresh',exact:true}).click();await next;
+    await expect(old).toBeVisible();
+    await page.waitForTimeout(10300);
+  }
+  else {
+    pose(.5,5,.5,'46');
+    const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+    const next=page.waitForResponse(origin+'/api/v1/status');await refresh.click();await next;await expect(refresh).toBeEnabled();
+  }
+  release();await page.waitForTimeout(250);
+  await expect(old).toHaveCount(0,{timeout:500});expect(count).toBe(1);
+  if(variant!=='late') await expect(panel.getByRole('button',{name:'Save current foot cell'})).toHaveCount(0);
+  await expect(confirm).not.toBeChecked();await expect(check).toBeDisabled();
+  if(variant!=='aged') {
+    await confirm.check();await check.click();await expect(panel.getByText(/0 blocks/)).toBeVisible();
+    expect(count).toBe(2);
+  }
+});
 test('a working cookie cannot dismiss an unconfirmed pair in this document',async({page})=>{
   const f=await fixture(page);
   await page.route('**/api/v1/pair',async route=>{

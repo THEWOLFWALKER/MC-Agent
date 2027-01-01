@@ -67,7 +67,7 @@ it.skipIf(!install).each(['bag','disconnected','inventory', 'questions', 'commis
         const spawn = 'position: new Vec3(.5, 5, .5)', support = 'position.y === 4';
         expect(source.split(spawn)).toHaveLength(2);
         expect(source.split(support)).toHaveLength(2);
-        writeFileSync(stub, source.replace(spawn, 'position: new Vec3(-1.25, 8, -5.75)').replace(support, 'position.y === 7'));
+        writeFileSync(stub, source.replace(spawn, 'position: new Vec3(-1.25, 8, -5.75)').replace(support, 'position.y === (returned ? 4 : 7)'));
       }
       const started = performance.now();
       const host = openSetupHost({ state, root, port, webRoot, ...(apiKeyFile ? {apiKeyFile} : {}) },bag);
@@ -90,8 +90,8 @@ it.skipIf(!install).each(['bag','disconnected','inventory', 'questions', 'commis
           }
           if (url.pathname.startsWith(landmarkPath)) {
             requests.push(request.method() + ' ' + url.pathname + url.search);
-            if (op && requests.length === 1 && allowed.has(url.origin) && url.origin !== setup &&
-              requests[0] === `POST ${landmarkPath}${op}`) return route.continue();
+            if (op && requests.length <= (op==='distance'?2:1) && allowed.has(url.origin) && url.origin !== setup &&
+              requests.at(-1) === `POST ${landmarkPath}${op}`) return route.continue();
             unexpectedRequest = true;
             return route.abort();
           }
@@ -230,8 +230,22 @@ it.skipIf(!install).each(['bag','disconnected','inventory', 'questions', 'commis
           expect(blocks).toBe(7);
           expect.soft(await reply.json()).toEqual(op === 'save' ? { state: 'saved' } : { state: 'distance', blocks });
           const message = panel.getByRole('status');
-          await message.filter({ hasText: /^(Saved\.|Estimated 3D distance: .* blocks\.)$/ }).waitFor();
-          expect.soft(await message.innerText()).toBe(op === 'save' ? 'Saved.' : `Estimated 3D distance: ${blocks} blocks.`);
+          await message.filter({ hasText: /^(Saved\.|At query time, estimated 3D distance: .* blocks\.)$/ }).waitFor();
+          expect.soft(await message.innerText()).toBe(op === 'save' ? 'Saved.' : `At query time, estimated 3D distance: ${blocks} blocks.`);
+          if (op==='distance') {
+            writeFileSync(log+'.return','',{flag:'wx',mode:0o600});
+            await vi.waitFor(()=>expect(events().at(-1)).toBe('returned'),{timeout:2000});
+            action.push('returned');
+            await message.filter({hasText:/7 blocks/}).waitFor({state:'hidden',timeout:5000});
+            expect(requests).toEqual([`POST ${landmarkPath}distance`]);
+            expect(await save.count()).toBe(0);
+            expect(await distance.isDisabled()).toBe(true);
+            await confirm.check();
+            const current = page.waitForResponse(player+landmarkPath+op);
+            await distance.click();
+            expect(await (await current).json()).toEqual({state:'distance',blocks:0});
+            await message.filter({hasText:/At query time, estimated 3D distance: 0 blocks\./}).waitFor();
+          }
           expect(await confirm.isChecked()).toBe(false);
           expect(await save.count()).toBe(0);
           expect(await distance.isDisabled()).toBe(true);
@@ -359,7 +373,7 @@ it.skipIf(!install).each(['bag','disconnected','inventory', 'questions', 'commis
         inspectStopped(fixed ? 'observed' : mode === 'commission' ? 'unclaimed' : undefined);
         expect(events()).toEqual([...previous, 'joined', ...action, ...(action.includes('disconnected') ? [] : ['quit'])]);
         expect(fixedWrites).toEqual(fixed && !reopen ? ['propose','approve'] : []);
-        expect(requests).toEqual(op ? [`POST ${landmarkPath}${op}`] : []);
+        expect(requests).toEqual(op ? Array(op==='distance'?2:1).fill(`POST ${landmarkPath}${op}`) : []);
         if (scenario === 'landmark') {
           expect(JSON.parse(readFileSync(join(state, 'stopped.json'), 'utf8')).saved).toEqual(selection);
           expect(readFileSync(join(state, 'profile.json'), 'utf8')).not.toMatch(/landmark/i);

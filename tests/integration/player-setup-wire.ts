@@ -60,8 +60,11 @@ export function installInboundFixture(install: string, root: string, log: string
         setControlState: forbidden, lookAt: forbidden, dig: forbidden,
         quit() { clearInterval(heartbeat); record('quit'); bot.emit('end'); },
       });
-      let hurt = false;
+      let hurt = false, returned = false;
       const heartbeat = setInterval(() => {
+        if (!returned && existsSync(${JSON.stringify(log + '.return')})) {
+          returned = true; bot.entity.position = new Vec3(.5, 5, .5); record('returned');
+        }
         if (hurt && existsSync(${JSON.stringify(log + '.disconnect')})) {
           clearInterval(heartbeat); bot.emit('end'); record('disconnected'); return;
         }
