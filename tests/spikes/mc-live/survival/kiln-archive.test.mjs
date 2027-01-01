@@ -1,6 +1,6 @@
 import {it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
-import {certify,kilnKey,shaftKey} from './tool-agent.mjs';
+import {certify,kilnKey,shaftKey,deepKey} from './tool-agent.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 export function session(name,key,count){
   const rows=read(name+'-agent.ndjson').trim().split('\n').map(line=>JSON.parse(line));
@@ -48,4 +48,17 @@ it('records a bounded unsuccessful ore search, not proof of absence of concealed
   expect(b.inventory).toContainEqual({slot:3,item:'stone_pickaxe',count:1,damage:47});
   expect(b.inventory).toContainEqual({slot:5,item:'cobblestone',count:39});
   expect(b.inventory.some(i=>['coal','raw_iron','iron_ingot'].includes(i.item))).toBe(false);
+});
+it('links two torch placements to a spare pick and the safe return from the lit stair without iron',()=>{
+  const c=session('deep',deepKey,123);
+  expect(c.frame('charTorch').inventory).toContainEqual({slot:6,item:'torch',count:4});
+  expect(c.frames.filter(f=>f.phase==='placed').map(f=>f.blocks[0])).toEqual([
+    {x:-6,y:94,z:11,name:'torch'},{x:-6,y:89,z:6,name:'torch'}]);
+  expect(c.frame('turnAround').pos.map(Math.floor)).toEqual([-6,86,3]);
+  expect(c.events('unsafe-face')).toHaveLength(1);expect(c.events('step')).toHaveLength(22);
+  expect(c.frame('complete').pos.map(Math.floor)).toEqual([-3,97,11]);
+  expect(c.inventory).toEqual(c.frame('complete').inventory);
+  expect(c.inventory.filter(i=>i.item==='stone_pickaxe').map(i=>i.damage)).toEqual([78,0]);
+  expect(c.inventory).toContainEqual({slot:6,item:'torch',count:2});
+  expect(c.inventory.some(i=>['coal','raw_iron','iron_ingot','iron_pickaxe'].includes(i.item))).toBe(false);
 });
