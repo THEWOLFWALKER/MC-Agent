@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { commissionFailure, proposeDirtGain, type ReadonlyModelOptions } from '../../src/providers/model-readonly.js';
 import { ProviderError } from '../../src/providers/shared.js';
 
@@ -77,6 +78,23 @@ describe.skipIf(process.platform !== 'linux')('one text-only commission decision
     expect(commissionFailure(await failure(run(text, () => live)))).toBe('revoked');
     expect(send).toHaveBeenCalledTimes(4);
   });
+  it.each([
+    ['empty', new Uint8Array()], ['bad UTF-8', new Uint8Array([0xc3, 0x28])],
+    ['unfinished JSON', '{"choices":['], ['no choice', '{}'],
+    ['empty reasoning', JSON.stringify(withMessage({ reasoning_content: '' }))],
+    ['extra metadata', JSON.stringify(withMessage({ annotations: [] }))],
+    ['additional intent', JSON.stringify(withMessage({ tool_calls: [call, call] }))],
+    ['non-empty arguments', JSON.stringify(withMessage({ tool_calls: [{ ...call, function: { ...call.function, arguments: '{"count":1}' } }] }))],
+  ] as const)('never assumes a usable intent from a completed response: %s', async (_, raw) => {
+    send.mockResolvedValueOnce(new Response(raw));
+    expect(commissionFailure(await failure(run()))).toBe('response-invalid');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('does not retry a bad request or fall back to another request shape', async () => {
+    send.mockResolvedValueOnce(new Response('private', { status: 400 }));
+    expect(commissionFailure(await failure(run()))).toBe('transport-unconfirmed');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it('makes one unforced POST containing only fixed instructions, the verbatim question and one empty tool', async () => {
     send.mockResolvedValueOnce(Response.json(proposal));
     await expect(run()).resolves.toBe('proposed');
@@ -84,19 +102,55 @@ describe.skipIf(process.platform !== 'linux')('one text-only commission decision
     const [url, init] = send.mock.calls[0]!;
     expect(url).toBe('https://laneai.dev/v1/chat/completions');
     expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { authorization: 'Bearer fixture-only' } });
-    const body = JSON.parse(String(init!.body));
+    expect(init!.body).toBeInstanceOf(ReadableStream);
+    const encoded = await new Response(init!.body).text();
+    expect(init).toMatchObject({ duplex: 'half', headers: { 'content-length': String(Buffer.byteLength(encoded)) } });
+    const body = JSON.parse(encoded);
     expect(body).toEqual({ model, max_tokens: 2048, messages: [
       { role: 'system', content: expect.any(String) }, { role: 'user', content: text },
     ], tools: [{ type: 'function', function: { name: 'propose_dirt_gain', description: expect.any(String),
       parameters: { type: 'object', properties: {}, additionalProperties: false } } }] });
     expect(body.messages[0].content).toContain('decline');
-    expect(Buffer.byteLength(String(init!.body))).toBeLessThanOrEqual(32768);
+    expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(32768);
     send.mockResolvedValueOnce(Response.json({ model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'private refusal' } }] }));
     const other = '🙂'.repeat(256);
     await expect(run(other)).resolves.toBe('declined');
     body.messages[1].content = other;
-    expect(JSON.parse(String(send.mock.calls[1]![1]!.body))).toEqual(body);
+    expect(await new Response(send.mock.calls[1]![1]!.body).json()).toEqual(body);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+  it.each([421, 307, 503, 408, 0])('uses a non-replayable request source on loopback even on %i', async status => {
+    vi.unstubAllGlobals();
+    const native = globalThis.fetch;
+    vi.stubGlobal('fetch', send);
+    let requests = 0, connections = 0, complete = 0;
+    const server = createServer((req, res) => {
+      requests++;
+      req.resume().on('end', () => {
+        complete++;
+        if (!status) req.socket.destroy();
+        else res.writeHead(status, { location: '/same' }).end('{}');
+      });
+    });
+    server.on('connection', () => { connections++; });
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw Error();
+      let result: number | undefined;
+      send.mockImplementationOnce(async (_, init) => {
+        const response = await native(`http://127.0.0.1:${address.port}/`, init);
+        result = response.status;
+        return response;
+      });
+      expect(commissionFailure(await failure(run()))).toBe('transport-unconfirmed');
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(result).toBe(status === 307 || status === 0 ? undefined : status);
+      expect({ requests, complete, connections }).toEqual({ requests: 1, complete: 1, connections: 1 });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
   it('accepts whitespace within an empty argument object and empty assistant content', async () => {
     send.mockResolvedValueOnce(Response.json(withMessage({ content: '', tool_calls: [{ ...call, function: { ...call.function, arguments: ' {\n }\t' } }] })));

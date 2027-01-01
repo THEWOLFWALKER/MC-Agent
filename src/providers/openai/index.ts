@@ -33,12 +33,21 @@ function normalizeTransportError(error: unknown): unknown {
 }
 
 export class FetchTransport implements HttpTransport {
-  constructor(private readonly options: { allowModelNetwork?: boolean; now?: () => number; maxResponseBytes?: number; onResponseBytes?: (bytes: number) => void } = {}) {}
+  constructor(private readonly options: { allowModelNetwork?: boolean; now?: () => number; maxResponseBytes?: number; onResponseBytes?: (bytes: number) => void; singleUseBody?: true } = {}) {}
   private assertNetworkAllowed() { if (!this.options.allowModelNetwork) throw new ProviderError('model-network-disabled', undefined, undefined, false); }
   private async request(url: string, body: unknown, headers: Record<string, string>, signal?: AbortSignal): Promise<Response> {
     this.assertNetworkAllowed();
     try {
-      return await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), redirect: 'error', signal });
+      const encoded = JSON.stringify(body);
+      const init: RequestInit & { duplex?: 'half' } = { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: encoded, redirect: 'error', signal };
+      if (this.options.singleUseBody === true) {
+        // A string lets Fetch attempt another request on 421 even without runner retries.
+        const bytes = new TextEncoder().encode(encoded);
+        init.body = new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } });
+        init.duplex = 'half';
+        init.headers = { ...init.headers, 'content-length': String(bytes.byteLength) };
+      }
+      return await fetch(url, init);
     } catch (error) {
       throw normalizeTransportError(error);
     }

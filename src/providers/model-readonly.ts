@@ -346,7 +346,7 @@ export async function proposeDirtGain(config: ReadonlyModelOptions, question: st
     if (Buffer.byteLength(JSON.stringify(body)) > 32768) throw new Error('invalid-request');
     // Only a complete bounded body reaches this callback (before UTF-8/JSON decoding).
     const transport = new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES,
-      onResponseBytes: () => { stage = 'response-invalid'; } });
+      singleUseBody: true, onResponseBytes: () => { stage = 'response-invalid'; } });
     const runner = new ProviderRequestRunner({ timeoutMs: MAX_TIMEOUT_MS, maxRetriesPerRequest: 0 });
     const check = () => {
       stage = undefined; // A throwing guard is not proof of either revocation or bad model output.
