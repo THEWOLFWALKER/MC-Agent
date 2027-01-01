@@ -163,7 +163,7 @@ export default function App() {
   const inventoryMode = inventoryOnly.current || config?.playerInventory !== undefined;
   const allowed = !inventoryMode || inventoryOnlyConfig(config, capabilities, provider, status);
   const inventory = useInventory((inventoryMode || activeTab === 'overview') && candidate && !pairingRequired && allowed, inventoryConnected,
-    capabilities?.profile === inventoryProfile ? status : undefined);
+    capabilities?.profile === inventoryProfile ? status : undefined, inventoryMode && allowed);
   const { invalidate: clearInventory, check: checkInventory } = inventory;
   const landmark = useLandmark(inventoryMode && allowed && inventoryConnected && inventory.view?.state !== 'denied'
     && config?.setupManaged === true && config.playerLandmark === true, status);

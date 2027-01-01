@@ -1,18 +1,77 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, inventoryItems, inventoryKey, inventoryProfile, type InventoryItem, type Status } from './api';
+import { api, ApiError, inventoryItems, inventoryKey, inventoryProfile, inventoryScope, proposalWindow, type InventoryItem, type Status } from './api';
 import { Icon } from './onboarding/ui';
 
 const lifetime = 10_000;
 type Failure = 'unknown' | 'lost' | 'denied' | 'expired';
 type View = { state: 'loading' | Failure } | { state: 'complete'; items: InventoryItem[]; queried: number };
-type Request = { key: string; controller: AbortController; timeout: number };
+type Request = { key: string; loading: boolean; controller: AbortController; timeout: number };
+
+type Lease = { scope: string; wall: number; mono: number; samePair: () => boolean };
+type Sample = Lease & { revision: string; items: InventoryItem[] };
+function difference(before: InventoryItem[], after: InventoryItem[]) {
+  const counts = new Map(before.map(row => [row.item, -row.count]));
+  for (const {item,count} of after) counts.set(item, (counts.get(item) ?? 0) + count);
+  return Array.from(counts, ([item,count]) => ({item,count})).filter(row => row.count !== 0);
+}
+function remaining(sample: Lease) {
+  const wall = Date.now() - sample.wall, mono = performance.now() - sample.mono;
+  return wall >= 0 && mono >= 0 && sample.samePair() ? Math.max(0, lifetime - Math.max(wall, mono)) : 0;
+}
+
+/** Only validated manual reads enter here. Background status can invalidate a
+ * sample, but can never add items, change its revision or renew its lease. */
+export function inventoryComparison() {
+  let pending: Lease | undefined, last: Sample | undefined, previous: Sample | undefined;
+  function clear() { pending = last = previous = undefined; }
+  function check(scope?: string) {
+    if (!scope || (pending && (pending.scope !== scope || !remaining(pending)))
+      || (last && last.scope !== scope)) { clear(); return; }
+    if (last && !remaining(last)) last = previous = undefined;
+    if (previous && !remaining(previous)) previous = undefined;
+  }
+  return {
+    clear, check,
+    begin(scope: string, wall: number, mono: number) {
+      if (pending) clear();
+      check(scope);
+      previous = undefined;
+      // The existing pairing guard also has a longer upper bound. Both
+      // inventory clocks above independently impose the original 10s limit.
+      pending = { scope, wall, mono, samePair: proposalWindow() };
+    },
+    complete(scope: string, revision: string, items: InventoryItem[]) {
+      check(scope);
+      if (!pending) return;
+      if (last?.revision === revision) {
+        pending = undefined;
+        if (difference(last.items, items).length) clear();
+        return;
+      }
+      previous = last;
+      last = { ...pending, revision, items };
+      pending = undefined;
+    },
+    expiresIn() {
+      const first = previous ?? last;
+      return first && remaining(first);
+    },
+    changes() {
+      if (!previous || !last || pending || !remaining(previous) || !remaining(last)) return;
+      return difference(previous.items, last.items);
+    },
+  };
+}
 
 /** Each manual read owns one lease, including time spent in flight. Revocation is
  * synchronous: even a reconnect batched into the same React render can't revive it. */
-export function useInventory(visible: boolean, connected: boolean, status?: Status) {
+export function useInventory(visible: boolean, connected: boolean, status?: Status, compare = false) {
   const [view, setView] = useState<View>();
+  const [history] = useState(inventoryComparison);
+  const [tick, update] = useState(0);
   const active = useRef<Request>();
   const key = visible && connected ? inventoryKey(status) : undefined;
+  const scope = compare && key ? inventoryScope(status?.context) : undefined;
   const cancel = useCallback(() => {
     const request = active.current;
     if (!request) return;
@@ -21,16 +80,33 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     request.controller.abort();
   }, []);
   const invalidate = useCallback((state: Failure = 'lost') => {
+    history.clear();
     cancel();
     setView(previous => previous && { state });
-  }, [cancel]);
+  }, [cancel, history]);
   const check = useCallback((next: Status, profile: unknown) => {
-    if (active.current && (profile !== inventoryProfile || inventoryKey(next) !== active.current.key)) invalidate('unknown');
-  }, [invalidate]);
+    const nextKey = profile === inventoryProfile ? inventoryKey(next) : undefined;
+    history.check(compare && nextKey ? inventoryScope(next.context) : undefined);
+    if (active.current && nextKey !== active.current.key) {
+      if (!compare || !nextKey || active.current.loading) return invalidate('unknown');
+      cancel(); setView({state:'unknown'});
+    }
+  }, [cancel, compare, history, invalidate]);
   useLayoutEffect(() => {
+    history.check(scope);
     if (!visible) { cancel(); setView(undefined); }
-    else if (active.current && active.current.key !== key) invalidate(connected ? 'unknown' : 'lost');
-  }, [visible, connected, key, cancel, invalidate]);
+    else if (active.current && active.current.key !== key) {
+      if (scope && !active.current.loading) { cancel(); setView({state:'unknown'}); }
+      else invalidate(connected ? 'unknown' : 'lost');
+    }
+  }, [visible, connected, key, scope, history, cancel, invalidate]);
+  useLayoutEffect(() => {
+    if (!scope) return;
+    const left = history.expiresIn();
+    if (left === undefined) return;
+    const timer = window.setTimeout(() => { history.check(scope); update(n => n+1); }, Math.ceil(left));
+    return () => window.clearTimeout(timer);
+  }, [history, scope, view, tick]);
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return;
     const leave = () => invalidate('expired');
@@ -40,15 +116,19 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     return () => {
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', leave);
+      history.clear();
       cancel();
     };
-  }, [cancel, invalidate]);
+  }, [cancel, history, invalidate]);
 
   const load = async () => {
+    if (active.current?.loading) history.clear();
     cancel();
-    if (!key || document.hidden) { setView({ state: connected ? 'unknown' : 'lost' }); return; }
+    if (active.current) { invalidate('unknown'); return; }
+    if (!key || document.hidden) { history.clear(); setView({ state: connected ? 'unknown' : 'lost' }); return; }
     const queried = Date.now(), start = performance.now();
-    const request: Request = { key, controller: new AbortController(), timeout: window.setTimeout(() => {
+    if (scope) history.begin(scope, queried, start);
+    const request: Request = { key, loading: true, controller: new AbortController(), timeout: window.setTimeout(() => {
       if (active.current === request) invalidate('expired');
     }, lifetime) };
     active.current = request;
@@ -57,18 +137,24 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
       const result = await api.inventory(request.controller.signal);
       if (active.current !== request) return;
       const items = inventoryItems(result, key);
+      if (active.current !== request) return;
       if (document.hidden || Date.now() - queried >= lifetime || performance.now() - start >= lifetime) invalidate('expired');
       else if (!items) invalidate('unknown');
-      else setView({ state: 'complete', items, queried });
+      else {
+        request.loading = false;
+        if (scope) history.complete(scope, (result as Status).observation!.revision!, items);
+        setView({ state: 'complete', items, queried });
+      }
     } catch (error) {
       if (active.current !== request) return;
       invalidate(error instanceof ApiError && [401, 403].includes(error.status) ? 'denied' : 'lost');
     }
   };
-  const close = () => { cancel(); setView(undefined); };
+  const close = () => { history.clear(); cancel(); setView(undefined); };
   const total = view?.state === 'complete' && active.current?.key === key && key
     ? view.items.reduce((sum, row) => sum + row.count, 0) : undefined;
-  return { view, total, load, close, invalidate, check };
+  const changes = scope && total !== undefined ? history.changes() : undefined;
+  return { view, total, load, close, invalidate, check, changes };
 }
 
 const names = new Map<string, [string, string]>([
@@ -83,7 +169,7 @@ const names = new Map<string, [string, string]>([
 ]);
 
 export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof useInventory>; zh: boolean }) {
-  const { view, close, load } = inventory;
+  const { view, close, load, changes } = inventory;
   const tr = (cn: string, en: string) => zh ? cn : en;
   const messages = {
     loading: tr('正在查询背包…', 'Checking inventory…'),
@@ -107,6 +193,13 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
       <p role="status">{view.state === 'complete'
         ? <>{tr('上次核验快照 · 查询时间 ', 'Last verified snapshot · Queried at ')}<time dateTime={new Date(view.queried).toISOString()}>{new Date(view.queried).toLocaleTimeString(zh ? 'zh-CN' : 'en')}</time>{!view.items.length && tr(' · 背包为空', ' · Inventory is empty')}</>
         : messages[view.state]}</p>
+      {changes && <div role="status">
+        <p>{tr('与上次手动查询相比', 'Since the previous manual check')}{!changes.length && tr('：数量无变化', ': no quantity changes')}</p>
+        {changes.length > 0 && <ul>{changes.map(({item,count}) => <li key={item}>
+          <span>{names.get(item)?.[zh ? 0 : 1]}<code>{item}</code></span><strong>{count > 0 ? '+' : ''}{count}</strong>
+        </li>)}</ul>}
+        <p className="muted">{tr('仅比较两次查询的快照，不能证明游戏操作的效果。', 'Two inventory snapshots only. This does not prove the effect of a game action.')}</p>
+      </div>}
       {view.state === 'complete' && view.items.length > 0 && <ul>{view.items.map(({ item, count }) => {
         const label = names.get(item)?.[zh ? 0 : 1];
         return <li key={item}><span>{label}<code>{item}</code></span><strong>{count}</strong></li>;

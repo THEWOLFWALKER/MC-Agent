@@ -13,6 +13,7 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   if(managed){delete config.playerInventory;config.setupManaged=true;config[managed]={provider:'openai',endpointHost:'laneai.dev',model:'deepseek-v4.1-flash-1214'};}
   const api:Record<string,unknown>={config,provider,capabilities:{profile,provider,inputsEnabled:false,skills:[]},status,goals:[],places:[],executions:[],'effects?limit=100':{items:[]}};
   const calls:string[]=[];let paired=false;
+  const sample={items:[{item:'dirt',count:2}]};
   await page.addInitScript(()=>{window.EventSource=class extends EventTarget {
     constructor(){super();setTimeout(()=>this.dispatchEvent(new Event('init')),5);this.addEventListener('init',()=>this.onopen?.());}
     onopen?:()=>void;close(){}
@@ -31,13 +32,29 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
     if(path==='/api/v1/pair'){paired=true;return route.fulfill({json:{csrfToken:'dummy'}});}
     if(!paired)return route.fulfill({status:401,json:{}});
     if(managed && path==='/api/v1/player-commission' && r.method()==='GET')return route.fulfill({json:{state:'ready'}});
-    if(path==='/api/v1/status?view=inventory')return route.fulfill({json:{...status,inventoryView:{state:'complete',scope:'player-5-45',revision:'r1',items:[{item:'dirt',count:2}]}}});
+    if(path==='/api/v1/status?view=inventory')return route.fulfill({json:{...status,inventoryView:{state:'complete',scope:'player-5-45',revision:status.observation.revision,items:sample.items}}});
     if(Object.hasOwn(api,path.slice(8)))return route.fulfill({json:api[path.slice(8)]});
     return route.abort();
   });
   await page.goto(origin);await page.getByRole('dialog').waitFor();
-  return {config,status,calls,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
+  return {config,status,calls,sample,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
+test('two bounded manual reads show additions and removals without inferring action or carrying across a body change',async({page})=>{
+  const f=await fixture(page);await f.pair();
+  const open=page.getByRole('button',{name:'View inventory'}),load=page.getByRole('button',{name:'Refresh inventory'});
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  const changes=page.locator('div[role=status]').filter({hasText:'Since the previous manual check'});
+  await open.click();await expect(page.locator('.inventory li')).toContainText('dirt');
+  await load.click();await expect(page.locator('.inventory li')).toContainText('dirt');await expect(changes).toHaveCount(0);
+  f.status.inventory=3;f.status.observation.revision='r2';f.sample.items=[{item:'stone',count:3}];
+  await refresh.click();await expect(page.locator('.inventory li')).toHaveCount(0);await load.click();
+  await expect(changes).toContainText(/dirt.*[-−]2/);await expect(changes).toContainText(/stone.*\+3/);await expect(changes).toContainText('does not prove');
+  f.status.context.bodyEpoch='new';f.status.observation.revision='r3';
+  await refresh.click();await expect(changes).toHaveCount(0);await load.click();await expect(page.locator('.inventory li')).toContainText('stone');await expect(changes).toHaveCount(0);
+  f.status.observation.revision='r4';await load.click();await expect(changes).toContainText('no quantity changes');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await expect(changes).toHaveCount(0);
+  expect(f.calls).toEqual(['/api/v1/pair',...Array(5).fill('/api/v1/status?view=inventory')]);
+});
 for(const mode of ['playerReadonly','playerCommission'] as const) for (const marker of [true,false]) {
   test(`setup managed ${mode}, HTML marker ${marker}`,async({page})=>{
     const f=await fixture(page,marker,mode);
