@@ -7,6 +7,9 @@ type Result = 'asking' | 'canceled' | 'unknown' | PlayerAnswer;
 export function useQuestion(visible: boolean, connected: boolean, status?: Status, caps?: Capabilities,
   provider?: Provider, config?: Config, inventoryDenied?: boolean) {
   const [question, edit] = useState('');
+  const generation = useRef(0);
+  const [composer, resetComposer] = useState(0);
+  const retire = useCallback(() => { resetComposer(++generation.current); edit(''); }, []);
   const [approved, setApproved] = useState(false);
   const permission = useRef<string>();
   const resetApproval = useCallback(() => { permission.current = undefined; setApproved(false); }, []);
@@ -25,8 +28,8 @@ export function useQuestion(visible: boolean, connected: boolean, status?: Statu
   // A reconnect or pause/resume pair can arrive before React renders. Revoke
   // synchronously in event handlers, not only when the new scope is painted.
   const revoke = useCallback(() => {
-    abort(); resetApproval(); edit(''); show(undefined);
-  }, [abort, resetApproval]);
+    abort(); resetApproval(); retire(); show(undefined);
+  }, [abort, resetApproval, retire]);
   const reject = useCallback(() => { revoke(); deny(true); }, [revoke]);
   const check = useCallback((next: Status, nextCaps?: Capabilities, nextProvider?: Provider, nextConfig?: Config) => {
     if (current.current && current.current !== questionScope(next, nextCaps, nextProvider, nextConfig ?? lastConfig.current)) revoke();
@@ -50,10 +53,10 @@ export function useQuestion(visible: boolean, connected: boolean, status?: Statu
   }, [abort, revoke]);
 
   const ask = async () => {
-    if (!scope || !status?.context || !approved || permission.current !== question || pending.current || document.hidden || !validQuestion(question)) return;
+    if (generation.current !== composer || !scope || current.current !== scope || !status?.context || !approved || permission.current !== question || pending.current || document.hidden || !validQuestion(question)) return;
     const controller = new AbortController();
     pending.current = controller;
-    resetApproval(); edit(''); show('asking');
+    resetApproval(); retire(); show('asking');
     try {
       const answer = await api.askPlayer(question, status.context, controller.signal);
       if (pending.current === controller) show(answer ?? 'unknown');
@@ -65,11 +68,22 @@ export function useQuestion(visible: boolean, connected: boolean, status?: Statu
       if (pending.current === controller) pending.current = undefined;
     }
   };
-  return { scope, paired, question, approved, result, ask, revoke, check, reject, denied,
-    approve: (value: boolean) => { permission.current = value ? question : undefined; setApproved(value); },
+  return { scope, paired, question, composer, approved, result, ask, revoke, check, reject, denied,
+    approve: (value: boolean) => {
+      if (generation.current !== composer || pending.current || !scope || current.current !== scope || document.hidden || !hasPairToken()) return;
+      permission.current = value ? question : undefined; setApproved(value);
+    },
     pairedAgain: () => { revoke(); deny(false); },
-    change: (value: string) => { resetApproval(); show(undefined); edit(value); },
-    cancel: () => { revoke(); show('canceled'); } };
+    change: (value: string) => {
+      if (generation.current !== composer) return;
+      if (!scope || current.current !== scope || document.hidden || !hasPairToken()) { revoke(); return; }
+      resetApproval(); if (!pending.current) show(undefined); edit(value);
+    },
+    cancel: () => {
+      if (!pending.current) return;
+      if (!scope || current.current !== scope || document.hidden || !hasPairToken()) { revoke(); return; }
+      abort(); resetApproval(); show('canceled');
+    } };
 }
 
 export function PlayerReadonly({ entry, zh }: { entry: ReturnType<typeof useQuestion>; zh: boolean }) {
@@ -86,12 +100,13 @@ export function PlayerReadonly({ entry, zh }: { entry: ReturnType<typeof useQues
     <p role="status" className={scope ? 'muted' : 'notice'}>{!paired
       ? tr('提问需要有效配对。请重启服务并重新配对。', 'To ask questions, restart the service and pair again.')
       : !scope ? tr('连接中断或只读条件不满足。请检查连接、暂停状态和服务配置。', 'Connection interrupted or read-only mode unavailable. Check the connection, pause state and service configuration.')
-      : asking ? tr('正在等待模型回答…', 'Waiting for the model…')
+      : asking ? tr('正在等待模型回答。可以先写下一题，不会自动发送。', 'Waiting for the model. Draft the next question here. It won’t be sent automatically.')
       : result === 'unknown' ? tr('未获得可核验的回答。请检查连接后重新提问。', 'No verified answer. Check the connection before asking again.')
       : result === 'canceled' ? tr('已取消提问。已发内容无法撤回。', 'Question canceled. Already sent data cannot be recalled.')
       : tr('浏览器已配对 · 每次只发送一个问题，不附带历史。', 'Browser paired · Each question is sent without history.')}</p>
     <div className="compose-area composer">
-      <textarea aria-label={tr('问题', 'Question')} value={question} disabled={!scope || asking} autoComplete="off" spellCheck={false}
+      {!asking && result && question && <p className="muted">{tr('结果或状态属于上一题。草稿尚未发送。','The answer or status is for the previous question. This draft is unsent.')}</p>}
+      <textarea key={entry.composer} aria-label={tr('问题', 'Question')} value={question} disabled={!scope} autoComplete="off" spellCheck={false}
         placeholder={tr('背包里有多少橡木木板？', 'How many oak planks are in the inventory?')}
         onChange={event => entry.change(event.target.value)} rows={2} />
       {question.trim() && !valid && <p role="alert" className="notice">{tr('问题不能超过 1024 个 UTF-8 字节。', 'Limit: 1024 UTF-8 bytes.')}</p>}

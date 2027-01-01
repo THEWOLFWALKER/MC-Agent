@@ -3,6 +3,68 @@ import { test, answer, identity } from './player-readonly-fixture.js';
 
 const inventory = 'How many oak planks are in my inventory?';
 const world = 'What block am I standing on?';
+for(const cause of ['undo','late-ime']) test(`retired draft ${cause}`,async({ui,page})=>{
+  await ui.pair();ui.state.pending=true;await ui.ask(inventory);
+  await ui.question.pressSequentially('privateNext');
+  const element=await ui.question.elementHandle();
+  ui.status.paused=true;ui.snapshot();await expect(ui.question).toHaveValue('');
+  ui.status.paused=false;ui.snapshot();await expect(ui.question).toBeEnabled();
+  if(cause==='undo') await ui.question.press('Control+z');
+  else await element!.evaluate(el=>{
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(el,'privateNext');
+    el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertCompositionText',data:'privateNext'}));
+  });
+  await expect(ui.question).toHaveValue('',{timeout:500});
+});
+
+for(const finish of ['answer','cancel','error','denied']) test(`local draft during pending question: ${finish}`,async({ui,page})=>{
+  await ui.pair();
+  ui.state.pending=true;
+  if(finish==='error') ui.state.code=503;
+  if(finish==='denied') ui.state.code=403;
+  await ui.ask(inventory);
+  await expect(ui.question).toBeEditable({timeout:600});
+  await ui.question.fill(world);
+  await ui.question.press('Control+Enter');
+  await expect(ui.cancel).toBeEnabled();await expect(ui.send).toHaveCount(0);
+  await expect(ui.consent).toBeDisabled();await expect(ui.consent).not.toBeChecked();
+  await ui.refresh();
+  expect(ui.requests.map(r=>r.question)).toEqual([inventory]);
+  if(finish==='cancel') {
+    await ui.cancel.click();await expect.poll(()=>ui.state.closed).toBe(1);ui.state.pending=false;
+  } else ui.release();
+  await expect(ui.send).toBeDisabled();await expect(ui.consent).not.toBeChecked();
+  if(finish==='denied') {await expect(ui.question).toHaveValue('');await expect(ui.question).toBeDisabled();return;}
+  await expect(ui.question).toHaveValue(world);
+  if(finish==='answer') await expect(ui.reply).toContainText(answer.text);
+  await expect(ui.panel).toContainText(/previous question/i);
+  expect(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]))).not.toContain(world);
+  expect(ui.requests).toHaveLength(1);
+  ui.state.code=200;ui.state.result={...answer,text:'Stone.',reads:['world']};
+  await ui.consent.check();await ui.send.click();
+  await expect(ui.reply).toContainText('Stone.');
+  expect(ui.requests.map(r=>r.question)).toEqual([inventory,world]);
+  expect(ui.requests[0].requestId).not.toBe(ui.requests[1].requestId);
+  await expect(ui.question).toHaveValue('');await expect(ui.consent).not.toBeChecked();
+});
+
+test('a canceled reply cannot replace the answer to the independently approved draft',async({ui,page})=>{
+  await page.addInitScript(()=>{
+    const send=window.fetch.bind(window);
+    window.fetch=(url,options)=>String(url).endsWith('/api/v1/player-readonly')
+      ?send(url,{...options,signal:undefined}):send(url,options);
+  });
+  await ui.pair();ui.state.pending=true;
+  await ui.ask(inventory);await ui.question.fill(world);await ui.cancel.click();
+  await expect(ui.question).toHaveValue(world);await expect(ui.send).toBeDisabled();
+  ui.state.pending=false;ui.state.result={...answer,text:'Stone.',reads:['world']};
+  await ui.consent.check();await ui.send.click();await expect(ui.reply).toContainText('Stone.');
+  const late=page.waitForResponse(r=>r.url().endsWith('/api/v1/player-readonly'));
+  ui.release();expect(await (await late).json()).toEqual(answer);
+  await page.evaluate(()=>new Promise<void>(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok()))));
+  await expect(ui.reply).toContainText('Stone.');await expect(ui.panel).not.toContainText(answer.text);
+  expect(ui.requests.map(r=>r.question)).toEqual([inventory,world]);
+});
 
 test('one explicit disclosure per question, no generic model or game action', async ({ ui, page }) => {
   await ui.pair();
@@ -189,6 +251,7 @@ for (const interruption of ['stream loss', 'gap', 'boot restart', 'connection ep
     ui.state.pending = true;
     await ui.ask(world);
     await expect(ui.cancel).toBeVisible();
+    await ui.question.fill(inventory);
     if (interruption === 'stream loss') ui.disconnect();
     if (interruption === 'gap') ui.snapshot('boot1', true);
     if (interruption === 'boot restart') ui.snapshot('boot2');
@@ -202,6 +265,7 @@ for (const interruption of ['stream loss', 'gap', 'boot restart', 'connection ep
     expect(await response.json()).toEqual(answer);
     await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     await expect(page.locator('body')).not.toContainText(answer.text);
+    await expect(ui.question).toHaveValue('');
     await expect(ui.consent).not.toBeChecked();
     await expect(ui.send).toBeDisabled();
     expect(ui.requests).toHaveLength(1);
