@@ -151,20 +151,25 @@ export class ControlService {
     return snapshot && legacyBodyStateView(snapshot);
   }
 
-  private inventoryView(frame: WorldObservation | undefined, total: number | undefined): InventoryView {
+  private inventoryView(frame: WorldObservation | undefined, total: number | undefined, equipmentOwner?: RuntimeAssembly): InventoryView {
     const { runtimeProfile, session, bodyAdapter, bridge } = this.runtime;
     if (runtimeProfile !== minecraftProfile || this.paused || this.pausing || this.stopping || session.state !== 'running'
       || !bodyAdapter || !frame || frame.source !== 'observed-server' || total === undefined) return { state: 'unknown' };
     try {
+      if (equipmentOwner && (equipmentOwner !== this.attached || equipmentOwner.control !== this || this.commissionOnly
+        || !equipmentOwner.ownership?.held || equipmentOwner.providerSession || equipmentOwner.loop.providerSession
+        || equipmentOwner.canonicalProviderPath !== false || equipmentOwner.providerMetadata.configured !== false
+        || equipmentOwner.providerMetadata.networkEnabled !== false || equipmentOwner.providerMetadata.transport !== 'unavailable'
+        || bodyAdapter.digBlock || equipmentOwner.inputsEnabled !== false)) return { state: 'unknown' };
       // peekBody already gated this exact sample on observationAvailable. Do not peek again
       // or promote a diagnostic-only stamp to a verified candidate observation.
       if (!approvedMinecraft(bridge, bodyAdapter) || !minecraftReady(bridge) || !currentBodyObservation(frame, bodyAdapter, bridge.context, false)
         || !minecraftBinding(frame, bodyAdapter, bridge.context)) return { state: 'unknown' };
-      return projectInventoryView(frame.revision, total, minecraftInventory(frame));
+      return projectInventoryView(frame.revision, total, minecraftInventory(frame), equipmentOwner !== undefined);
     } catch { return { state: 'unknown' }; }
   }
 
-  status(view?: 'inventory') {
+  status(view?: 'inventory', equipmentOwner?: RuntimeAssembly) {
     const optional: { closed?: true; inventoryView?: InventoryView } = view === 'inventory' ? { inventoryView: { state: 'unknown' } } : {};
     // After a quit the store is closed; the control surface must still report the stopped state
     // instead of throwing on every status read until the caller shuts the server down.
@@ -206,7 +211,7 @@ export class ControlService {
       // (an omitted field) when the frame is not current or has no complete sample.
       const sample = observed ? observationInventory(observed) : undefined;
       const inventory = sample?.status === 'complete' ? sample.count : undefined;
-      if (view === 'inventory') base.inventoryView = this.inventoryView(observed, inventory);
+      if (view === 'inventory') base.inventoryView = this.inventoryView(observed, inventory, equipmentOwner);
       return {
         ...base,
         body,

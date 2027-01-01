@@ -30,7 +30,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
   const browser = await chromium.launch({ executablePath: process.env.FEC_SETUP_TEST_CHROMIUM, headless: true,
     args: ['--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
   try {
-    installInboundFixture(install!, root, log, fixed);
+    installInboundFixture(install!, root, log, fixed, scenario === 'inventory');
     let priorEpoch = '', priorCode = '', priorTicket = '', priorSession = '', database = 0;
     // Same dedicated DB, three independent launches. The middle launch deliberately stays opted out.
     const launches = scenario === 'landmark' ? ['save', undefined, 'distance'] : [undefined, undefined];
@@ -159,6 +159,14 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark', 'f
         const status = await (await inventory).json();
         const dirt = reopen ? 11 : 9; // Distinguish a new inbound sample from a cached first-session view.
         expect(status.inventoryView).toMatchObject({ state: 'complete', scope: 'player-5-45', items: [{ item: 'dirt', count: dirt }] });
+        if (mode === 'inventory') {
+          const offhand = scenario === 'inventory' && !reopen ? { item:'dirt',count:3 } : null;
+          expect(status.inventoryView.equipment).toEqual({head:null,chest:null,legs:null,feet:null,offhand});
+          const line = page.locator('.equipment [data-slot="offhand"]');
+          await line.waitFor({timeout:2000});
+          expect(await line.innerText()).toMatch(offhand ? /dirt[\s\S]*3/ : /Empty|空/);
+          expect((await (await context.request.get(api+'status')).json()).inventoryView).toBeUndefined();
+        } else expect(status.inventoryView).not.toHaveProperty('equipment');
         expect(status.context).toMatchObject({ accountId: 'Observer', worldGenerationId: 'fixture', dimension: 'minecraft:overworld' });
         expect(status.context.connectionEpoch).not.toBe(priorEpoch);
         priorEpoch = status.context.connectionEpoch;

@@ -19,10 +19,14 @@ export class PlayerInventory {
   }
   reset(frame: { windowId: number; stateId: number; items: Item[]; carriedItem: Item }) {
     this.#slots = undefined;
-    requireFact(frame.windowId === 0 && frame.items.length === 46 && frame.carriedItem.itemCount === 0
+    requireFact(frame.windowId === 0 && Array.isArray(frame.items) && frame.items.length === 46 && frame.carriedItem.itemCount === 0
       && Number.isInteger(frame.stateId) && frame.stateId >= 0, 'inventory-baseline');
     this.#state = frame.stateId;
-    this.#slots = frame.items.map((raw, slot) => this.#stack(slot, raw));
+    // Array.map skips holes. Only an explicit stack can establish an empty slot.
+    this.#slots = Array.from({length:46}, (_, slot) => {
+      requireFact(Object.hasOwn(frame.items, slot), 'inventory-baseline');
+      return this.#stack(slot, frame.items[slot]);
+    });
   }
   update(frame: { windowId: number; stateId: number; slot: number; item: Item }) {
     requireFact(this.#slots && frame.windowId === 0 && Number.isInteger(frame.slot) && frame.slot >= 0 && frame.slot <= 45

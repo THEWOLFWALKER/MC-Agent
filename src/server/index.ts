@@ -318,6 +318,8 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     if (request.url.slice(query) !== '?view=inventory') return reply.code(400).send({ error: { code: 'invalid-status-view' } });
     const bearer = request.headers.authorization?.startsWith('Bearer ') && hasBearer(request);
     if (!bearer && !sessionOf(request)) return reply.code(401).send({ error: { code: 'pairing-session-required' } });
+    // This is a property of the admitted setup surface, never a client selector.
+    if (managed && inventory && runtime) return redact(control.status('inventory', runtime));
     return redact(control.status('inventory'));
   });
   app.get('/api/v1/capabilities', async (request, reply) => { if (!authorizeRequest(request, reply)) return reply; return control.capabilities(); });

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
 /** Copy only the trusted test dependency tree. Never edit the original or invoke its real bot loader. */
-export function installInboundFixture(install: string, root: string, log: string, fixed = false) {
+export function installInboundFixture(install: string, root: string, log: string, fixed = false, splitOffhand = false) {
   const source = realpathSync(install), modules = join(source, 'node_modules');
   const entry = 'node_modules/mineflayer/index.js';
   mkdirSync(root, { mode: 0o700 });
@@ -68,6 +68,10 @@ export function installInboundFixture(install: string, root: string, log: string
         packet('map_chunk', {});
         const items = Array.from({length: 46}, () => ({ itemCount: 0 }));
         items[9] = { itemId: 28, itemCount, addedComponentCount: 0, removedComponentCount: 0, components: [], removeComponents: [] };
+        if (${splitOffhand} && itemCount === 9) {
+          items[9] = stack(6);
+          items[45] = stack(3);
+        }
         packet('window_items', { windowId: 0, stateId: 1, items, carriedItem: { itemCount: 0 } });
         bot.emit('forcedMove'); bot.emit('spawn');
       });

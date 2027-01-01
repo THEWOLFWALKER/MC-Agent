@@ -162,16 +162,24 @@ export function inventoryKey(status?: Status): string | undefined {
 }
 
 export function inventoryItems(response: unknown, currentKey?: string): InventoryItem[] | undefined {
+  return inventorySnapshot(response,currentKey,false)?.items;
+}
+
+export const equipmentSlots = ['head','chest','legs','feet','offhand'] as const;
+export type InventorySnapshot = { items: InventoryItem[]; equipment?: Record<typeof equipmentSlots[number],InventoryItem | null> };
+export function inventorySnapshot(response: unknown, currentKey: string | undefined, dedicated: boolean): InventorySnapshot | undefined {
   if (!response || typeof response !== 'object' || !currentKey) return;
   const status = response as Status & { inventoryView?: Record<string, unknown> };
   const view = status.inventoryView;
   if (inventoryKey(status) !== currentKey || view?.state !== 'complete' || view.scope !== 'player-5-45'
-    || view.revision !== status.observation?.revision || Object.keys(view).length !== 4
+    || view.revision !== status.observation?.revision
     || !Array.isArray(view.items) || view.items.length > 41) return;
+  const withSlots = dedicated === true && Object.hasOwn(view,'equipment');
+  if (!exact(view,['state','scope','revision','items',...(withSlots ? ['equipment'] : [])])) return;
   const items: InventoryItem[] = [], seen = new Set<string>();
   let total = 0, slots = 0;
   for (const row of view.items) {
-    if (!row || typeof row !== 'object' || Object.keys(row).length !== 2) return;
+    if (!exact(row,['item','count'])) return;
     const { item, count } = row;
     if (typeof item !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(item) || seen.has(item)
       || !Number.isSafeInteger(count) || count < 1 || count > 41 * 64) return;
@@ -180,7 +188,24 @@ export function inventoryItems(response: unknown, currentKey?: string): Inventor
     slots += Math.ceil(count / 64);
     items.push({ item, count });
   }
-  return total === status.inventory && slots <= 41 ? items : undefined;
+  if (total !== status.inventory || slots > 41) return;
+  if (!withSlots) return { items };
+  if (!exact(view.equipment,[...equipmentSlots])) return;
+  const equipment: NonNullable<InventorySnapshot['equipment']> = { head:null, chest:null, legs:null, feet:null, offhand:null };
+  const remaining = new Map(items.map(row => [row.item,row.count]));
+  for (const slot of equipmentSlots) {
+    const row = (view.equipment as Record<string,unknown>)[slot];
+    if (row === null) continue;
+    if (!exact(row,['item','count'])) return;
+    const {item,count} = row as InventoryItem;
+    const available = remaining.get(item);
+    if (available === undefined || !Number.isSafeInteger(count) || count < 1 || count > 64 || count > available) return;
+    remaining.set(item,available-count);
+    equipment[slot] = { item,count };
+  }
+  // A partially filled equipment slot cannot share its capacity with a bag stack.
+  if ([...remaining.values()].reduce((n,count) => n + Math.ceil(count / 64),0) > 36) return;
+  return { items,equipment };
 }
 
 export const playerModel = 'deepseek-v4.1-flash-1214';

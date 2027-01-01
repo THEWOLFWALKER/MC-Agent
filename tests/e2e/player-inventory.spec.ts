@@ -14,7 +14,7 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   const api:Record<string,unknown>={config,provider,capabilities:{profile,provider,inputsEnabled:false,skills:[]},status,goals:[],places:[],executions:[],'effects?limit=100':{items:[]}};
   const calls:string[]=[],background:string[]=[];let paired=false;
   const unavailable = new Set<string>();
-  const sample={items:[{item:'dirt',count:2}]};
+  const sample:{items:{item:string;count:number}[];equipment?:unknown}={items:[{item:'dirt',count:2}]};
   await page.addInitScript(()=>{window.EventSource=class extends EventTarget {
     constructor(){super();setTimeout(()=>this.dispatchEvent(new Event('init')),5);this.addEventListener('init',()=>this.onopen?.());}
     onopen?:()=>void;close(){}
@@ -35,7 +35,7 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
     if(!paired)return route.fulfill({status:401,json:{}});
     if (unavailable.has(path.slice(8))) return route.fulfill({status:503,json:{}});
     if(managed && path==='/api/v1/player-commission' && r.method()==='GET')return route.fulfill({json:{state:'ready'}});
-    if(path==='/api/v1/status?view=inventory')return route.fulfill({json:{...status,inventoryView:{state:'complete',scope:'player-5-45',revision:status.observation.revision,items:sample.items}}});
+    if(path==='/api/v1/status?view=inventory')return route.fulfill({json:{...status,inventoryView:{state:'complete',scope:'player-5-45',revision:status.observation.revision,...sample}}});
     if(Object.hasOwn(api,path.slice(8)))return route.fulfill({json:api[path.slice(8)]});
     return route.abort();
   });
@@ -43,6 +43,22 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
 const consoleOnly=['goals','places','effects?limit=100','executions'];
+test('four armor slots plus offhand are a breakdown, not five more stacks',async({page})=>{
+  const f=await fixture(page); f.config.setupManaged=true;
+  const head={item:'iron_helmet',count:1},feet={item:'leather_boots',count:1};
+  f.sample.items=[head,feet]; f.sample.equipment={head,chest:null,legs:null,feet,offhand:null};
+  await f.pair();await page.getByRole('button',{name:'View inventory'}).click();
+  const slots=page.locator('.equipment [data-slot]');
+  await expect(slots).toHaveCount(5);await expect(slots).toHaveText([/iron_helmet/,/Empty/,/Empty/,/leather_boots/,/Empty/]);
+  await expect(page.locator('.inventory li strong')).toHaveText(['1','1']);
+  f.status.observation.revision='r2';f.sample.equipment={head:null,chest:null,legs:null,feet,offhand:head};
+  // Unchanged totals are not a new manual read. Replace the snapshot only on explicit refresh.
+  await page.getByRole('button',{name:'Refresh inventory'}).click();
+  await expect(slots).toHaveText([/Empty/,/Empty/,/Empty/,/leather_boots/,/iron_helmet/]);
+  await expect(page.locator('.inventory li strong')).toHaveText(['1','1']);
+  await page.getByRole('button',{name:'Hide inventory'}).click();await expect(slots).toHaveCount(0);
+  expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory','/api/v1/status?view=inventory']);
+});
 test('dedicated inventory can open without the four console history routes',async({page})=>{
   const f=await fixture(page);
   for(const url of consoleOnly) f.unavailable.add(url);
