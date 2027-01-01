@@ -209,6 +209,16 @@ label.inline select { min-width: 0; max-width: 100%; }
 .pairing-form { gap: 1rem; }
 .evidence-details { margin-top: 1.25rem; border-top: 1px solid var(--border-soft); padding-top: .35rem; }
 
+.inventory { margin-bottom: .75rem; }
+.inventory:has([aria-expanded=true]) { padding-bottom: 1rem; border-bottom: 1px solid var(--border-soft); }
+.inventory .actions { justify-content: space-between; }
+.inventory .text-action { flex: none; font-size: .9375rem; }
+.inventory p { margin: .35rem 0; font-size: .875rem; }
+.inventory ul { margin: .75rem 0 0; padding: 0; list-style: none; }
+.inventory li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem .35rem; border-top: 1px solid var(--border-soft); }
+.inventory code { display: block; color: var(--muted); font-size: .875rem; }
+.inventory strong { flex: none; font-weight: 600; }
+
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) {
   button:enabled:active { transform: scale(.975); }

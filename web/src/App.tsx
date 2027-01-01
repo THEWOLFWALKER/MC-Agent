@@ -1,10 +1,11 @@
 import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus } from './presentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
+import { InventoryView, useInventory } from './InventoryView';
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
-  api, isAuthError, pair, subscribeEvents,
+  api, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
   type Provider, type Snapshot, type Status, type StreamState,
 } from './api';
@@ -49,7 +50,7 @@ function Metric({ label, count, hint }: { label: string; count: number | undefin
   );
 }
 
-function ObservationPanel({ status }: { status?: Status }) {
+function ObservationPanel({ status, inventoryTotal }: { status?: Status; inventoryTotal?: number }) {
   const observation = status?.observation;
   const body = status?.body;
   const fields = Object.entries(observation?.fields ?? {});
@@ -74,7 +75,7 @@ function ObservationPanel({ status }: { status?: Status }) {
             <div className="kv-row"><span className="kv-key">Gap</span><span className="kv-value">{observation.gap === undefined ? '—' : observation.gap ? 'gap reported' : 'none'}</span></div>
             <div className="kv-row"><span className="kv-key">Revision</span><span className="kv-value">{value(body?.revision ?? observation.revision)}</span></div>
             <div className="kv-row"><span className="kv-key">Unknown cells</span><span className="kv-value">{value(observation.unknownCells)}</span></div>
-            <div className="kv-row"><span className="kv-key">UI / inventory</span><span className="kv-value">{value(status?.ui)} / {value(status?.inventory)}</span></div>
+            <div className="kv-row"><span className="kv-key">UI / inventory</span><span className="kv-value">{value(status?.ui)} / {value(inventoryTotal)}</span></div>
           </div>
           {observation.error && <p className="notice">Observation could not be read.</p>}
           {observation.reason && <p className="notice">Some observation fields are unavailable. Check Diagnostics for status.</p>}
@@ -145,6 +146,15 @@ export default function App() {
   const [pairError, setPairError] = useState<string>();
   const [streamEpoch, setStreamEpoch] = useState(0);
   const cursor = useRef('0');
+  const candidate = capabilities?.profile === inventoryProfile || status?.context?.serverProfileId === inventoryProfile;
+  // The diagnostic gap is historical. A retention resync may be the stream's
+  // last snapshot, so inventory has its own gate cleared by a *later* HTTP read.
+  const inventoryResync = useRef<{ scope?: string }>();
+  const [inventoryBlocked, setInventoryBlocked] = useState(false);
+  const inventoryConnected = stream === 'open' && !inventoryBlocked && httpReadReady && !readError && !pairingRequired;
+  const inventory = useInventory(activeTab === 'overview' && candidate && !pairingRequired, inventoryConnected,
+    capabilities?.profile === inventoryProfile ? status : undefined);
+  const { invalidate: clearInventory, check: checkInventory } = inventory;
   const worldCells = (status?.context as { cells?: Record<string, string> } | undefined)?.cells ?? {};
 
   const applySnapshot = useCallback((snapshot: Snapshot) => {
@@ -163,23 +173,30 @@ export default function App() {
   const refresh = useCallback(async () => {
     if (refreshingRef.current) return;
     const generation = refreshGeneration.current;
+    const resync = inventoryResync.current;
     refreshingRef.current = true; setRefreshing(true);
     try {
       const [nextStatus, nextGoals, nextExecutions, nextEffectsPage, nextPlaces, nextCapabilities, nextProvider, nextConfig] = await Promise.all([
         api.status(), api.goals(), api.executions(), api.effects(undefined, 100), api.places(), api.capabilities(), api.provider(), api.config(),
       ]);
       if (generation !== refreshGeneration.current) return;
+      checkInventory(nextStatus, nextCapabilities.profile);
+      if (resync && resync === inventoryResync.current && inventoryResynced(resync.scope, nextStatus, nextCapabilities.profile)) {
+        inventoryResync.current = undefined;
+        setInventoryBlocked(false);
+      }
       setLoaded({ goals: true, executions: true, effects: true, places: true });
       setStatus(nextStatus); setGoals(nextGoals); setExecutions(nextExecutions); setEffects(nextEffectsPage.items); setPlaces(nextPlaces);
       setCapabilities(nextCapabilities); setProvider(nextProvider); setConfig(nextConfig);
       setReadError(undefined); setPairingRequired(false); setHttpReadReady(true); setLastUpdated(new Date().toLocaleTimeString());
     } catch (cause) {
+      clearInventory();
       if (generation !== refreshGeneration.current) return;
       setHttpReadReady(false);
       if (isAuthError(cause)) { setPairingRequired(true); setReadError('This browser could not read the current status.'); }
       else setReadError('The latest data could not be read. Previously loaded values may be out of date.');
     } finally { refreshingRef.current = false; setRefreshing(false); }
-  }, []);
+  }, [checkInventory, clearInventory]);
 
   useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2500); return () => clearInterval(timer); }, [refresh]);
 
@@ -187,12 +204,19 @@ export default function App() {
     const stop = subscribeEvents({
       onCursor: next => { cursor.current = next; },
       onEvent: event => {
+        if (/^(control\.(pause|stop|quit)|runtime\.(pausing|stopping|shutdown-requested|recovery_failed))$/.test(event.kind)) clearInventory();
         setEvents(previous => [event, ...previous].slice(0, 80));
         // Control/runtime events are followed by a state read; the UI never derives transitions.
         if (event.kind.startsWith('control.') || event.kind.startsWith('runtime.')) void refresh();
       },
-      onState: state => setStream(state),
+      onState: state => { if (state !== 'open') clearInventory(); setStream(state); },
       onSnapshot: (snapshot, restarted) => {
+        if (snapshot.gap || inventoryResync.current) {
+          inventoryResync.current = { scope: inventoryScope(snapshot.context) };
+          setInventoryBlocked(true);
+        }
+        if (restarted || snapshot.gap) clearInventory();
+        else checkInventory({ ...snapshot, executions: snapshot.executionsTotal }, snapshot.capabilities?.profile ?? snapshot.context?.serverProfileId);
         // An accepted snapshot supersedes reads already in flight, including from a retired boot.
         refreshGeneration.current++;
         if (restarted) { setEvents([]); setHttpReadReady(false); chooseModel(''); chooseBody(''); setHistory([]); setReply(undefined); setConversation([]); }
@@ -201,10 +225,15 @@ export default function App() {
         if (snapshot.state !== 'closed' && !snapshot.closed) setReadError(undefined);
         setGap(previous => snapshot.gap ? previous ?? 'snapshot resync after gap' : undefined);
       },
-      onGap: next => { setGap(next.reason ?? 'event gap'); },
+      onGap: next => {
+        inventoryResync.current = {};
+        setInventoryBlocked(true);
+        clearInventory();
+        setGap(next.reason ?? 'event gap');
+      },
     }, cursor.current);
     return stop;
-  }, [applySnapshot, refresh, streamEpoch]);
+  }, [applySnapshot, refresh, streamEpoch, clearInventory, checkInventory]);
 
   const submitPair = async () => {
     setPairError(undefined);
@@ -216,12 +245,14 @@ export default function App() {
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
     if (command === 'pause' || command === 'stop') {
+      clearInventory('unknown');
       turnGeneration.current++;
       setReply(previous => previous && { ...previous, message: 'Interruption requested. Check runtime status and Tasks before continuing.' });
     }
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision);
+      if (result.status === 401 || result.status === 403) clearInventory('denied');
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
       if (command === 'message' || command === 'chat') setConversation(previous => [...previous.slice(-40), { role: 'you', text: String(payload.text ?? ''), state }]);
       if (result.status === 401) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
@@ -229,10 +260,11 @@ export default function App() {
       else setFeedback(`${command}: ${state}`);
       if (result.status !== 401) await refresh();
     } catch (cause) {
+      clearInventory();
       if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh]);
+  }, [refresh, clearInventory]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -267,6 +299,7 @@ export default function App() {
     report('Checking the selected connection…');
     try {
       const next = await Promise.all([api.status(), api.capabilities(), api.provider()]);
+      checkInventory(next[0], next[1].profile);
       if (!current()) return;
       if (connection(...next).key !== target.key) {
         chooseModel(''); chooseBody('');
@@ -277,12 +310,14 @@ export default function App() {
       report('Waiting for the agent…');
       if (activeTab === 'overview') setDraft(previous => previous === input ? '' : previous);
       const result = await api.command('message', { text });
+      if (result.status === 401 || result.status === 403) clearInventory('denied');
       if (!current()) return;
       if (result.status === 401) { setPairingRequired(true); setHttpReadReady(false); return; }
       const message = turnResponse(result);
       report(message);
       setConversation(previous => [...previous.slice(-38), { role: 'you', text }, { role: 'agent · game outcome not verified', text: message }]);
     } catch (error) {
+      clearInventory();
       if (isAuthError(error)) { setPairingRequired(true); setHttpReadReady(false); }
       else setCommandError('Connection unavailable. Check Tasks before retrying.');
       report('Outcome unknown.');
@@ -368,6 +403,7 @@ export default function App() {
       {activeTab === 'overview' && !pairingRequired && (
         <>
           <div className="overview-grid">
+            {candidate && <InventoryView inventory={inventory} zh={zh} />}
             {simulated && <section className="panel hero-panel">
               <h2>{tr('服务状态', 'Runtime status')}</h2>
               <p className="notice" role="status">{tr('离线模拟 · 未连接真实游戏', 'Offline fixture · contract-ready. Real game body unavailable.')}</p>
@@ -391,7 +427,7 @@ export default function App() {
                 <span>updated {value(lastUpdated)}</span>
               </div>
               <p>{tr('服务报告的技能：', 'Reported skills: ')}{Array.isArray(capabilities?.skills) ? capabilities.skills.join(' · ') || tr('暂无', 'none') : tr('未知', 'unavailable')}</p>
-          <ObservationPanel status={status} />
+          <ObservationPanel status={status} inventoryTotal={candidate ? inventory.total : inventoryConnected ? status?.inventory : undefined} />
           <div className="grid metrics" style={{ marginTop: 16 }}>
             <Metric label="Active goal revision" count={activeGoal?.revision} hint="Current goal version" />
             <Metric label="Executions" count={executionsMetricCount({ status, unavailable: Boolean(readError) })} hint="Recorded skill runs" />

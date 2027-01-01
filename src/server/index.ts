@@ -219,7 +219,17 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
   // Every response below denotes runtime data that may have originated from a model, input intent
   // or durable history. Redaction happens at this HTTP boundary (FEC-57) without touching ids,
   // cursors or the pairing/CSRF response.
-  app.get('/api/v1/status', async (request, reply) => { if (!authorizeRequest(request, reply)) return reply; return redact(control.status()); });
+  app.get('/api/v1/status', async (request, reply) => {
+    const query = request.url.indexOf('?');
+    if (query >= 0) reply.header('Cache-Control', 'no-store');
+    if (!authorizeRequest(request, reply)) return reply;
+    if (query < 0) return redact(control.status());
+    // Match the raw query: duplicate keys must not collapse into a valid opt-in.
+    if (request.url.slice(query) !== '?view=inventory') return reply.code(400).send({ error: { code: 'invalid-status-view' } });
+    const bearer = request.headers.authorization?.startsWith('Bearer ') && hasBearer(request);
+    if (!bearer && !sessionOf(request)) return reply.code(401).send({ error: { code: 'pairing-session-required' } });
+    return redact(control.status('inventory'));
+  });
   app.get('/api/v1/capabilities', async (request, reply) => { if (!authorizeRequest(request, reply)) return reply; return control.capabilities(); });
   app.get('/api/v1/goals', async (request, reply) => { if (!authorizeRequest(request, reply)) return reply; return redact(control.goals()); });
   app.get('/api/v1/tasks', async (request, reply) => { if (!authorizeRequest(request, reply)) return reply; return redact(control.goals()); });

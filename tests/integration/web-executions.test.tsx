@@ -26,6 +26,7 @@ vi.mock('react', async importActual => {
       return hooks.slots[i];
     },
     useEffect(effect: () => unknown) { hooks.effects.push(effect); },
+    useLayoutEffect(effect: () => unknown) { hooks.effects.push(effect); },
     useMemo(compute: () => unknown) { return compute(); },
     useCallback(callback: unknown) { return callback; },
   };

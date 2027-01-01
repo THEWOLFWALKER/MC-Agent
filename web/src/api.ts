@@ -4,6 +4,7 @@ export type Observation = {
   fields?: Record<string, FieldEvidence>; error?: string; reason?: string; threeDimensional?: boolean; mode?: string;
 };
 export type BodyState = {
+  context?: Record<string, unknown>;
   mode?: string; threeDimensional?: boolean; legacy2d?: boolean;
   x?: number; y?: number; z?: number; yaw?: number; pitch?: number;
   pose?: { x?: number; y?: number; z?: number; yaw?: number; pitch?: number };
@@ -81,7 +82,66 @@ const json = async <T>(response: Response): Promise<T> => {
   return body as T;
 };
 
+export const inventoryProfile = 'minecraft-26.1-candidate';
+export type InventoryItem = { item: string; count: number };
+const inventoryFields = ['serverProfileId', 'accountId', 'worldGenerationId', 'dimension', 'connectionEpoch', 'bodyEpoch'];
+
+export function inventoryScope(context?: Status['context']): string | undefined {
+  if (context?.serverProfileId !== inventoryProfile) return;
+  const identity = inventoryFields.map(field => context[field]);
+  if (identity.every(id => typeof id === 'string' && id.trim() && !id.includes('[REDACTED]'))) return JSON.stringify(identity);
+}
+
+export function inventoryResynced(scope: string | undefined, status: Status, profile?: string): boolean {
+  return !!scope && profile === inventoryProfile && inventoryScope(status.context) === scope && !!inventoryKey(status);
+}
+
+/** Read authority is independent of model and input selection. Across frames only
+ * the player binding and total must match, not the constantly advancing revision. */
+export function inventoryKey(status?: Status): string | undefined {
+  const c = status?.context, frame = status?.observation, total = status?.inventory;
+  if (c?.serverProfileId !== inventoryProfile || status?.state !== 'running' || status.session?.state !== 'running'
+    || (status.session.clientState !== undefined && status.session.clientState !== 'ready')
+    || status.paused !== false || status.stopping !== false || status.closed
+    || frame?.source !== 'observed-server' || frame.freshness !== 'current' || frame.gap !== false || frame.error
+    || frame.threeDimensional !== true || frame.mode !== '3d'
+    || typeof frame.revision !== 'string' || !frame.revision.trim() || frame.revision === 'unknown'
+    || typeof total !== 'number' || !Number.isInteger(total) || total < 0 || total > 41 * 64) return;
+  const scope = inventoryScope(c);
+  if (!scope) return;
+  const body = status.body;
+  if (body !== undefined && (!body || body.source !== frame.source || body.freshness !== frame.freshness || body.gap !== false
+    || body.revision !== frame.revision || body.dimension !== c.dimension || body.mode !== '3d' || body.threeDimensional !== true
+    || inventoryScope(body.context) !== scope)) return;
+  return `${scope}:${total}`;
+}
+
+export function inventoryItems(response: unknown, currentKey?: string): InventoryItem[] | undefined {
+  if (!response || typeof response !== 'object' || !currentKey) return;
+  const status = response as Status & { inventoryView?: Record<string, unknown> };
+  const view = status.inventoryView;
+  if (inventoryKey(status) !== currentKey || view?.state !== 'complete' || view.scope !== 'player-5-45'
+    || view.revision !== status.observation?.revision || Object.keys(view).length !== 4
+    || !Array.isArray(view.items) || view.items.length > 41) return;
+  const items: InventoryItem[] = [], seen = new Set<string>();
+  let total = 0, slots = 0;
+  for (const row of view.items) {
+    if (!row || typeof row !== 'object' || Object.keys(row).length !== 2) return;
+    const { item, count } = row;
+    if (typeof item !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(item) || seen.has(item)
+      || !Number.isSafeInteger(count) || count < 1 || count > 41 * 64) return;
+    seen.add(item);
+    total += count;
+    slots += Math.ceil(count / 64);
+    items.push({ item, count });
+  }
+  return total === status.inventory && slots <= 41 ? items : undefined;
+}
+
 export const api = {
+  inventory: (signal: AbortSignal) => fetch('/api/v1/status?view=inventory', {
+    credentials: 'same-origin', cache: 'no-store', signal,
+  }).then(r => json<unknown>(r)),
   status: () => fetch('/api/v1/status', { credentials: 'same-origin' }).then(r => json<Status>(r)),
   goals: () => fetch('/api/v1/goals', { credentials: 'same-origin' }).then(r => json<Goal[]>(r)),
   executions: () => fetch('/api/v1/executions', { credentials: 'same-origin' }).then(r => json<Execution[]>(r)),
