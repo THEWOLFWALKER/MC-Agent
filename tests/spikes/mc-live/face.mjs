@@ -11,10 +11,10 @@ export function reserveJoin(signal,reserve) {
 export function joinReadiness() {
   let seen=false, invalid=false, value;
   return {
-    receive(phase,name,difficulty) {
+    receive(phase,name,packet) {
       if(phase!=='play' || name!=='difficulty' || invalid)return;
       seen=true;
-      value=difficulty;
+      value=packet?.difficulty;
       if(value!=='normal')invalid=true;
     },
     get invalid(){return invalid;},

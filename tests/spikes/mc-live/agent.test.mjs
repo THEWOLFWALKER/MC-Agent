@@ -18,16 +18,22 @@ it('requires decoded normal even when the plugin has no difficulty field; wrong 
   const gate=joinReadiness();
   const conditions={identified:true,spawned:true,positioned:true,grounded:true,inventory:true,clock:true};
   expect(gate.report(conditions).ready).toBe(false);
-  gate.receive('configuration','difficulty','normal');
+  gate.receive('play','bundle_delimiter',undefined);
+  gate.receive('configuration','difficulty',{difficulty:'normal'});
   expect(gate.report(conditions).ready).toBe(false);
-  gate.receive('play','difficulty','normal');
+  gate.receive('play','difficulty',{difficulty:'normal'});
   expect(gate.report(conditions)).toMatchObject({ready:true,difficulty:'normal',difficultyType:'string'});
   for(const name of Object.keys(conditions))expect(gate.report({...conditions,[name]:false})).toMatchObject({ready:false,[name]:false});
   expect(gate.report(conditions,'hard').ready).toBe(false);
+  gate.receive('play','difficulty',{difficulty:'hard'});
+  expect(gate.invalid).toBe(true);
+  const missing=joinReadiness();
+  missing.receive('play','difficulty',undefined);
+  expect(missing.invalid).toBe(true);
 });
 it.each([2,undefined,null,'easy','hard','peaceful','NORMAL',''])('rejects and latches incompatible difficulty %s',difficulty=>{
   const gate=joinReadiness();
-  gate.receive('play','difficulty',difficulty);gate.receive('play','difficulty','normal');
+  gate.receive('play','difficulty',{difficulty});gate.receive('play','difficulty',{difficulty:'normal'});
   expect(gate.invalid).toBe(true);
 });
 

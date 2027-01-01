@@ -34,16 +34,16 @@ export async function agentField({root,port,log,reserve,query,permission}) {
   bot.on('spawn',()=>{if(spawned)cancel();spawned=true;});
   bot.on('forcedMove',()=>{if(positioned)cancel();positioned=true;});
   bot._client.on('packet',(p,meta)=>{
-    const name=meta.name;
-    readiness.receive(meta.state,name,p.difficulty);
-    if(readiness.invalid)cancel();
-    if(meta.state==='login' && name==='success'){
-      if(identified || p.username!==settings.username)cancel();
-      identified=true;
-    }
-    if(['add_resource_pack','resource_pack_send','transfer'].includes(name)) cancel();
-    if(meta.state!=='play')return;
     try {
+      const name=meta.name;
+      readiness.receive(meta.state,name,p);
+      if(readiness.invalid)cancel();
+      if(meta.state==='login' && name==='success'){
+        if(identified || p?.username!==settings.username)cancel();
+        else identified=true;
+      }
+      if(['add_resource_pack','resource_pack_send','transfer'].includes(name)) cancel();
+      if(meta.state!=='play')return;
       if(!wire){
         if(inventoryPackets.has(name)){
           check(baseline.length<100,'baseline-overflow');baseline.push([name,structuredClone(p)]);
