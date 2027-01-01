@@ -43,6 +43,39 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
 const consoleOnly=['goals','places','effects?limit=100','executions'];
+test.describe('plank identification',()=>{
+  test.use({locale:'zh-CN',viewport:{width:360,height:800}});
+  test('matches the Chinese name to its ID in stock, equipment and totals',async({page})=>{
+    const f=await fixture(page);f.config.setupManaged=true;
+    const pairs=[['spruce','云杉木板'],['birch','白桦木板'],['jungle','丛林木板'],['acacia','金合欢木板'],['dark_oak','深色橡木木板'],
+      ['pale_oak','苍白橡木木板'],['oak','橡木木板'],['mangrove','红树木板'],['cherry','樱花木板']];
+    f.sample.items=[...pairs.map(([id],i)=>({item:`${id}_planks`,count:i+1})),{item:'test_planks',count:18}];
+    f.status.inventory=63;
+    f.sample.equipment={head:null,chest:null,legs:null,feet:null,offhand:{item:'dark_oak_planks',count:2}};
+    await f.pair();await page.getByRole('button',{name:'查看背包'}).click();
+    await page.getByRole('button',{name:'算一张工作台还差多少木板'}).click();
+    const report=page.getByRole('region',{name:'木板数量'});
+    const area=page.locator('.inventory');
+    await expect(report.locator('code')).toHaveCount(9);
+    for(const [index,[id,name]] of pairs.entries()) {
+      const match=page.getByText(`${id}_planks`,{exact:true});
+      await expect(area.locator('li').filter({has:match})).toHaveText(`${name}${id}_planks${index+1}`);
+      await expect(report.locator('div').filter({has:match})).toContainText(`${name}${id}_planks`);
+    }
+    await expect(area.locator('[data-slot="offhand"]')).toContainText('深色橡木木板dark_oak_planks');
+    await expect(report).toContainText('dark_oak_planks已有 3 · 还差 1');
+    await expect(report).not.toContainText('test_planks');
+    await expect(area.locator('li').last()).toHaveText('test_planks18');
+    expect(await area.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+    await page.setViewportSize({width:320,height:660});
+    const fit=await area.locator('.kv-row,li').evaluateAll(rows=>rows.every(row=>{
+      const [left,right]=Array.from(row.children,el=>el.getBoundingClientRect());
+      return left.right<=right.left && right.right<=320 && left.left>=0 && row.scrollWidth<=row.clientWidth;
+    }));
+    expect(fit).toBe(true);
+    expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory']);
+  });
+});
 for(const scenario of ['mixed','offhand','two','logs','missing','stale','pair','revoked']) test(`workbench stock: ${scenario}`,async({page})=>{
   const f=await fixture(page);f.config.setupManaged=true;
   const oak=(count:number)=>({item:'oak_planks',count});
@@ -63,14 +96,14 @@ for(const scenario of ['mixed','offhand','two','logs','missing','stale','pair','
   await check.click();
   if(scenario==='pair') {await expect(report).toHaveCount(0);return;}
   await expect(report).toContainText('Not a recipe or unlock check');
-  if(scenario==='mixed') {await expect(report).toContainText('oak_planks: 2 · need 2');await expect(report).toContainText('birch_planks: 2 · need 2');}
+  if(scenario==='mixed') {await expect(report).toContainText('oak_planks2 · need 2');await expect(report).toContainText('birch_planks2 · need 2');}
   if(scenario==='offhand') {
-    await expect(report).toContainText('oak_planks: 3 · need 1');
+    await expect(report).toContainText('oak_planks3 · need 1');
     await page.getByRole('button',{name:'Refresh inventory'}).click();
     await expect(report).toHaveCount(0);await expect(check).toBeVisible({timeout:1000});
-    await check.click();await expect(report).toContainText('oak_planks: 3 · need 1');
+    await check.click();await expect(report).toContainText('oak_planks3 · need 1');
   }
-  if(scenario==='two') {await expect(report).toContainText('oak_planks: 4 · need 0');await expect(report).toContainText('birch_planks: 7 · need 0');}
+  if(scenario==='two') {await expect(report).toContainText('oak_planks4 · need 0');await expect(report).toContainText('birch_planks7 · need 0');}
   if(scenario==='logs') await expect(report).toContainText('No listed planks');
   if(scenario==='stale'||scenario==='revoked') {
     if(scenario==='stale') await page.evaluate(()=>{const now=Date.now();Date.now=()=>now+10500;});

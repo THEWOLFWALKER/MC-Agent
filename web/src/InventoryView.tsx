@@ -1,7 +1,7 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, equipmentSlots, firstBagKey, hasPairToken, inventorySnapshot, inventoryKey, inventoryProfile, inventoryScope, proposalWindow, type InventoryItem, type InventorySnapshot, type Status } from './api';
 import { Icon } from './onboarding/ui';
-import { boardStock } from '../../src/skills/board-stock';
+import { boards, boardStock } from '../../src/skills/board-stock';
 
 const lifetime = 10_000;
 export function bagLeaseLeft(limit:number,wall:number,mono:number,now=Date.now(),tick=performance.now()) {
@@ -204,6 +204,10 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
 
 const names = new Map<string, [string, string]>([
   ['oak_log', ['橡木原木', 'Oak Log']], ['oak_planks', ['橡木木板', 'Oak Planks']],
+  ['birch_planks', ['白桦木板', 'Birch Planks']], ['spruce_planks', ['云杉木板', 'Spruce Planks']],
+  ['jungle_planks', ['丛林木板', 'Jungle Planks']], ['acacia_planks', ['金合欢木板', 'Acacia Planks']],
+  ['dark_oak_planks', ['深色橡木木板', 'Dark Oak Planks']], ['mangrove_planks', ['红树木板', 'Mangrove Planks']],
+  ['cherry_planks', ['樱花木板', 'Cherry Planks']], ['pale_oak_planks', ['苍白橡木木板', 'Pale Oak Planks']],
   ['cobblestone', ['圆石', 'Cobblestone']], ['stone', ['石头', 'Stone']], ['dirt', ['泥土', 'Dirt']],
   ['grass_block', ['草方块', 'Grass Block']], ['sand', ['沙子', 'Sand']], ['gravel', ['沙砾', 'Gravel']],
   ['stick', ['木棍', 'Stick']], ['coal', ['煤炭', 'Coal']], ['torch', ['火把', 'Torch']],
@@ -254,7 +258,10 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
         <p className="muted">{tr('只算查询时主背包和热栏中的 9 种木板，逐种计算，不混用、不折算原木。不核验配方或解锁状态，不执行合成。',
           'Nine supported plank types in the main inventory and hotbar at query time. No mixing or log conversion. Not a recipe or unlock check. Nothing is crafted.')}</p>
         {!stock.length && <p>{tr('未见这 9 种木板，按任一种还差 4 块。','No listed planks. Need 4 of a single supported type.')}</p>}
-        {stock.map(({item,have,missing})=><div key={item}><code>{item}</code>{tr(`：已有 ${have} · 还差 ${missing}`,`: ${have} · need ${missing}`)}</div>)}
+        {stock.map(({item,have,missing})=><div className="kv-row" key={item}>
+          <span>{names.get(item)?.[zh ? 0 : 1]}<code>{item}</code></span>
+          <strong>{tr(`已有 ${have} · 还差 ${missing}`,`${have} · need ${missing}`)}</strong>
+        </div>)}
       </section>}
       {inventory.managed && view.state === 'complete' && equipment && <section className="vitals" aria-label={vitalsTitle}>
         <strong>{vitalsTitle}</strong>
@@ -268,7 +275,7 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
           const row = equipment[slot];
           return <div className="kv-row" key={slot} data-slot={slot}>
             <span className="kv-key">{labels[slot]}</span>
-            <span className="kv-value">{row ? <><code>{row.item}</code> × {row.count}</> : tr('空','Empty')}</span>
+            <span className="kv-value">{row ? <>{boards.includes(row.item) && names.get(row.item)?.[zh ? 0 : 1]}<code>{row.item}</code> × {row.count}</> : tr('空','Empty')}</span>
           </div>;
         })}
       </section>}
