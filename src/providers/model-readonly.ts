@@ -2,8 +2,11 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Bi
 import { resolve } from 'node:path';
 import * as tls from 'node:tls';
 import { z } from 'zod';
-import { FetchTransport } from './openai/index.js';
-import { ProviderRequestRunner, validateResponseStop, type HttpTransport } from './shared.js';
+import { OBSERVATION_MAX_AGE_MS } from '../motor/observation-authority.js';
+import { assertSyntheticWirePair, runSyntheticSession, type SyntheticResult, type SyntheticScenario } from '../agent/synthetic-qa.js';
+import type { ToolCall } from './scripted/index.js';
+import { FetchTransport, OpenAIProvider } from './openai/index.js';
+import { parseToolArguments, ProviderRequestRunner, validateResponseStop, type HttpTransport } from './shared.js';
 
 export const READONLY_PROVIDER = Object.freeze({ provider: 'openai', model: 'deepseek-v4.1-flash-1214', baseUrl: 'https://laneai.dev/v1' } as const);
 export type ReadonlyModelOptions = typeof READONLY_PROVIDER & { allowModelNetwork: true; apiKeyFile: string };
@@ -184,5 +187,116 @@ export async function probeReadonlyProvider(options: ProbeOptions): Promise<Prob
   } catch (error) {
     const code = redactReadonlyFailure(error);
     throw new Error(code === 'provider-request-deadline' ? 'provider-request-aborted' : code);
+  }
+}
+
+const syntheticEnvelope = z.object({
+  model: z.literal(READONLY_PROVIDER.model), error: z.null().optional(),
+  usage: z.object({
+    prompt_tokens: z.number().int().nonnegative().max(32768).optional(),
+    completion_tokens: z.number().int().nonnegative().max(MAX_OUTPUT_TOKENS).optional(),
+    total_tokens: z.number().int().nonnegative().max(32768 + MAX_OUTPUT_TOKENS).optional(),
+  }).refine(({ prompt_tokens: input, completion_tokens: output, total_tokens: total }) => {
+    // Missing counters may account for any nonnegative amount within their own caps.
+    if (total === undefined) return true;
+    return total >= (input ?? 0) + (output ?? 0) && total <= (input ?? 32768) + (output ?? MAX_OUTPUT_TOKENS);
+  }).nullish(),
+  choices: z.tuple([z.object({
+    finish_reason: z.string(),
+    message: z.object({
+      role: z.literal('assistant'), content: z.string().nullish(), refusal: z.null().optional(), function_call: z.null().optional(),
+      tool_calls: z.array(z.object({
+        id: z.string().refine(value => Boolean(value.trim())), type: z.literal('function'),
+        function: z.object({ name: z.string().min(1), arguments: z.string().min(1) }).strict(),
+      }).strict()).max(1).nullish(),
+    }),
+  })]),
+});
+
+// Validate before the regular decoder discards wire-level fields or canonicalizes IDs.
+function decodeSyntheticEnvelope(raw: unknown) {
+  const parsed = syntheticEnvelope.safeParse(raw);
+  if (!parsed.success) throw new Error('provider-invalid-response');
+  const { finish_reason, message } = parsed.data.choices[0];
+  validateResponseStop(finish_reason, new Set(['stop', 'tool_calls']), 'openai');
+  const call = message.tool_calls?.[0];
+  if (call ? finish_reason !== 'tool_calls' : finish_reason !== 'stop' || !message.content?.trim()) {
+    throw new Error('provider-invalid-response');
+  }
+  if (call) {
+    try { parseToolArguments(call.function.arguments); }
+    catch { throw new Error('synthetic-invalid-call'); }
+  }
+  return { data: parsed.data, original: call && { id: call.id, name: call.function.name, arguments: call.function.arguments } };
+}
+
+const syntheticFailures = new Set([
+  'synthetic-invalid-scenario', 'synthetic-invalid-arguments', 'synthetic-invalid-call', 'synthetic-invalid-pair',
+  'synthetic-missing-read', 'synthetic-fact-mismatch', 'synthetic-session-failed', 'readonly-max-turns',
+  'readonly-request-budget', 'readonly-output-limit', 'readonly-request-timeout', 'readonly-session-timeout',
+]);
+function syntheticFailure(error: unknown): string {
+  if (error instanceof Error && syntheticFailures.has(error.message)) return error.message;
+  return redactReadonlyFailure(error);
+}
+
+type SyntheticOptions = { scenario: SyntheticScenario; config: ReadonlyModelOptions; transport?: HttpTransport };
+type SyntheticSummary = SyntheticResult & { requests: number; evidenceKind: 'done-offline' | 'unverified-transport' };
+
+/** No arbitrary prompt/provider factory escapes this closed synthetic session. */
+export async function runSyntheticQA(options: SyntheticOptions): Promise<SyntheticSummary> {
+  let requests = 0;
+  let failure: string | undefined;
+  try {
+    const { scenario, config, transport: injected } = options;
+    if (scenario !== 'inventory' && scenario !== 'world') throw new Error('synthetic-invalid-scenario');
+    if (Object.keys(options).some(k => !['scenario', 'config', 'transport'].includes(k))
+      || Object.keys(config).some(k => !['provider', 'model', 'baseUrl', 'allowModelNetwork', 'apiKeyFile'].includes(k))
+      || (injected !== undefined && typeof injected?.post !== 'function')) throw new Error('synthetic-invalid-arguments');
+    const transport = injected ?? new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES });
+    const { model, baseUrl } = READONLY_PROVIDER;
+    const deadline = performance.now() + 60_000;
+    let previous: ToolCall | undefined;
+    let receivedAt = 0;
+    const bounded: HttpTransport = {
+      async post(url, body, _headers, signal) {
+        try {
+          const started = performance.now();
+          const serialized = JSON.stringify({ ...body as object, max_tokens: MAX_OUTPUT_TOKENS });
+          if (requests >= 3 || Buffer.byteLength(serialized) > 32768) throw new Error('readonly-request-budget');
+          const wire = JSON.parse(serialized);
+          if (url !== `${baseUrl}/chat/completions` || wire.model !== model) throw new Error('model-provider-mismatch');
+          if (requests) {
+            if (!previous) throw new Error('synthetic-invalid-pair');
+            assertSyntheticWirePair(scenario, wire, previous);
+          }
+          const { key } = checkedConfig(config, true);
+          if (!injected) assertSecureNetwork();
+          if (signal?.aborted || performance.now() >= deadline || performance.now() - started >= MAX_TIMEOUT_MS) {
+            throw new Error('provider-request-deadline');
+          }
+          // Sampling follows the previous response, so its receipt time is a conservative
+          // lower bound. Recheck here because credential validation can block synchronously.
+          if (requests && performance.now() - receivedAt > OBSERVATION_MAX_AGE_MS) throw new Error('synthetic-invalid-pair');
+          // The session can win the abort race even when post never settles.
+          signal?.addEventListener('abort', () => { failure ??= 'provider-request-aborted'; }, { once: true });
+          requests++;
+          const raw = await transport.post(url, wire, injected ? {} : { authorization: `Bearer ${key}` }, signal);
+          receivedAt = performance.now();
+          if (injected && Buffer.byteLength(JSON.stringify(raw) ?? '') > MAX_RESPONSE_BYTES) throw new Error('provider-response-limit');
+          const { data, original } = decodeSyntheticEnvelope(raw);
+          previous = original;
+          return data;
+        } catch (error) {
+          failure ??= syntheticFailure(error);
+          throw new Error(failure);
+        }
+      },
+    };
+    const provider = new OpenAIProvider(bounded, baseUrl, model, undefined, { maxRetriesPerRequest: 0, timeoutMs: MAX_TIMEOUT_MS });
+    const result = await runSyntheticSession(provider, scenario);
+    return { ...result, requests, evidenceKind: injected ? 'done-offline' : 'unverified-transport' };
+  } catch (error) {
+    throw Object.assign(new Error(failure ?? syntheticFailure(error)), { requests });
   }
 }

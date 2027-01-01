@@ -34,7 +34,7 @@ import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import { readWorkspaceNote } from './workspace-note-input.js';
 import { randomUUID } from 'node:crypto';
 import { WorkspaceConsultIdPrefix, WorkspaceConsultIdSchema } from '../control/dto.js';
-import { validateReadonlyModelOptions, probeReadonlyProvider, redactReadonlyFailure } from '../providers/model-readonly.js';
+import { validateReadonlyModelOptions, probeReadonlyProvider, redactReadonlyFailure, runSyntheticQA, READONLY_PROVIDER } from '../providers/model-readonly.js';
 
 /**
  * Credentials must never arrive as argv values: they are visible in process listings and shell
@@ -1002,7 +1002,44 @@ const numberOption = (name: string, value: string | undefined): number | undefin
   return parsed;
 };
 
+// This subcommand intentionally accepts no Commander defaults, aliases or global flags.
+async function syntheticCommand(args: string[]) {
+  const [, , scenarioFlag, scenario, allow, fileFlag, apiKeyFile] = args;
+  if (args.length !== 7 || args[0] !== 'model-readonly' || args[1] !== 'synthetic'
+    || scenarioFlag !== '--scenario' || (scenario !== 'inventory' && scenario !== 'world')
+    || allow !== '--allow-model-network' || fileFlag !== '--api-key-file'
+    || !apiKeyFile?.trim() || apiKeyFile.startsWith('-')) {
+    console.error(JSON.stringify({ error: 'synthetic-invalid-arguments', requests: 0 }));
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const result = await runSyntheticQA({ scenario, config: { ...READONLY_PROVIDER, allowModelNetwork: true, apiKeyFile } });
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    const failure = error as Error & { requests?: number };
+    console.error(JSON.stringify({ error: failure.message, requests: failure.requests ?? 0 }));
+    process.exitCode = 2;
+  }
+}
+
 export function main(argv = process.argv) {
+  const args = argv.slice(2);
+  if (args.includes('synthetic') && args.includes('model-readonly')) {
+    // Ignore global option values only for command identification. Strict validation
+    // still receives every original token, including malformed leading flags.
+    const words = args.filter((word, i) => !['--db', '--profile'].includes(args[i - 1])
+      || (word === 'model-readonly' && args[i + 1] === 'synthetic'));
+    const commands = ['model-readonly', 'serve', 'demo', 'attach', 'status', 'doctor', 'bridge',
+      'knowledge:import', 'goal:revise', 'events', 'trace:export', 'trace:replay'];
+    const command = words.findIndex(word => commands.includes(word));
+    const tail = words.slice(command + 1);
+    const hasScenario = args.some(arg => arg === '--scenario' || arg.startsWith('--scenario='));
+    if (words[command] === 'model-readonly' && (hasScenario
+      || tail.find(word => word === 'probe' || word === 'synthetic') === 'synthetic')) {
+      return syntheticCommand(args);
+    }
+  }
   const removed = removedCredentialFlag(argv);
   if (removed) {
     // Fail closed with an actionable migration message. The flag value is never echoed.
