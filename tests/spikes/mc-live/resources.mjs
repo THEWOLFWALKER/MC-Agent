@@ -74,10 +74,11 @@ export function monitor({roots,key,record,clockHz},cancel){
     rows.push(row);record({type:'sample',...row});
   }
   function schedule(){
-    const delay=started+rows.length*1000-performance.now();
+    const due=started+rows[0].ms+rows.length*1000;
+    const delay=due-performance.now();
     timer=setTimeout(()=>{
       try{
-        if(performance.now()<started+rows.length*1000){schedule();return;}
+        if(performance.now()<due){schedule();return;}
         sample();if(rows.length<=limit)schedule();
       }catch(e){record({type:'failed',reason:e.message});cancel();}
     },Math.max(1,delay));
