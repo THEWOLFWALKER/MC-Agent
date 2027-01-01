@@ -50,6 +50,7 @@ export function RunningPlayer({child,mode,inventoryOnly,show,setShow}: {
 function Setup() {
   const session = useRef(''), sequence = useRef(0), inflight = useRef<Op>(), deadline = useRef(0);
   const optIn = useRef(false);
+  const pairSubmitted = useRef(false);
   const lease = useRef<ReturnType<typeof previewLease>>();
   const [view,setView] = useState<SetupView>();
   const [busy,setBusy] = useState<Op>();
@@ -96,7 +97,7 @@ function Setup() {
     if (op!=='pair' && !session.current) return;
     if ((op==='preview' && draft.landmark || op==='start' && preview?.selection.landmark) && (!optIn.current || document.hidden)) return;
     if (inflight.current && !(op==='stop' && ['start','status'].includes(inflight.current))) return;
-    if (op==='pair' && (!validCode(code) || session.current)) return;
+    if (op==='pair' && (!validCode(code) || session.current || pairSubmitted.current)) return;
     if (op==='preview' && (!canEdit || !valid(draft,view!))) return;
     if (op==='start' && (!preview || !valid(preview.selection,view!) || uncertain || remaining()<=0 || remaining()>60000)) return;
     if ((op==='start'||op==='cancel') && preview?.selection.landmark && !lease.current?.consume(preview.ticket)) return;
@@ -106,6 +107,7 @@ function Setup() {
     inflight.current=op;setBusy(op);setNotice('');setShow(false);
     try {
       if(op==='pair') {
+        pairSubmitted.current=true; // A denied code and a consumed code are indistinguishable.
         setCode('');
         const paired = await post('pair',{code},'');
         if(id!==sequence.current)return;
@@ -140,7 +142,7 @@ function Setup() {
       const detail = reasons.get(error instanceof Error ? error.message : '');
       const lost = op!=='pair' && (op!=='preview' || !detail);
       setUncertain(lost);
-      setNotice(op==='pair' ? t('配对未确认。请核对原终端的配对码。不会自动重试。','Pairing unconfirmed. Check the code in the original terminal. No automatic retries.') + ' ' + recovery
+      setNotice(op==='pair' ? t('设置配对未确认，请勿补发。先核对是否已有配对页。要结束当前会话和向导，请在原终端按 Ctrl+C，看到 Stopped 后再启动并使用新码。','Setup pairing unconfirmed. Do not resend. Check for an already paired tab. To stop the current session and wizard, press Ctrl+C in the original terminal. Wait for Stopped before restarting with a new code.')
         : lost ? (detail ?? unknown) + ' ' + recovery : detail ?? unknown);
     } finally {
       if(id===sequence.current){inflight.current=undefined;setBusy(undefined);}
@@ -167,11 +169,11 @@ function Setup() {
       <h1 role="status">{title}</h1>
       {notice && <p role="alert">{notice}</p>}
       {!session.current ? <section>
-        <label>{t('设置配对码','Setup code')}<input autoComplete="off" type="password" spellCheck={false} value={code} disabled={!!busy}
+        <label>{t('设置配对码','Setup code')}<input autoComplete="off" type="password" spellCheck={false} value={code} disabled={!!busy || pairSubmitted.current}
           onChange={e=>setCode(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void run('pair');}} /></label>
         <p>{t('输入本地终端中的一次性配对码。仅此页面有效，刷新后需重启启动器才能重新配对。','Enter the one-time code from your terminal. Refreshing loses access until the launcher restarts.')}</p>
         {!notice && <p>{recovery}</p>}
-        <button className="primary" disabled={!validCode(code)||!!busy} onClick={()=>void run('pair')}>{t('配对','Pair')}</button>
+        <button className="primary" disabled={!validCode(code)||!!busy||pairSubmitted.current} onClick={()=>void run('pair')}>{t('配对','Pair')}</button>
       </section> : <>
         {!busy && !uncertain && phase==='blocked' && <section role="alert">{reasons.get(view?.reason ?? '') ?? t('无法确认上次会话的状态。','Previous session state is unknown.')}
           <p>{inventoryOnly ? t('请核对 26.1 安装和运行环境。此入口只支持查看背包。','Check the 26.1 installation and runtime. This entry is for inventory only.') : t('可能是 26.1 安装或运行环境不符。若上次保存的是提问或委托模式，请检查启动时是否遗漏了原来的 --api-key-file 参数。','The 26.1 installation or runtime may not match. If you saved questions or commission mode, check whether you omitted the original --api-key-file option at launch.')}</p>

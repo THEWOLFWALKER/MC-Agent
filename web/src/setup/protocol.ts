@@ -63,6 +63,13 @@ export async function post(op: Op, body: object, session: string, keepalive = fa
     headers: { 'content-type':'application/json', ...(op !== 'pair' && {'x-setup-session':session}) },
     body: JSON.stringify(body), signal:AbortSignal.timeout(35000),
   });
+  if (op === 'pair') {
+    // The wizard emits a single canonical ASCII object. Reject other 2xx,
+    // duplicate keys, incomplete bodies and extra fields before using its grant.
+    const raw = await response.text();
+    if (response.status !== 200 || !/^\{"session":"[a-f0-9]{48}"\}$/.test(raw)) throw Error();
+    return JSON.parse(raw);
+  }
   const data = await response.json();
   if (!response.ok) throw Error(typeof data?.error === 'string' ? data.error : '');
   return data;
