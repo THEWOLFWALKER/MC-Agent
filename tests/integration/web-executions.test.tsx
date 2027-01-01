@@ -15,7 +15,7 @@ vi.mock('react', async importActual => {
     ...react,
     useState(initial: unknown) {
       const i = hooks.index++;
-      if (!(i in hooks.slots)) hooks.slots[i] = initial;
+      if (!(i in hooks.slots)) hooks.slots[i] = typeof initial === 'function' ? initial() : initial;
       return [hooks.slots[i], (next: unknown) => {
         hooks.slots[i] = typeof next === 'function' ? next(hooks.slots[i]) : next;
       }];
@@ -80,7 +80,8 @@ it.each([200, 500, 401])('renders scoped SSE totals and ignores a delayed HTTP %
     const newBase = await newServer.listen({ host: '127.0.0.1', port: 0 });
     let base = oldBase;
     let hold = false;
-    const oldBearer = staleStatus === 401 ? 'Bearer offline-fixture-token' : undefined;
+    const fixtureBearer = staleStatus === 401 ? 'Bearer offline-fixture-token' : undefined;
+    let authorizeNew = false;
     let unblock!: () => void;
     let received!: (response: Response) => void;
     const gate = new Promise<void>(resolve => { unblock = resolve; });
@@ -91,7 +92,7 @@ it.each([200, 500, 401])('renders scoped SSE totals and ignores a delayed HTTP %
       const defer = hold && path === '/api/v1/status';
       const headers = new Headers(options?.headers);
       headers.set('Connection', 'close');
-      if (relative && base === oldBase && oldBearer && !defer) headers.set('Authorization', oldBearer);
+      if (relative && fixtureBearer && !defer && (base === oldBase || authorizeNew)) headers.set('Authorization', fixtureBearer);
       if (path === '/api/v1/commands') headers.set('Origin', 'http://denied.invalid');
       const response = nativeFetch(relative ? new URL(path, base) : path, {
         ...options, headers, signal: options?.signal ?? AbortSignal.timeout(3_000),
@@ -104,13 +105,15 @@ it.each([200, 500, 401])('renders scoped SSE totals and ignores a delayed HTTP %
       return response;
     });
     vi.stubGlobal('EventSource', Source);
+    // Keep the English selectors deterministic even on a non-English Node host.
+    vi.stubGlobal('navigator', undefined);
     const callInterval = vi.spyOn(globalThis, 'setInterval');
     const renderApp = () => { hooks.index = 0; hooks.effects = []; return App(); };
     const html = () => renderToStaticMarkup(renderApp());
     function findButton(label: string, node: React.ReactNode): React.ReactElement<{ onClick: () => void; disabled: boolean }> | undefined {
       if (Array.isArray(node)) return node.map(child => findButton(label, child)).find(Boolean);
       if (!React.isValidElement<{ children?: React.ReactNode; onClick: () => void; disabled: boolean }>(node)) return;
-      if (node.type === 'button' && React.Children.toArray(node.props.children).join('') === label) return node;
+      if (node.type === 'button' && React.Children.toArray(node.props.children).filter(child => typeof child === 'string').join('') === label) return node;
       return findButton(label, node.props.children);
     }
     const button = (label: string) => findButton(label, renderApp());
@@ -125,7 +128,7 @@ it.each([200, 500, 401])('renders scoped SSE totals and ignores a delayed HTTP %
     expect(poll).toBeTypeOf('function');
     await settled();
     await vi.waitFor(() => expect(metric()).toBe('125'));
-    const oldId = await Source.latest.connect(oldBase, undefined, oldBearer);
+    const oldId = await Source.latest.connect(oldBase, undefined, fixtureBearer);
     const afterOldSnapshot = metric();
     if (staleStatus === 401) {
       button('Conversation')!.props.onClick();
@@ -152,29 +155,42 @@ it.each([200, 500, 401])('renders scoped SSE totals and ignores a delayed HTTP %
     if (staleStatus === 401) expect(withheldBody).toMatchObject({ error: { code: 'pairing-session-required' } });
     oldCount?.mockRestore();
     base = newBase;
-    const newId = await Source.latest.connect(newBase, oldId, oldBearer);
+    const newId = await Source.latest.connect(newBase, oldId, fixtureBearer);
     expect(newId.split(':')[0]).not.toBe(oldId.split(':')[0]);
     const afterNewSnapshot = metric();
+    expect(afterOldSnapshot).toBe('125');
+    expect(afterNewSnapshot).toBe('0');
     expect(html()).not.toMatch(/Read failed:|id="pair-title"/);
     unblock(); hold = false;
     await settled();
     const afterLateRefresh = metric();
     expect(html()).not.toMatch(/The latest data could not be read|id="pair-title"/);
-    if (staleStatus !== 200) expect(afterLateRefresh).toBe('0');
+    expect(afterLateRefresh).toBe('0');
     if (staleStatus === 401) {
       poll();
       await settled();
       expect(html()).toContain('id="pair-title"');
-      expect(metric()).toBe('—');
+      // Pairing hides the complete overview, not just the previous boot's count.
+      expect(html()).not.toMatch(/class="overview-grid"|class="metric-value"/);
       expect(requests).toHaveLength(0);
-      await Source.latest.connect(newBase, newId, oldBearer);
+      await Source.latest.connect(newBase, newId, fixtureBearer);
       expect(requests).toHaveLength(0);
       expect(html()).toContain('id="pair-title"');
-      const card = metric();
+      expect(html()).not.toMatch(/class="overview-grid"|class="metric-value"/);
       button('Conversation')!.props.onClick();
       expect(button('Save checkpoint')?.props.disabled).toBe(true);
       expect(button('Confirm stop')?.props.disabled).toBe(true);
-      expect(card).toBe('0');
+      // Only a fresh authorized HTTP read may restore the overview and writes.
+      button('Overview')!.props.onClick();
+      expect(html()).toContain('id="pair-title"');
+      expect(requests).toHaveLength(0);
+      authorizeNew = true;
+      poll();
+      await settled();
+      expect(html()).not.toContain('id="pair-title"');
+      expect(metric()).toBe('0');
+      button('Conversation')!.props.onClick();
+      expect(button('Save checkpoint')?.props.disabled).toBe(false);
       return;
     }
     if (staleStatus === 500) return;

@@ -16,6 +16,7 @@ export function Icon({name}: {name: keyof typeof paths}) {
   return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
 }
 export function initialChinese() {
+  if (typeof document === 'undefined') return false;
   try {
     const locale = localStorage.getItem('mc-agent.locale');
     if (locale) return locale === 'zh-CN';

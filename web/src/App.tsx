@@ -101,6 +101,7 @@ export default function App() {
   const [zh, setZh] = useState(initialChinese);
   const tr = (cn: string, en: string) => zh ? cn : en;
   useEffect(() => {
+    if (typeof document === 'undefined') return;
     document.documentElement.lang = zh ? 'zh-CN' : 'en';
     try { localStorage.setItem('mc-agent.locale', document.documentElement.lang); } catch { /* Session-only preference. */ }
   }, [zh]);
