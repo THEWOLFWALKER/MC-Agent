@@ -1,5 +1,6 @@
 import { bodyContextKey } from '../contracts/context.js';
 import { gatherBinding } from './experimental-gather.js';
+import { minecraftBinding } from '../adapters/minecraft/candidate.js';
 import type { BodyContext, Clock } from '../contracts/index.js';
 import type { BodyPort, ObservedCell, WorldObservation } from './contracts.js';
 
@@ -76,7 +77,7 @@ export function registeredObservationProducer(body: BodyPort, source: Source): b
 
 export function observationBinding(frame: WorldObservation, body?: BodyPort, context?: BodyContext, diagnostic = false): Binding | undefined {
   const stamp = samples.get(frame);
-  if (!stamp) return gatherBinding(frame, body, context);
+  if (!stamp) return minecraftBinding(frame, body, context) ?? gatherBinding(frame, body, context);
   const { producer, binding } = stamp;
   const live = producer.body.context;
   // Account can be unavailable in the existing local simulation; that is distinct
@@ -97,6 +98,6 @@ export function observationAgeIssue(frame: WorldObservation, now: number, maxAge
 }
 
 export function observationTime(frame: WorldObservation): number {
-  if (gatherBinding(frame)) return performance.now();
+  if (minecraftBinding(frame) || gatherBinding(frame)) return performance.now();
   return samples.get(frame)?.producer.clock.now() ?? Number.NaN;
 }

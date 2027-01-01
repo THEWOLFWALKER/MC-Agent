@@ -20,7 +20,10 @@ const WindowsHelperSchema = z.object({
 
 const ProfileConfigSchema = z.object({
   /** Runtime profile. `serve` selects it; `bridge` reports/validates it. */
-  profile: z.enum(['simulated', 'simulated-3d', 'client-offline']).optional(),
+  profile: z.enum(['simulated', 'simulated-3d', 'client-offline', 'minecraft-26.1-candidate']).optional(),
+  candidate: z.object({ root: z.string().min(1), username: z.string().regex(/^[a-zA-Z0-9_]{3,16}$/),
+    world: z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/), maxDigs: z.number().int().min(0).max(16).optional(),
+    materials: z.array(z.string().regex(/^[a-z0-9_]+$/)).min(1).max(32).optional() }).strict().optional(),
   /** Relay upstream target. Honored by `bridge --mode service`. */
   targetHost: z.string().min(1).optional(),
   targetPort: z.number().int().min(1).max(65_535).optional(),
@@ -59,7 +62,7 @@ const CONSUMER_KEYS: Record<ProfileConfigConsumer, ReadonlySet<string>> = {
   ]),
   serve: new Set(['profile', 'allowModelNetwork', 'targetHost', 'targetPort', 'allowMinecraftUpstream',
     'listenHost', 'listenPort', 'rewriteHandshake', 'handshakeLimitBytes', 'handshakeTimeoutMs', 'observeCandidate', 'windowsHelper',
-    'allowOsInput', 'allowScreenCapture']),
+    'allowOsInput', 'allowScreenCapture', 'candidate']),
 };
 
 export class ProfileConfigError extends Error {
@@ -85,7 +88,12 @@ export function parseProfileConfig(value: unknown, consumer: ProfileConfigConsum
     if (!CONSUMER_KEYS[consumer].has(key)) {
       throw new ProfileConfigError('config-key-unused', `config-key-unused:${key}`);
     }
-    if (consumer === 'serve' && parsed.data.profile !== 'client-offline' && key !== 'profile' && key !== 'allowModelNetwork') {
+    if (parsed.data.profile === 'minecraft-26.1-candidate') {
+      if (consumer !== 'serve' || !['profile','allowModelNetwork','allowMinecraftUpstream','targetHost','targetPort','candidate'].includes(key))
+        throw new ProfileConfigError('config-key-unused', `config-key-unused:${key}`);
+      continue;
+    }
+    if (key === 'candidate' || consumer === 'serve' && parsed.data.profile !== 'client-offline' && key !== 'profile' && key !== 'allowModelNetwork') {
       throw new ProfileConfigError('config-key-unused', `config-key-unused:${key}`);
     }
   }

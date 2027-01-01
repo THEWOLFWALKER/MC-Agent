@@ -568,6 +568,8 @@ export type ServeStartupFields = {
   provider?: ServeProviderReport;
 };
 
+import { connectMinecraft, minecraftProfile, requireCandidateSettings } from '../adapters/minecraft/candidate.js';
+
 /** Startup JSON. A generated pairing code is disclosed only to an interactive TTY. */
 export function buildServeStartupDocument(fields: ServeStartupFields, options: { generatedPairingCode?: string; isTty: boolean }): string {
   const emitGeneratedCode = Boolean(options.generatedPairingCode) && options.isTty;
@@ -597,7 +599,9 @@ export async function runServe(options: { db?: string; host?: string; port?: str
   const profile = options.profile ?? profileConfig?.profile ?? 'simulated';
   const pairing = options.pairing ?? true;
   if (profile === 'client-offline' && (host !== '127.0.0.1' || !pairing)) throw new Error('client-offline-requires-paired-loopback-control');
-  if (profile !== 'client-offline' && profileConfig && Object.keys(profileConfig).some(key => key !== 'profile' && key !== 'allowModelNetwork')) {
+  if (profileConfig?.profile === minecraftProfile && profile !== minecraftProfile) throw new Error('candidate-profile-required');
+  if (profile === minecraftProfile && (host !== '127.0.0.1' || !pairing || !options.db || db === ':memory:')) throw new Error('candidate-requires-paired-loopback-and-store');
+  if (profile !== 'client-offline' && profile !== minecraftProfile && profileConfig && Object.keys(profileConfig).some(key => key !== 'profile' && key !== 'allowModelNetwork')) {
     throw new Error('client-offline-config-requires-client-offline-profile');
   }
   const isTty = process.stdout.isTTY === true;
@@ -631,11 +635,15 @@ export async function runServe(options: { db?: string; host?: string; port?: str
     note = { scopeKey: canonicalScopeKey(scope.scope), text: await readWorkspaceNote(process.stdin) };
   } else if (scopeFields.some(field => field !== undefined)) throw new Error('workspace-note-stdin-required');
   const clientOffline = profile === 'client-offline' ? createClientOfflineBridge(profileConfig) : undefined;
-  const runtime = options.loopbackPlayer ? createLoopbackPlayer(db, { disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect }).runtime : createRuntime({
-    profile: profile as 'simulated' | 'simulated-3d' | 'client-offline', db,
+  const candidate = profile === minecraftProfile ? await connectMinecraft(requireCandidateSettings(profileConfig)) : undefined;
+  let runtime: ReturnType<typeof createRuntime>;
+  try {
+    runtime = options.loopbackPlayer ? createLoopbackPlayer(db, { disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect }).runtime : createRuntime({
+    profile: profile as 'simulated' | 'simulated-3d' | 'client-offline' | typeof minecraftProfile, db,
     allowModelNetwork, modelProvider: provider, model: options.model, baseUrl: options.baseUrl, apiKey,
-    ...clientOffline,
+    ...clientOffline, ...candidate,
   });
+  } catch (error) { await candidate?.body.shutdown(); throw error; }
   let server: ReturnType<typeof createControlServer> | undefined;
   try {
     if (provider && (!runtime.providerMetadata.configured || !runtime.providerMetadata.networkEnabled)) {

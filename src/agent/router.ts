@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { minecraftInventory } from '../adapters/minecraft/candidate.js';
 import { craftSample, canCraft } from '../skills/inventory-craft.js';
 import { craftGoal, craftParameters, offeredTargets, resolveCraft } from '../skills/inventory-recipes.js';
 import { raceAbort } from '../providers/shared.js';
@@ -273,7 +274,9 @@ export class ToolRouter {
             if (observation.freshness !== 'current' || observation.gap || inventory.status !== 'complete') {
               return { callId: call.id, name: call.name, ok: false, error: 'inventory-unavailable' };
             }
-            result = { count: inventory.count, source: body.source, revision: observation.revision, freshness: observation.freshness, evidence: 'observation-frame' };
+            const slots = minecraftInventory(observation);
+            result = { count: inventory.count, source: body.source, revision: observation.revision, freshness: observation.freshness,
+              evidence: 'observation-frame', ...(slots ? { slots } : {}) };
             break;
           }
           let snapshot;

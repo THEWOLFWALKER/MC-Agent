@@ -34,8 +34,9 @@ import { SessionSupervisor, type ClientLifecycleAdapter } from '../autonomous/se
 import type { ProviderMetadata } from '../control/dto.js';
 import { navigate } from '../skills/navigation.js';
 import type { MotorFactory } from '../motor/controller.js';
+import { approvedMinecraft, minecraftProfile, minecraftReady } from '../adapters/minecraft/candidate.js';
 
-export type RuntimeProfile = 'simulated' | 'simulated-3d' | 'client-offline' | 'unsupported';
+export type RuntimeProfile = 'simulated' | 'simulated-3d' | 'client-offline' | 'unsupported' | typeof minecraftProfile;
 export type RuntimeNavPort = { navigate: typeof navigate };
 export type RuntimeMotorPort = MotorFactory;
 
@@ -268,9 +269,13 @@ export function createRuntime(options: RuntimeFactoryOptions = {}): RuntimeAssem
     options.gameBundleId ?? TARGET_BUNDLE_ID,
     options.gameVersion ?? TARGET_GAME,
   );
-  if (!['simulated', 'simulated-3d', 'client-offline', 'unsupported'].includes(profile)) throw new Error(`unknown-profile:${profile}`);
+  if (!['simulated', 'simulated-3d', 'client-offline', 'unsupported', minecraftProfile].includes(profile)) throw new Error(`unknown-profile:${profile}`);
   if (profile === 'unsupported') throw new Error('unsupported-profile');
   const providedBody = options.body ?? options.bridge;
+  const candidate = profile === minecraftProfile;
+  if (candidate && (!providedBody || !options.bodyAdapter || !approvedMinecraft(providedBody, options.bodyAdapter)
+    || options.autoReconnect || options.bridgeService || options.clientLifecycle)) throw new Error('candidate-session-required');
+  if (!candidate && (approvedMinecraft(providedBody) || approvedMinecraft(options.bodyAdapter))) throw new Error('candidate-profile-required');
   if (profile === 'client-offline') {
     if (!providedBody) throw new Error('client-offline-body-unavailable');
     assertRealBody(providedBody);
@@ -344,7 +349,7 @@ export function createRuntime(options: RuntimeFactoryOptions = {}): RuntimeAssem
     // reporting it. Without an attached service the runtime's own inputs setting is authoritative.
     let closing = false;
     let recovering = false;
-    const observationAvailable = () => !closing && (options.observationReady?.() ?? true)
+    const observationAvailable = () => !closing && (!candidate || minecraftReady(bridge)) && (options.observationReady?.() ?? true)
       && (!sessionSupervisor.managed || sessionSupervisor.state === 'ready');
     const controlOpen = (): boolean => !recovering && observationAvailable() && (!sessionSupervisor.managed || session.state === 'running')
       && (!bridgeService || bridgeService.status().admissionOpen)
