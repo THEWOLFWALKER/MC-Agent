@@ -14,6 +14,8 @@ const lifetime = 60_000;
 type Pending = NonNullable<SetupView['preview']> & { source: string; wall: number; mono: number };
 const failure = (code: string) => new Error(`setup-${code}`);
 
+function profile({ landmark: _roundOnly, ...settings }: Selection) { return settings; }
+
 function childView(child: SetupChild): SetupChildView {
   const { url, code } = child;
   const match = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(url);
@@ -50,15 +52,23 @@ export function createSetupController(host: SetupHost): SetupController {
         if (typeof key !== 'string' || !fields[key].enumerable || !('value' in fields[key])) throw failure('selection-invalid');
         data[key] = fields[key].value;
       }
+      const enabled = Object.hasOwn(data, 'landmark');
+      if (enabled && (data.landmark !== true || data.mode !== 'inventory')) throw failure('selection-invalid');
+      delete data.landmark;
       value = choices.parse(data);
+      if (enabled) value.landmark = true;
     } catch { throw failure('selection-invalid'); }
     if (value.port !== port) throw failure('selection-invalid');
     if (!modelAvailable && value.mode !== 'inventory') throw failure('model-unavailable');
-    if (saved && JSON.stringify(saved) !== JSON.stringify(value)) throw failure('selection-locked');
+    if (saved && JSON.stringify(saved) !== JSON.stringify(profile(value))) throw failure('selection-locked');
     return value;
   }
   try {
-    if (host.saved !== undefined) saved = validate(host.saved);
+    const prior = host.saved;
+    if (prior !== undefined) {
+      if (Object.hasOwn(prior, 'landmark')) throw failure('selection-invalid');
+      saved = validate(prior);
+    }
     if (host.blocked) block('state-uncertain');
   } catch { block('state-uncertain'); }
 
@@ -117,7 +127,7 @@ export function createSetupController(host: SetupHost): SetupController {
       // A host may return an already exited child. Observe that before publishing credentials.
       await Promise.resolve();
       if (active !== child) throw failure('child-exited');
-      saved = selection;
+      saved = profile(selection);
       return view;
     } catch {
       if (phase !== 'blocked') {

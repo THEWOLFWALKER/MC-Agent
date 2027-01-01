@@ -15,11 +15,13 @@ import { approvedMinecraft, minecraftProfile } from '../adapters/minecraft/candi
 
 import { admitCommission, type CommissionOption } from './commission-admission.js';
 import { registerPlayerCommission } from './player-commission.js';
+import { registerPlayerLandmark } from './player-landmark.js';
 
 export type ControlServerOptions = {
   /** Only the owning setup process may initiate a clean shutdown. */
   setupManaged?: true;
   playerInventory?: true;
+  playerLandmarkPort?: number;
   playerCommission?: CommissionOption;
   playerReadonly?: ReadonlyModelOptions;
   host?: string;
@@ -53,7 +55,7 @@ export type ControlServerOptions = {
   onSseConnection?: (state: 'open' | 'closed') => void;
 };
 
-type PairingState = { codeHash: string; expiresAt: number; used: boolean; sessions: Map<string, { expiresAt: number; csrfHash: string }> };
+type PairingState = { codeHash: string; expiresAt: number; used: boolean; sessions: Map<string, { expiresAt: number; csrfHash: string; landmarkHash?: string }> };
 
 const SESSION_COOKIE = 'furevercraft_session';
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
@@ -143,6 +145,9 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
   const control = runtime?.control ?? runtimeOrControl as ControlService;
   const inventory = options.playerInventory !== undefined;
   const managed = options.setupManaged === true;
+  const landmark = options.playerLandmarkPort;
+  if (landmark !== undefined && (!managed || options.playerInventory !== true || !Number.isInteger(landmark)
+    || landmark < 1024 || landmark > 65535)) throw Error('player-landmark-configuration-invalid');
   if (options.setupManaged !== undefined && (!managed || options.cliBearer !== undefined
     || [inventory, options.playerReadonly !== undefined, options.playerCommission !== undefined].filter(Boolean).length !== 1)) {
     throw Error('setup-managed-configuration-invalid');
@@ -280,6 +285,8 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const route = request.routeOptions.url;
     if (route === '/' || route === '/assets/*' || route === '/api/v1/pair') return;
     if (!authorizeRequest(request, reply)) return reply;
+    if (landmark !== undefined && request.method === 'POST'
+      && (route === '/api/v1/player-landmark/save' || route === '/api/v1/player-landmark/distance')) return;
     // The common SPA mounts with a parallel read of these collections. Do not
     // consult the underlying goal, execution, or diagnostic stores for them.
     switch (route) {
@@ -334,6 +341,7 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     return redact({ provider: control.provider(), profile, serverProfileId, runtimeProfile, pairing: Boolean(pairing),
       cliAccess: options.cliBearer ? 'configured' : 'not-configured',
       ...(inventory ? { playerInventory: true } : {}),
+      ...(landmark !== undefined ? { playerLandmark: true } : {}),
       ...(managed ? { setupManaged: true } : {}),
       ...(commission ? { playerCommission: { provider: commission.config.provider, model: commission.config.model, endpointHost: new URL(commission.config.baseUrl).hostname } } : {}),
       ...(player ? { playerReadonly: { provider: player.config.provider, model: player.config.model, endpointHost: new URL(player.config.baseUrl).hostname } } : {}) });
@@ -345,13 +353,18 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const csrf = request.headers['x-csrf-token'];
     if (session && (!write || typeof csrf === 'string' && safeEqualHashes(hash(csrf), session.csrfHash))) return session;
   }, now);
-  if (player) registerPlayerReadonly(app, player.runtime, player.config, request => {
+  const pairedWriter = (request: FastifyRequest) => {
     if (!isLoopback(request) || !hostOk(request) || request.headers.authorization !== undefined
       || request.headers.origin !== `http://${request.headers.host}`) return;
     const session = sessionOf(request);
     const csrf = request.headers['x-csrf-token'];
     if (session && typeof csrf === 'string' && safeEqualHashes(hash(csrf), session.csrfHash)) return session;
-  }, now);
+  };
+  if (player) registerPlayerReadonly(app, player.runtime, player.config, pairedWriter, now);
+  if (landmark !== undefined && runtime) registerPlayerLandmark(app, runtime, landmark, request => {
+    const session = pairedWriter(request), token = request.headers['x-landmark-token'];
+    if (session?.landmarkHash && typeof token === 'string' && safeEqualHashes(hash(token), session.landmarkHash)) return session;
+  }, () => inventoryWebRoot(runtime, options) === options.webRoot);
   app.get('/api/v1/events', async (request, reply) => {
     if (!authorizeRequest(request, reply)) return reply;
     const query = request.query as { cursor?: string; limit?: string; filter?: string };
@@ -371,9 +384,13 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     pairing.used = true;
     const session = randomBytes(32).toString('hex');
     const csrf = randomBytes(24).toString('hex');
-    pairing.sessions.set(session, { expiresAt: now() + sessionTtlMs, csrfHash: hash(csrf).toString('hex') });
+    // Unlike CSRF, this separate capability must never survive a document reload or a copied tab.
+    const landmarkToken = landmark !== undefined ? randomBytes(24).toString('hex') : undefined;
+    if (landmarkToken) reply.header('Cache-Control', 'no-store');
+    pairing.sessions.set(session, { expiresAt: now() + sessionTtlMs, csrfHash: hash(csrf).toString('hex'),
+      ...(landmarkToken && { landmarkHash: hash(landmarkToken).toString('hex') }) });
     void reply.setCookie(SESSION_COOKIE, session, { httpOnly: true, sameSite: 'strict', path: '/' });
-    return { paired: true, csrfToken: csrf, expiresInMs: sessionTtlMs };
+    return { paired: true, csrfToken: csrf, expiresInMs: sessionTtlMs, ...(landmarkToken && { landmarkToken }) };
   });
 
   app.post('/api/v1/commands', async (request, reply) => {

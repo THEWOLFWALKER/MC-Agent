@@ -22,6 +22,11 @@ export function openSetupHost(options: Options): SetupHost & { close(): void } {
 
   function verify(selection: Selection) {
     check(!blocked && !revoke && files);
+    const flag = Object.getOwnPropertyDescriptor(selection, 'landmark');
+    check(!flag || (flag.enumerable && flag.value === true && selection.mode === 'inventory'));
+    // Keep the old file schema and stopped receipt strict; only the host binds this launch bit.
+    const profile = { ...selection };
+    delete profile.landmark;
     const web = playerWebRoot(webRoot, []);
     check(web === webRoot && ![state,root,...(apiKeyFile ? [apiKeyFile] : [])].some(p => resolve(p) === web || resolve(p).startsWith(web + '/')));
     if (selection.mode !== 'inventory') {
@@ -34,25 +39,28 @@ export function openSetupHost(options: Options): SetupHost & { close(): void } {
       check(s.isFile() && !(s.mode & 0o022n));
       return `${s.dev}:${s.ino}:${s.ctimeNs}`;
     });
-    return JSON.stringify([files.verify(selection), ...stamp]);
+    const fingerprint = JSON.stringify([files.verify(profile), ...stamp, Boolean(flag)]);
+    return { fingerprint, profile, enabled: Boolean(flag) };
   }
   function prepare(selection: Selection) {
     preview = undefined;
-    try { return preview = verify(selection); } catch { throw unavailable(); }
+    try { return preview = verify(selection).fingerprint; } catch { throw unavailable(); }
   }
 
   async function start(selection: Selection, signal: AbortSignal): Promise<SetupChild> {
     const expected = preview;
     preview = undefined;
-    check(!signal.aborted && expected && files && expected === verify(selection));
+    check(!signal.aborted && expected && files);
+    const { fingerprint, profile, enabled } = verify(selection);
+    check(expected === fingerprint);
     let proc: ChildProcess;
     let launch: Launch;
     let code: string;
     try {
-      const run = files.begin(selection);
+      const run = files.begin(profile);
       code = run.code;
-      launch = { db: run.db, config: run.config, pair: run.pair, init: run.init, mode: selection.mode, webRoot,
-        ...(selection.mode !== 'inventory' && { apiKeyFile }) };
+      launch = { db: run.db, config: run.config, pair: run.pair, init: run.init, mode: profile.mode, webRoot,
+        ...(enabled && { landmark: true }), ...(profile.mode !== 'inventory' && { apiKeyFile }) };
       // Keep terminal SIGINT in the launcher. Retain the referenced IPC lifeline:
       // only its explicit stop may authorize a clean receipt; disconnect revokes.
       proc = fork(worker, [], { execPath: process.execPath, execArgv: [], cwd: '/', env: {},

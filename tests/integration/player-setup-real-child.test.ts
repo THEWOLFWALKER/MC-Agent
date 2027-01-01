@@ -10,7 +10,8 @@ import { installInboundFixture } from './player-setup-wire.js';
 // Opt in on a clean Node 22 build with the trusted, locked *test* dependency tree.
 // No package installation or browser download is performed. The operator supplies neither a game nor credentials.
 const install = process.env.FEC_SETUP_TEST_INSTALL;
-it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('opens and reopens a managed %s child; only the wizard may end it', async mode => {
+it.skipIf(!install).each(['inventory', 'questions', 'commission', 'landmark'] as const)('opens and reopens a managed %s child; only the wizard may end it', async scenario => {
+  const mode = scenario === 'landmark' ? 'inventory' : scenario;
   expect(process.versions.node.split('.')[0]).toBe('22');
   const dist = realpathSync('dist'), webRoot = join(dist, 'web');
   const built = (name: string) => import(pathToFileURL(join(dist, 'launcher', name + '.js')).href);
@@ -30,7 +31,13 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('ope
   try {
     installInboundFixture(install!, root, log);
     let priorEpoch = '', priorCode = '', priorTicket = '', priorSession = '', database = 0;
-    for (const reopen of [false, true]) {
+    // Same dedicated DB, three independent launches. The middle launch deliberately stays opted out.
+    const launches = scenario === 'landmark' ? ['save', undefined, 'distance'] : [undefined, undefined];
+    const landmarkPath = '/api/v1/player-landmark/';
+    for (const [round, op] of launches.entries()) {
+      const reopen = round > 0;
+      const previous = Array.from({ length: round }, () => ['joined', 'quit']).flat();
+      const requests: string[] = [];
       const started = performance.now();
       const host = openSetupHost({ state, root, port, webRoot, apiKeyFile });
       const code = randomBytes(20).toString('hex');
@@ -44,6 +51,13 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('ope
         let unexpectedRequest = false;
         await context.route('**/*', route => {
           const request = route.request(), url = new URL(request.url());
+          if (url.pathname.startsWith(landmarkPath)) {
+            requests.push(request.method() + ' ' + url.pathname + url.search);
+            if (op && requests.length === 1 && allowed.has(url.origin) && url.origin !== setup &&
+              requests[0] === `POST ${landmarkPath}${op}`) return route.continue();
+            unexpectedRequest = true;
+            return route.abort();
+          }
           if (allowed.has(url.origin) && (url.origin === setup || request.method() === 'GET' || url.pathname === '/api/v1/pair')) return route.continue();
           unexpectedRequest = true;
           return route.abort();
@@ -74,12 +88,17 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('ope
         priorSession = session;
         expect((await post('preview', { ...selection, version: '26.3' })).status()).toBe(409);
         if (!apiKeyFile) expect((await post('preview', { ...selection, mode: 'questions' })).status()).toBe(409);
+        const enable = wizard.getByRole('checkbox', { name: 'Enable landmark and distance for this launch only', exact: true });
+        if (scenario === 'landmark') {
+          expect(await enable.isChecked()).toBe(false);
+          if (op) await enable.check();
+        } else if (mode !== 'inventory') expect(await enable.count()).toBe(0);
         const preview = wizard.waitForResponse(setup + '/setup/v1/preview');
         await wizard.getByRole('button', { name: /^Preview$|^预览$/ }).click();
         const previewView = await (await preview).json();
         expect(previewView.phase).toBe('preview');
-        expect(previewView.preview.selection).toEqual(selection);
-        expect(events()).toEqual(reopen ? ['joined', 'quit'] : []);
+        expect(previewView.preview.selection).toEqual(op ? { ...selection, landmark: true } : selection);
+        expect(events()).toEqual(previous);
         expect(readdirSync(state).sort()).toEqual(reopen ? ['player.sqlite', 'profile.json', 'stopped.json'] : []);
         priorTicket = previewView.preview.ticket;
         const start = wizard.waitForResponse(setup + '/setup/v1/start', { timeout: 40_000 });
@@ -130,9 +149,37 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('ope
         expect(await response.json()).toEqual({ state: 'rejected', code: `player-${mode === 'questions' ? 'readonly' : mode}-command-disabled` });
         const config = await (await context.request.get(api + 'config')).json();
         expect(config).toMatchObject({ setupManaged: true, cliAccess: 'not-configured', provider: { networkEnabled: false } });
-        expect(Object.keys(config).filter(k => k.startsWith('player'))).toEqual([
+        expect(Object.keys(config).filter(k => k.startsWith('player')).sort()).toEqual([
           mode === 'inventory' ? 'playerInventory' : mode === 'questions' ? 'playerReadonly' : 'playerCommission',
+          ...(op ? ['playerLandmark'] : []),
         ]);
+        const panel = page.getByRole('region', { name: 'Landmark and distance', exact: true });
+        expect(requests).toEqual([]);
+        if (!op) expect(await panel.count()).toBe(0);
+        else {
+          expect(config.playerLandmark).toBe(true);
+          const confirm = panel.getByRole('checkbox', { name: /same server and save.*this request only/i });
+          const save = panel.getByRole('button', { name: 'Save current foot cell' });
+          const distance = panel.getByRole('button', { name: 'Check distance' });
+          expect(await confirm.isChecked()).toBe(false);
+          expect(await save.isDisabled()).toBe(true);
+          expect(await distance.isDisabled()).toBe(true);
+          await confirm.check();
+          expect(requests).toEqual([]);
+          const result = page.waitForResponse(player + landmarkPath + op);
+          await (op === 'save' ? save : distance).click();
+          const reply = await result;
+          expect(reply.status()).toBe(200);
+          const { accountId, serverProfileId, worldGenerationId, dimension, connectionEpoch, bodyEpoch } = status.context;
+          expect(reply.request().postDataJSON()).toEqual({ confirmSameSave: true,
+            context: { accountId, serverProfileId, worldGenerationId, dimension, connectionEpoch, bodyEpoch } });
+          // The synthetic worker stands at (.5, 5, .5) on every launch; no movement or route is inferred.
+          expect(await reply.json()).toEqual(op === 'save' ? { state: 'saved' } : { state: 'distance', blocks: 0 });
+          await panel.getByText(op === 'save' ? 'Saved.' : 'Estimated 3D distance: 0 blocks.', { exact: true }).waitFor();
+          expect(await confirm.isChecked()).toBe(false);
+          expect(await save.count()).toBe(0);
+          expect(await distance.isDisabled()).toBe(true);
+        }
         for (const command of ['stop', 'quit']) {
           const denied = await context.request.post(api + 'commands', { headers: { origin: player, 'x-csrf-token': csrfToken },
             data: { requestId: 'child-' + command, command, payload: {} } });
@@ -141,7 +188,7 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('ope
         }
         expect((await (await post('status', {})).json()).phase).toBe('running');
         expect(await (await context.request.get(api + 'status')).json()).toMatchObject({ stopping: false, context: status.context });
-        expect(events()).toEqual(reopen ? ['joined', 'quit', 'joined'] : ['joined']);
+        expect(events()).toEqual([...previous, 'joined']);
         const stopping = wizard.waitForResponse(setup + '/setup/v1/stop', { timeout: 18_000 });
         await wizard.getByRole('button', { name: /^Stop$|^停止$/ }).click();
         const stopped = await (await stopping).json();
@@ -153,7 +200,12 @@ it.skipIf(!install).each(['inventory', 'questions', 'commission'] as const)('ope
         const inode = lstatSync(join(state, 'player.sqlite')).ino;
         if (reopen) expect(inode).toBe(database);
         database = inode;
-        expect(events()).toEqual(reopen ? ['joined', 'quit', 'joined', 'quit'] : ['joined', 'quit']);
+        expect(events()).toEqual([...previous, 'joined', 'quit']);
+        expect(requests).toEqual(op ? [`POST ${landmarkPath}${op}`] : []);
+        if (scenario === 'landmark') {
+          expect(JSON.parse(readFileSync(join(state, 'stopped.json'), 'utf8')).saved).toEqual(selection);
+          expect(readFileSync(join(state, 'profile.json'), 'utf8')).not.toMatch(/landmark/i);
+        }
         expect(unexpectedRequest).toBe(false);
       } finally {
         await context.close();

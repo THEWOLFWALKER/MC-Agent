@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GoalPanel } from './onboarding/GoalPanel';
 import { InventoryView, useInventory } from './InventoryView';
 import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
+import { useLandmark } from './PlayerLandmark';
 import { PlayerReadonly, useQuestion } from './PlayerReadonly';
 import { PlayerCommission, useCommission } from './PlayerCommission';
 import { connection, turnResponse } from './onboarding/connection';
@@ -164,6 +165,9 @@ export default function App() {
   const inventory = useInventory((inventoryMode || activeTab === 'overview') && candidate && !pairingRequired && allowed, inventoryConnected,
     capabilities?.profile === inventoryProfile ? status : undefined);
   const { invalidate: clearInventory, check: checkInventory } = inventory;
+  const landmark = useLandmark(inventoryMode && allowed && inventoryConnected && inventory.view?.state !== 'denied'
+    && config?.setupManaged === true && config.playerLandmark === true, status);
+  const { clear: clearLandmark, check: checkLandmark } = landmark;
   const commissionMode = !inventoryMode && config?.playerCommission !== undefined;
   const questionMode = !inventoryMode && !commissionMode && config?.playerReadonly !== undefined;
   const dedicated = inventoryMode || commissionMode || questionMode;
@@ -174,7 +178,7 @@ export default function App() {
   const question = useQuestion(activeTab === 'overview' && questionMode, inventoryConnected && !busy,
     status, capabilities, provider, config, inventory.view?.state === 'denied');
   const { check: checkQuestion, revoke: revokeQuestion, reject: rejectQuestion } = question;
-  const interrupt = useCallback(() => { revokeCommission(); revokeQuestion(); clearInventory(); }, [clearInventory, revokeQuestion, revokeCommission]);
+  const interrupt = useCallback(() => { revokeCommission(); revokeQuestion(); clearInventory(); clearLandmark(); }, [clearInventory, revokeQuestion, revokeCommission, clearLandmark]);
   useEffect(() => { if (question.denied || commission.rejected) clearInventory('denied'); }, [question.denied, commission.rejected, clearInventory]);
   const worldCells = (status?.context as { cells?: Record<string, string> } | undefined)?.cells ?? {};
 
@@ -204,6 +208,7 @@ export default function App() {
       if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
       if (nextConfig?.setupManaged === true) managed.current = true;
       checkInventory(nextStatus, nextCapabilities.profile);
+      checkLandmark(nextStatus);
       checkQuestion(nextStatus, nextCapabilities, nextProvider, nextConfig);
       checkCommission(nextStatus, nextCapabilities, nextProvider, nextConfig);
       if (resync && resync === inventoryResync.current && inventoryResynced(resync.scope, nextStatus, nextCapabilities.profile)) {
@@ -221,7 +226,7 @@ export default function App() {
       if (isAuthError(cause)) { setPairingRequired(true); setReadError('This browser could not read the current status.'); }
       else setReadError('The latest data could not be read. Previously loaded values may be out of date.');
     } finally { refreshingRef.current = false; setRefreshing(false); }
-  }, [checkInventory, checkQuestion, checkCommission, interrupt]);
+  }, [checkInventory, checkQuestion, checkCommission, checkLandmark, interrupt]);
 
   useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2500); return () => clearInterval(timer); }, [refresh]);
 
@@ -244,6 +249,7 @@ export default function App() {
         else {
           const next = { ...snapshot, executions: snapshot.executionsTotal };
           checkInventory(next, snapshot.capabilities?.profile ?? snapshot.context?.serverProfileId);
+          checkLandmark(next);
           checkQuestion(next, snapshot.capabilities, snapshot.provider);
           checkCommission(next, snapshot.capabilities, snapshot.provider);
         }
@@ -263,7 +269,7 @@ export default function App() {
       },
     }, cursor.current);
     return stop;
-  }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion, checkCommission]);
+  }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion, checkCommission, checkLandmark]);
 
   const submitPair = async () => {
     setPairError(undefined);
@@ -375,6 +381,7 @@ export default function App() {
     </section>
   );
   if (inventoryMode) return <PlayerInventory zh={zh} changeLanguage={()=>setZh(!zh)} pairing={pairingPanel}
+    landmark={landmark}
     inventory={inventory} status={status} ready={inventoryConnected} conflict={!!config && !allowed}
     refresh={refresh} refreshing={refreshing} />;
   const commissionBlock = commissionMode ? tr('单次委托模式', 'One-time commission mode') : undefined;

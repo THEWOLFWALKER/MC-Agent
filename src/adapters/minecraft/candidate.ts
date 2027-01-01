@@ -52,8 +52,12 @@ function loadCandidate(root: string) {
   return { api: load('mineflayer'), data };
 }
 
-type Session = { currentRevision(): string; body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
+type Session = { port: number; currentRevision(): string; body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
 const sessions = new WeakMap<object, Session>();
+export function matchesMinecraftPort(body: object, port: number): boolean {
+  const session = sessions.get(body);
+  return !!session && session.body === body && session.port === port;
+}
 const ports = new WeakMap<object, Session>();
 const commissionBodies = new WeakSet<object>();
 export const isCommissionBody = (body:object):boolean => commissionBodies.has(body);
@@ -433,7 +437,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       position: this.position, inventory: this.inventory, cells: {}, ui: 'gameplay', source: 'observed-server', fields: {}, freshness: 'current', gap }; },
     cell: () => 'unknown', walk: deny, place: deny, setUi: deny, shutdown,
   };
-  const session: Session = { body, adapter, binding, ready, currentRevision: () => String(revision), moving: () => !!running && !running.signal.aborted && connected(), budget };
+  const session: Session = { port, body, adapter, binding, ready, currentRevision: () => String(revision), moving: () => !!running && !running.signal.aborted && connected(), budget };
   try {
     const limit = clock.now() + 12000;
     while (!ready()) { check(!invalid && clock.now() < limit, 'join-failed'); await delay(50); }

@@ -603,7 +603,7 @@ export function buildServeStartupDocument(fields: ServeStartupFields, options: {
   return JSON.stringify(redacted);
 }
 
-export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; ready: (doc: string) => void }) {
+export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; landmark?: true; ready: (doc: string) => void }) {
   const invalid = () => new Error('player-commission-configuration-invalid');
   if (options.initPlayerCommission && options.playerCommission !== true) throw invalid();
   if (options.playerCommission !== undefined && typeof options.playerCommission !== 'boolean'
@@ -645,12 +645,15 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
   }
   const codes = resolveServePairingCode({ pairing, isTty, explicit: pair ?? process.env.MINECRAFT_AGENT_PAIRING_CODE });
   const cliBearer = options.cliBearer ?? process.env.MINECRAFT_AGENT_CLI_TOKEN;
+  let playerLandmarkPort: number | undefined;
   if (setup) {
+    if (setup.landmark !== undefined && (setup.landmark !== true || setup.inventory !== true)) throw Error('setup-profile');
     if (profile !== minecraftProfile || !options.config || !profileConfig || !options.webRoot || options.port !== '0'
       || cliBearer !== undefined || options.allowedOrigin !== undefined || options.provider !== undefined
       || [setup.inventory, options.playerReadonly, options.playerCommission].filter(Boolean).length !== 1) throw Error('setup-profile');
     if (setup.inventory) {
       const settings = requireCandidateSettings(profileConfig);
+      if (setup.landmark === true) playerLandmarkPort = settings.port;
       if (settings.maxDigs !== 0 || settings.allowApproach || profileConfig.allowModelNetwork || options.apiKeyFile
         || options.apiKey || !options.pairingCode || !/^[a-f0-9]{40}$/.test(options.pairingCode)) throw Error('setup-inventory');
       playerWebRoot(options.webRoot, [db, options.config]);
@@ -716,6 +719,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
     server = createControlServer(runtime, { host, pairing, pairingCode: codes.pairingCode, cliBearer, webRoot: options.webRoot, allowedOrigin: options.allowedOrigin, playerReadonly,
       ...(setup ? { setupManaged: true as const } : {}),
       ...(setup?.inventory ? { playerInventory: true as const } : {}),
+      ...(playerLandmarkPort !== undefined ? { playerLandmarkPort } : {}),
       playerCommission: commission && commissionConfig ? { config: commissionConfig, port: commission.port } : undefined });
     await runtime.start();
     if (note) {

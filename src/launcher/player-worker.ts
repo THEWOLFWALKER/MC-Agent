@@ -4,7 +4,7 @@ import type { Selection } from './player-contract.js';
 
 export type Launch = {
   mode: Selection['mode']; db: string; config: string; webRoot: string;
-  pair: string; init: boolean; apiKeyFile?: string;
+  pair: string; init: boolean; apiKeyFile?: string; landmark?: true;
 };
 
 // Only a fork with an IPC parent can enter. Losing the parent never authorizes a
@@ -26,10 +26,12 @@ process.on('message', message => {
 });
 
 async function serve(input: Launch) {
-  const { buildServeStartupDocument, runServe } = await import('../cli/main.js');
   const { db, config, webRoot, mode, pair, init, apiKeyFile } = input;
   const inventory = mode === 'inventory', questions = mode === 'questions', commission = mode === 'commission';
+  const landmark = Object.hasOwn(input, 'landmark');
+  if (landmark && (!inventory || input.landmark !== true)) lost();
   if ((!inventory && !questions && !commission) || (init && !commission) || Boolean(apiKeyFile) === inventory) lost();
+  const { buildServeStartupDocument, runServe } = await import('../cli/main.js');
   const code = readFileSync(pair, 'utf8');
   if (!/^[a-f0-9]{40}$/.test(code) || !process.connected) lost();
   const profile = 'minecraft-26.1-candidate';
@@ -37,7 +39,7 @@ async function serve(input: Launch) {
     ...(commission ? { playerCommission: true, initPlayerCommission: init, pairCodeFile: pair, apiKeyFile }
       : { pairingCode: code, ...(questions && { playerReadonly: true, apiKeyFile }) }),
   }, {
-    inventory,
+    inventory, ...(landmark && { landmark: true as const }),
     ready(doc: string) {
       const actual = JSON.parse(doc);
       const url = actual.listening;

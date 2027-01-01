@@ -1,4 +1,4 @@
-import type { Selection, SetupView } from '../../../src/launcher/player-contract';
+import type { Selection, SetupView } from '../../../src/launcher/player-contract.js';
 export type { Selection, SetupView };
 export type Op = 'pair' | 'status' | 'preview' | 'cancel' | 'start' | 'stop';
 const hex40 = /^[a-f0-9]{40}$/, hex48 = /^[a-f0-9]{48}$/;
@@ -9,28 +9,54 @@ export function valid(s: Selection, v: SetupView) {
     && typeof s.username === 'string' && /^[a-zA-Z0-9_]{3,16}$/.test(s.username)
     && typeof s.world === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(s.world) && !['.', '..'].includes(s.world)
     && (s.mode === 'inventory' || (v.modelAvailable && ['commission', 'questions'].includes(s.mode)))
-    && typeof s.approach === 'boolean' && (!s.approach || s.mode === 'commission') && Object.keys(s).length === 7;
+    && typeof s.approach === 'boolean' && (!s.approach || s.mode === 'commission')
+    && (Object.hasOwn(s,'landmark') ? s.mode==='inventory' && s.landmark===true && Object.keys(s).length===8 : Object.keys(s).length===7);
 }
 const same = (a: Selection, b: Selection) => (Object.keys(a) as (keyof Selection)[]).every(k => a[k] === b[k]);
 export function parseView(v: SetupView, previous?: SetupView, requested?: Selection) {
   const {phase, saved, preview, child} = v;
   if (!['idle','preview','starting','running','stopping','blocked'].includes(phase) || !port(v.port)
     || typeof v.modelAvailable !== 'boolean' || (previous && (previous.port !== v.port || previous.modelAvailable !== v.modelAvailable))
-    || (saved !== undefined && !valid(saved, v)) || (previous?.saved && (!saved || !same(previous.saved,saved)))
+    || (saved !== undefined && (!valid(saved, v) || saved.landmark !== undefined)) || (previous?.saved && (!saved || !same(previous.saved,saved)))
     || (phase === 'preview') !== !!preview || (phase === 'running') !== !!child) throw Error();
   if (preview && (!valid(preview.selection,v) || (saved && !same(saved,preview.selection))
     || !Number.isSafeInteger(preview.expiresAt) || typeof preview.ticket !== 'string' || !hex48.test(preview.ticket))) throw Error();
-  if (requested && (!preview || !same(requested,preview.selection) || !!saved !== !!previous?.saved)) throw Error();
+  if (requested && (!preview || !same(requested,preview.selection) || requested.landmark !== preview.selection.landmark || !!saved !== !!previous?.saved)) throw Error();
   if (child) {
     const match = typeof child.url === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(child.url);
     if (!saved || !match || !port(Number(match[1])) || child.url === location.origin || typeof child.code !== 'string'
-      || !hex40.test(child.code) || (previous?.preview && !same(previous.preview.selection,saved))) throw Error();
+      || !hex40.test(child.code) || (previous?.preview && !same(saved,previous.preview.selection))) throw Error();
   }
   return v;
 }
-export async function post(op: Op, body: object, session: string) {
+// A preview can resolve after visibilitychange/pagehide. Keep only enough
+// authority in this closure to attempt cancellation of that exact ticket once.
+export function previewLease(session: string) {
+  let ticket: string | undefined, hidden = false, spent = false;
+  function hide() {
+    hidden = true;
+    if (!ticket || spent) return;
+    spent = true;
+    void post('cancel', {ticket}, session, true).catch(() => {});
+  }
+  return {
+    hide,
+    receive(value: string) {
+      if (spent || ticket || !hex48.test(value)) return false;
+      ticket = value;
+      if (hidden) hide();
+      return !hidden;
+    },
+    consume(value: string) {
+      if (hidden || spent || value !== ticket) return false;
+      spent = true; return true;
+    },
+  };
+}
+export async function post(op: Op, body: object, session: string, keepalive = false) {
   const response = await fetch(`/setup/v1/${op}`, {
     method:'POST', credentials:'omit', mode:'same-origin', redirect:'error', cache:'no-store', referrerPolicy:'no-referrer',
+    ...(op==='cancel' && keepalive && {keepalive:true}),
     headers: { 'content-type':'application/json', ...(op !== 'pair' && {'x-setup-session':session}) },
     body: JSON.stringify(body), signal:AbortSignal.timeout(35000),
   });

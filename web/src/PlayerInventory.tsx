@@ -1,6 +1,7 @@
 import React from 'react';
 import { inventoryKey, inventoryProfile, type Capabilities, type Config, type Provider, type Status } from './api';
 import { InventoryView, type useInventory } from './InventoryView';
+import { PlayerLandmark, type useLandmark } from './PlayerLandmark';
 import { Icon, dimensionLabel } from './onboarding/ui';
 
 export function inventoryOnlyConfig(config?: Config, caps?: Capabilities, provider?: Provider, status?: Status) {
@@ -15,6 +16,7 @@ type Props = {
   zh: boolean; changeLanguage: () => void; pairing: React.ReactNode;
   inventory: ReturnType<typeof useInventory>; status?: Status; ready: boolean; conflict: boolean;
   refresh: () => Promise<void>; refreshing: boolean;
+  landmark: ReturnType<typeof useLandmark>;
 };
 
 export function SetupStopNotice({zh}: {zh: boolean}) {
@@ -23,7 +25,7 @@ export function SetupStopNotice({zh}: {zh: boolean}) {
     : 'Closing this tab does not stop the player. Select Stop on the setup page. If you lose that page, press Ctrl+C in the original terminal and wait for stop confirmation before restarting.'}</p>;
 }
 
-export function PlayerInventory({zh, changeLanguage, pairing, inventory, status, ready, conflict, refresh, refreshing}: Props) {
+export function PlayerInventory({zh, changeLanguage, pairing, inventory, status, ready, conflict, refresh, refreshing, landmark}: Props) {
   const tr = (cn: string, en: string) => zh ? cn : en;
   const context = ready && inventoryKey(status) ? status?.context : undefined;
   return <div className="workspace">
@@ -39,11 +41,14 @@ export function PlayerInventory({zh, changeLanguage, pairing, inventory, status,
         : !context ? <p role="status">{tr('尚未确认当前玩家状态，暂不能查看背包。','Current player state unconfirmed. Inventory unavailable.')}</p>
         : <>
           <div className="current-goal">
-            <span>{tr('本地只读','Local · Read only')}</span>
+            <span>{landmark.scope ? tr('背包只读 · 本机记点','Read-only inventory · Local landmark') : tr('本地只读','Local · Read only')}</span>
             <h2 className="hero-explain">{String(context.accountId)}</h2>
             <p>{String(context.worldGenerationId)} · {dimensionLabel(context.dimension,zh)}</p>
           </div>
           <InventoryView inventory={inventory} zh={zh} />
+          {landmark.scope && <PlayerLandmark entry={landmark} zh={zh} />}
+          {landmark.restart && <p className="notice">{tr('本页没有记点权限。请使用原配对页；若已关闭或刷新，请从设置页停止玩家，确认停止后重新启动并配对。',
+            'Use the original paired tab for landmarks. If it was closed or refreshed, stop the player on the setup page, wait for confirmation, then restart and pair.')}</p>}
           <p className="muted">{tr('清单来自本次连接的协议快照，不代表已独立核实游戏结果。',
             'This connection’s inventory snapshot is not independent proof of a game result.')}</p>
         </>}

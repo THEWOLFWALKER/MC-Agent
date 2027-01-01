@@ -45,6 +45,7 @@ export type Capabilities = {
 };
 export type Config = { provider?: Provider; profile?: string; pairing?: boolean; cliAccess?: string;
   playerInventory?: true;
+  playerLandmark?: true;
   setupManaged?: true;
   playerCommission?: { provider: string; model: string; endpointHost: string };
   playerReadonly?: { provider: string; model: string; endpointHost: string } };
@@ -65,17 +66,34 @@ export class ApiError extends Error {
 }
 
 let csrfToken: string | undefined;
+// Unlike ordinary pairing, landmark authority never survives a document change.
+let landmarkGrant: { token: string; scope?: string } | undefined;
+let pairGeneration = 0;
+export function forgetLandmark() { pairGeneration++; landmarkGrant = undefined; }
+export function hasLandmarkGrant() { return !!landmarkGrant && hasPairToken(); }
+export function bindLandmark(scope: string) {
+  if (!landmarkGrant || !hasPairToken() || !scope || (landmarkGrant.scope && scope !== landmarkGrant.scope)) {
+    forgetLandmark(); return false;
+  }
+  landmarkGrant.scope = scope; return true;
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', forgetLandmark);
 try { csrfToken = typeof sessionStorage === 'undefined' ? undefined : sessionStorage.getItem('furevercraft.csrf') ?? undefined; } catch { csrfToken = undefined; }
 export const isAuthError = (error: unknown) => error instanceof ApiError && (error.status === 401 || error.code === 'origin-required');
 
 /** Pairing keeps the CSRF token in sessionStorage; the session itself is an HttpOnly cookie. */
 export async function pair(code: string): Promise<{ expiresInMs?: number }> {
+  forgetLandmark();
+  const generation = pairGeneration;
   const response = await fetch('/api/v1/pair', {
     method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }),
   });
-  const body = await response.json().catch(() => ({})) as { csrfToken?: string; expiresInMs?: number; error?: { code?: string } };
+  const body = await response.json().catch(() => ({})) as { csrfToken?: string; landmarkToken?: unknown; expiresInMs?: number; error?: { code?: string } };
+  if (generation !== pairGeneration) throw Error('pair-superseded');
   if (!response.ok || !body.csrfToken) throw new ApiError(body.error?.code ?? `http-${response.status}`, response.status, body);
   csrfToken = body.csrfToken;
+  landmarkGrant = typeof body.landmarkToken === 'string' && /^[a-f0-9]{48}$/.test(body.landmarkToken)
+    && body.landmarkToken !== csrfToken && (typeof window === 'undefined' || !window.opener) ? { token: body.landmarkToken } : undefined;
   try { sessionStorage.setItem('furevercraft.csrf', body.csrfToken); } catch { /* storage may be disabled */ }
   return { expiresInMs: body.expiresInMs };
 }
@@ -231,7 +249,59 @@ export function commissionReceipt(raw: unknown, expected?: string): CommissionRe
 type CommissionPost = { requestId: string; source: Record<string, unknown> } & (
   { path: 'propose'; question: string } | { path: 'approve'; previewId: string } | { path: 'cancel' });
 
+type LandmarkOp = 'save' | 'distance';
+export type LandmarkResult = { state: 'saved' | 'empty' | 'unavailable' } | { state: 'distance'; blocks: number };
+
+export function landmarkResult(op: LandmarkOp, raw: unknown): LandmarkResult {
+  const r = raw as LandmarkResult;
+  if (exact(r, ['state']) && r.state === (op === 'save' ? 'saved' : 'empty')) return r;
+  if (op === 'distance' && exact(r, ['state','blocks']) && r.state === 'distance' && Number.isFinite(r.blocks)
+    && (r.blocks === 0 || r.blocks >= 1) && r.blocks <= Math.hypot(59999999,384,59999999)) return r;
+  return { state: 'unavailable' };
+}
+
+// Page-local: a lost save response must not re-arm save on a reconnect.
+export function landmarkLease() {
+  let permission: string | undefined, current: AbortController | undefined, spent = false;
+  return {
+    get spent() { return spent; },
+    allow(scope?: string) { permission = current ? undefined : scope; },
+    take(op: LandmarkOp, scope: string) {
+      const confirmed = scope && permission === scope;
+      permission = undefined;
+      if (!confirmed || current || (op === 'save' && spent)) return;
+      if (op === 'save') spent = true;
+      current = new AbortController();
+      return current.signal;
+    },
+    finish(signal: AbortSignal) {
+      if (signal !== current?.signal || signal.aborted) return false;
+      current = undefined;
+      return true;
+    },
+    clear() { permission = undefined; current?.abort(); current = undefined; },
+  };
+}
+
 export const api = {
+  landmark: async (op: LandmarkOp, source: Record<string, unknown>, signal: AbortSignal): Promise<LandmarkResult> => {
+    const scope = inventoryScope(source), grant = landmarkGrant;
+    if (!csrfToken || !grant || signal.aborted || !scope || source.dimension !== 'minecraft:overworld'
+      || (op !== 'save' && op !== 'distance') || !bindLandmark(scope)) throw Error('landmark-unavailable');
+    const context = Object.fromEntries(inventoryFields.map(field => [field, source[field]]));
+    const combined = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+    const response = await fetch(`/api/v1/player-landmark/${op}`, {
+      method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      signal: combined,
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken, 'x-landmark-token': grant.token },
+      body: JSON.stringify({ context, confirmSameSave: true }),
+    });
+    if ((response.status === 401 || response.status === 403) && landmarkGrant === grant) forgetLandmark();
+    if (response.status !== 200) throw new ApiError('landmark-unavailable', response.status, undefined);
+    const result = landmarkResult(op, await response.json());
+    if (landmarkGrant !== grant || !hasPairToken() || combined.aborted) throw Error('landmark-unavailable');
+    return result;
+  },
   commission: async (signal?: AbortSignal, post?: CommissionPost): Promise<unknown> => {
     if (signal?.aborted) throw new ApiError('pair-required', 401, undefined);
     const init: RequestInit = { signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };

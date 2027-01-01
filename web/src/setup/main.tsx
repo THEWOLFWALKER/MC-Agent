@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { parseSession, parseView, post, valid, validCode, type Op, type Selection, type SetupView } from './protocol';
+import { parseSession, parseView, post, previewLease, valid, validCode, type Op, type Selection, type SetupView } from './protocol';
 import './setup.css';
 
 const zh = navigator.language.toLowerCase().startsWith('zh');
@@ -24,10 +24,16 @@ const reasons = new Map([
 ]);
 const unknown = t('结果未确认。不会自动重试，请查询状态。','Outcome unconfirmed. Check status. Nothing will be retried automatically.');
 const expired = reasons.get('setup-ticket-invalid')!;
+const hiddenPreview = t('此页不再使用该预览。取消不保证送达，请重新预览。','This page discarded the preview. Cancellation delivery is not guaranteed. Preview again.');
 const blank: Selection = {version:'26.1', auth:'offline', port:0, username:'', world:'', mode:'inventory', approach:false};
+const landmarkNote = t('开启不等于保存。仅在本机长期保留一个脚格，本版不能覆盖或删除。多次查距可能推断位置。换服、改映射、重置或替换存档后请停用。',
+  'Enabling does not save a point. One foot cell is kept locally long term. This version cannot overwrite or delete it. Repeated checks may reveal location. Disable after a server, mapping or save change or reset.');
+const withoutLandmark = ({landmark, ...rest}: Selection): Selection => rest;
 
 function Setup() {
   const session = useRef(''), sequence = useRef(0), inflight = useRef<Op>(), deadline = useRef(0);
+  const optIn = useRef(false);
+  const lease = useRef<ReturnType<typeof previewLease>>();
   const [view,setView] = useState<SetupView>();
   const [busy,setBusy] = useState<Op>();
   const [draft,setDraft] = useState(blank);
@@ -42,9 +48,18 @@ function Setup() {
 
   // Never persist a permission across document navigation, including back/forward cache.
   useEffect(() => {
-    const leave = () => { sequence.current++; session.current=''; document.getElementById('root')!.hidden=true; };
+    const leave = () => { lease.current?.hide(); optIn.current=false; sequence.current++; session.current=''; document.getElementById('root')!.hidden=true; };
     const restore = (e: PageTransitionEvent) => { if (e.persisted) location.reload(); };
-    const hide = () => { if(document.hidden) setShow(false); };
+    const hide = () => {
+      if (!document.hidden) return;
+      setShow(false);
+      if (!optIn.current) return;
+      if (lease.current && inflight.current !== 'start' && inflight.current !== 'cancel') {
+        lease.current.hide(); setNotice(hiddenPreview);
+      }
+      optIn.current=false; setDraft(withoutLandmark);
+      setView(old => old?.preview?.selection.landmark ? {...old,phase:'idle',preview:undefined} : old);
+    };
     window.addEventListener('pagehide',leave); window.addEventListener('pageshow',restore); document.addEventListener('visibilitychange',hide);
     return () => { window.removeEventListener('pagehide',leave); window.removeEventListener('pageshow',restore); document.removeEventListener('visibilitychange',hide); };
   },[]);
@@ -53,17 +68,22 @@ function Setup() {
     const tick = () => {
       const left=remaining();
       if (left <= 0 || left > 60000) {
-        setView({...view!,phase:'idle',preview:undefined});setNotice(expired);
+        optIn.current=false;setDraft(withoutLandmark);setView({...view!,phase:'idle',preview:undefined});setNotice(expired);
       } else setSeconds(Math.ceil(left/1000));
     };
     tick(); const timer = setInterval(tick,200); return () => clearInterval(timer);
   },[preview,busy,uncertain]);
 
   async function run(op: Op) {
+    if (op!=='pair' && !session.current) return;
+    if ((op==='preview' && draft.landmark || op==='start' && preview?.selection.landmark) && (!optIn.current || document.hidden)) return;
     if (inflight.current && !(op==='stop' && ['start','status'].includes(inflight.current))) return;
     if (op==='pair' && (!validCode(code) || session.current)) return;
     if (op==='preview' && (!canEdit || !valid(draft,view!))) return;
     if (op==='start' && (!preview || uncertain || remaining()<=0 || remaining()>60000)) return;
+    if ((op==='start'||op==='cancel') && preview?.selection.landmark && !lease.current?.consume(preview.ticket)) return;
+    if (op==='preview') lease.current = draft.landmark ? previewLease(session.current) : undefined;
+    const requestedLease = op==='preview' ? lease.current : undefined;
     const id = ++sequence.current;
     inflight.current=op;setBusy(op);setNotice('');setShow(false);
     try {
@@ -75,20 +95,30 @@ function Setup() {
       }
       const body = op==='preview' ? draft : op==='start'||op==='cancel' ? {ticket:preview!.ticket} : {};
       const result = await post(op,body,session.current);
-      if(id!==sequence.current)return; // Stop supersedes even a late successful launch.
+      if(id!==sequence.current && !requestedLease)return; // Stop supersedes even a late successful launch.
       const v = parseView(result,view,op==='preview'?draft:undefined);
+      if (requestedLease && v.preview) {
+        if (document.hidden || id!==sequence.current || !optIn.current) requestedLease.hide();
+        const retained = requestedLease.receive(v.preview.ticket);
+        if (id!==sequence.current) return;
+        if (!retained) {
+          optIn.current=false; setDraft(withoutLandmark); setView({...v,phase:'idle',preview:undefined}); setNotice(hiddenPreview); return;
+        }
+      }
       if (op==='start' && v.phase!=='running' || (op==='stop'||op==='cancel') && v.phase!=='idle' && v.phase!=='blocked') throw Error();
       if (v.preview) {
         // A read may find a ticket whose response was lost. It never grants Start.
-        if(op!=='preview') {setView({...v,phase:'idle',preview:undefined});setNotice(expired);setUncertain(false);return;}
+        if(op!=='preview' || (v.preview.selection.landmark && !optIn.current)) {setView({...v,phase:'idle',preview:undefined});setNotice(expired);setUncertain(false);return;}
         const left=v.preview.expiresAt-Date.now();
         if(left<=0 || left>60000)throw Error('setup-ticket-invalid');
         deadline.current=performance.now()+left;setSeconds(Math.ceil(left/1000));
       }
       setView(v);setUncertain(false);
-      setDraft(old=>v.saved ?? {...old,port:v.port});
+      if (!v.preview) optIn.current=false;
+      setDraft(old=>v.saved ?? {...withoutLandmark(old),port:v.port});
     } catch(error) {
       if(id!==sequence.current)return;
+      optIn.current=false;setDraft(withoutLandmark);
       const detail = reasons.get(error instanceof Error ? error.message : '');
       const lost = op!=='pair' && (op!=='preview' || !detail);
       setUncertain(lost);
@@ -102,7 +132,8 @@ function Setup() {
     phase==='blocked'?t('已阻止连接','Connection blocked'):phase==='running'?t('玩家进程已启动','Player process running'):
     phase==='starting'?t('正在连接','Connecting'):phase==='stopping'?t('正在停止','Stopping'):
     preview?t('确认连接','Review connection'):saved?t('上次保存的设置','Saved setup'):t('设置玩家','Set up a player');
-  const modeNote = current.mode==='inventory' ? t('只查看本地背包，不调用模型，不执行游戏操作。','Local inventory only. No model requests or game actions.') :
+  const modeNote = current.mode==='inventory' && (draft.landmark || preview?.selection.landmark) ? t('背包只读，记点和查距需另行确认。不调用模型，不执行游戏操作。','Read-only inventory. Landmark requests need separate confirmation. No model requests or game actions.') :
+    current.mode==='inventory' ? t('只查看本地背包，不调用模型，不执行游戏操作。','Local inventory only. No model requests or game actions.') :
     current.mode==='questions' ? t('每次提问都需单独同意向 laneai.dev 发送问题原文，还可能发送完整背包（全部物品 ID 和数量）、维度、绝对位置、朝向和附近方块。可能收费，不执行游戏操作。','Each question requires separate consent to send your exact text to laneai.dev. This may also send all inventory item IDs and counts, dimension, absolute position, orientation and nearby blocks. Charges may apply. No game actions.') :
     t('一次泥土委托，不重置已有额度。需另行同意外发，仅向 laneai.dev 发送委托原文，可能收费。采集前还需单独批准。','One dirt commission. Existing allowance is not reset. With separate consent, only your exact text is sent to laneai.dev. Charges may apply. Digging needs separate approval.');
   return <>
@@ -140,11 +171,16 @@ function Setup() {
               <small id="world-hint">{t('1–64 位英文字母、数字、_ . -，不是身份验证','1–64 letters, digits, _ . - · not proof of identity')}</small></div>
             <div><label>{t('本地端口','Local port')}<input aria-describedby="port-hint" type="number" disabled={!!saved} value={draft.port || ''} onChange={e=>setDraft({...draft,port:e.target.valueAsNumber})}/></label>
               <small id="port-hint">{t('仅允许','Only')} 127.0.0.1:{view.port}</small></div>
-            <label>{t('模式','Mode')}<select disabled={!!saved} value={draft.mode} onChange={e=>setDraft({...draft,mode:e.target.value as Selection['mode'],approach:false})}>
+            <label>{t('模式','Mode')}<select disabled={!!saved} value={draft.mode} onChange={e=>{optIn.current=false;setDraft({...withoutLandmark(draft),mode:e.target.value as Selection['mode'],approach:false});}}>
               {Object.entries(modes).map(([k,name])=><option key={k} disabled={!view.modelAvailable&&k!=='inventory'} value={k}>{name}</option>)}
             </select></label>
           </div>
           {!view.modelAvailable && <p>{t('启动器未配置模型，仅可查看背包。','No model configured. Only inventory is available.')}</p>}
+          {draft.mode==='inventory' && <>
+            <label className="choice"><input type="checkbox" autoComplete="off" aria-describedby="landmark-note" checked={!!draft.landmark}
+              onChange={e=>{optIn.current=e.target.checked;setDraft(e.target.checked ? {...draft,landmark:true} : withoutLandmark(draft));}}/>{t('仅本轮开启记点和查距','Enable landmark and distance for this launch only')}</label>
+            <p id="landmark-note">{landmarkNote}</p>
+          </>}
           {draft.mode==='commission' && <label className="choice"><input type="checkbox" disabled={!!saved} checked={draft.approach} onChange={e=>setDraft({...draft,approach:e.target.checked})}/>{t('允许走近一步','Allow a one-step approach')}</label>}
           <p>{modeNote}</p>
           <button className="primary" disabled={!valid(draft,view)} onClick={()=>void run('preview')}>{t('预览','Preview')}</button>
@@ -153,6 +189,7 @@ function Setup() {
           <p>{t('本地检查通过，尚未登录。','Local check passed. Not connected yet.')} {t(`预览还剩 ${seconds} 秒。`,`Preview expires in ${seconds}s.`)}</p>
           <dl>{[[t('离线玩家','Offline player'),current.username],[t('世界标签','World label'),current.world],[t('连接','Connection'),`Java 26.1 · 127.0.0.1:${current.port}`],[t('模式','Mode'),modes[current.mode]]].map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
           <p>{modeNote}</p>
+          {current.mode==='inventory' && <p>{current.landmark ? t('本轮已选择记点和查距。','Landmark and distance enabled for this launch. ') + landmarkNote : t('本轮未开启记点和查距。','Landmark and distance off for this launch.')}</p>}
           {current.mode==='commission' && <p>{current.approach?t('批准后最多走近一步并尝试原路返回，可能无法返回。','After approval, up to one step out and an attempted return. Return may fail.'):t('仅原地采集。','Dig in place only.')}</p>}
           <p>{saved?t('重新连接会再次登录，不是只读查询。新页面重新配对后才能查看记录。','Reconnect logs in again. It is not a history lookup. Pair again on the player page to view available records.'):
             t('开始会保存并锁定上述设置，尝试加入生存主世界。此操作不授权外发或游戏动作。','Start saves and locks these settings and attempts to join the survival overworld. It does not authorize disclosure or game actions.')}</p>
