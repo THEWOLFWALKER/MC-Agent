@@ -436,9 +436,13 @@ export default function App() {
   const historyBlock = historyOnly ? tr('本页仅可查询委托记录', 'Read-only commission history in this tab') : undefined;
   const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : commissionBlock ?? (turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock);
   const gameInput = status?.gameInput;
+  const currentGoal = activeGoal && (activeGoal.status === 'active' || activeGoal.status === 'paused') ? activeGoal : undefined;
+  const revisionTarget = currentGoal && goalId.trim() && currentGoal.goal_id === goalId ? currentGoal : undefined;
+  const revisionMismatch = tr('目标编号须与当前目标完全一致。', 'Goal id must match the current goal exactly.');
   const actionReasons = {
     goal: busy ? 'A command is in flight' : writeBlock ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required' : undefined),
-    revise: busy ? 'A command is in flight' : writeBlock ?? (!activeGoal ? 'No active goal to revise' : undefined),
+    revise: busy ? 'A command is in flight' : writeBlock ?? (!currentGoal ? 'No active goal to revise'
+      : !revisionTarget ? revisionMismatch : !goalText.trim() ? 'Goal id and text are required' : undefined),
     pause: busy ? 'A command is in flight' : historyBlock ?? blocked ?? (status?.paused ? 'Runtime is already paused' : undefined),
     resume: busy ? 'A command is in flight' : historyBlock ?? blocked ?? (!status?.paused && !sessionRecoverable ? 'Runtime is not paused and has no recoverable failure' : undefined),
     recover: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!sessionRecoverable ? `No recoverable failure (session: ${value(sessionState)})` : undefined),
@@ -454,12 +458,15 @@ export default function App() {
     world: tr('世界', 'World'), settings: tr('设置', 'Settings'),
   };
   const simulated = capabilities?.profile === 'simulated' || capabilities?.profile === 'simulated-3d';
-  const bodyStatus = blocked ? translate(blocked, zh) : simulated ? (activeTab === 'overview' ? translate(headline, zh) : tr('离线模拟', 'Offline simulation'))
+  const loopback = capabilities?.profile === 'loopback-player' && config?.profile === 'loopback-player'
+    && status?.context?.serverProfileId === 'loopback-player' && !target.live;
+  const bodyStatus = blocked ? translate(blocked, zh) : loopback ? [tr('离线模拟', 'Offline simulation'),
+    status?.paused && tr('已暂停', 'Paused'), clientState === 'disconnected' && tr('已断开', 'Disconnected')].filter(Boolean).join(' · ')
+    : simulated ? (activeTab === 'overview' ? translate(headline, zh) : tr('离线模拟', 'Offline simulation'))
     : status?.paused ? tr('已暂停', 'Paused') : commissionMode ? tr('独立角色 · 单次授权', 'Independent player · One-time approval') : ready ? tr('允许游戏操作', 'Game actions enabled')
     : target.key ? tr('等待确认', 'Awaiting confirmation') : target.body ? tr('模型未就绪', 'Model not ready')
     : target.live && capabilities?.inputsEnabled === false ? tr('仅观察', 'Read only') : tr('游戏未就绪', 'Game not ready');
   const dimension = !blocked && dimensionLabel(status?.context?.dimension, zh);
-  const currentGoal = activeGoal && (activeGoal.status === 'active' || activeGoal.status === 'paused') ? activeGoal : undefined;
   const running = !blocked && !sessionRecoverable && !status?.paused && status?.state === 'running'
     && currentGoal?.status !== 'paused' && (!target.live || target.body)
     ? executions.filter(item => item.status === 'running' && (!currentGoal || currentGoal.goal_id === item.goal_id)) : [];
@@ -521,11 +528,13 @@ export default function App() {
         <>
           <div className="overview-grid">
             {candidate && <InventoryView inventory={inventory} zh={zh} />}
-            {simulated && <section className="panel hero-panel">
+            {(simulated || loopback) && <section className="panel hero-panel">
               <h2>{tr('服务状态', 'Runtime status')}</h2>
               <p className="notice" role="status">{tr('离线模拟 · 未连接真实游戏', 'Offline fixture · contract-ready. Real game body unavailable.')}</p>
             </section>}
-            {sessionRecoverable && !commissionMode && <p className="notice" role="alert">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
+            {sessionRecoverable && !commissionMode && <p className="notice" role="alert">{loopback
+              ? tr('请先在控制页核对已保存的目标。恢复会话后可能继续执行该目标。', 'Review the saved goal in Conversation before recovery. Recovery may continue it.')
+              : tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
             {commissionMode ? <PlayerCommission entry={commission} zh={zh} /> : questionMode ? (
               managed.current && !question.paired ? <p className="notice" role="status">{tr('提问需要有效配对。请返回玩家设置页停止会话，重新启动后用新的玩家配对码配对。', 'Questions require pairing. Stop the session on the setup page, start it again and pair with the new player code.')}</p>
                 : <PlayerReadonly entry={question} zh={zh} />
@@ -563,13 +572,21 @@ export default function App() {
         <div className="grid two">
           <section className="panel">
             <h2>{tr('目标与控制', 'Goal and control')}</h2>
+            {loopback && !blocked && clientState === 'disconnected' && <p className="notice" role="alert">
+              {tr('离线模拟已断开。', 'Offline simulation disconnected. ')}
+              {currentGoal && <>{tr('恢复会话后可能继续已保存的目标 ', 'Recovery may continue saved goal ')}<bdi>{currentGoal.goal_id}</bdi>{tr('，无需重新保存。', '. No need to save it again. ')}</>}
+              {tr('“继续”也会尝试重连，成功后解除暂停。', 'Resume also tries to reconnect and unpauses on success.')}
+            </p>}
             <div className="form">
               <label>{tr('目标编号', 'Goal id')}<input value={goalId} onChange={event => setGoalId(event.target.value)} /></label>
               <label>{tr('目标内容', 'Goal text')}<textarea rows={2} value={goalText} onChange={event => setGoalText(event.target.value)} /></label>
               <div className="actions">
                 <button className="primary" disabled={Boolean(actionReasons.goal)} title={actionReasons.goal ? translate(actionReasons.goal, zh) : (zh ? undefined : 'Set goal')} onClick={() => void run('goal.set', { goalId, text: goalText }, activeGoal && activeGoal.goal_id === goalId ? activeGoal.revision : undefined)}>{tr('保存目标', 'Set goal')}</button>
-                <button disabled={Boolean(actionReasons.revise)} title={actionReasons.revise ? translate(actionReasons.revise, zh) : (zh ? undefined : 'Revise active goal')} onClick={() => void run('goal.revise', { goalId: activeGoal!.goal_id, expectedRevision: activeGoal!.revision, change: goalText })}>{tr('修改目标', 'Revise goal')}</button>
+                <button disabled={Boolean(actionReasons.revise)} title={actionReasons.revise ? translate(actionReasons.revise, zh) : (zh ? undefined : 'Revise active goal')} onClick={() => {
+                  if (!actionReasons.revise && revisionTarget) void run('goal.revise', { goalId, expectedRevision: revisionTarget.revision, change: goalText });
+                }}>{tr('修改目标', 'Revise goal')}</button>
               </div>
+              {actionReasons.revise === revisionMismatch && <p className="muted">{revisionMismatch}</p>}
               <label>{tr('发送给智能体的消息', 'Message to agent')}<textarea rows={2} value={message} onChange={event => setMessage(event.target.value)} /></label>
               <div className="actions">
                 <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ? translate(actionReasons.message, zh) : (zh ? undefined : 'Send message')} onClick={() => target.live ? void submitTurn(message) : void run('message', { text: message })}>{tr('发送消息', 'Send message')}</button>
