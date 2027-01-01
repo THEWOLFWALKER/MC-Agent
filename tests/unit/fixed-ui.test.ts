@@ -63,9 +63,9 @@ test('fixed requests have exact per-phase permission, never question or disclosu
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({}));
   vi.stubGlobal('fetch',fetch);
   const fixedToken='b'.repeat(48);
-  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture',fixedToken}));
+  fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48),fixedToken}));
   await client.pair('fixture');
-  expect([...storage.values()]).toEqual(['fixture']);
+  expect([...storage.values()]).toEqual(['c'.repeat(48)]);
   const samePair = client.commissionPair();
   expect(samePair()).toBe(true);
   const base = {source,requestId,fixed:'dirt-one'} as const;
@@ -84,7 +84,7 @@ test('fixed requests have exact per-phase permission, never question or disclosu
   await client.api.command('pause',{},undefined,true);
   expect(new Headers(fetch.mock.calls.at(-1)?.[1]?.headers).get('X-Fixed-Token')).toBe(fixedToken);
   await expect(client.api.command('message',{},undefined,true)).rejects.toThrow();
-  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture'}));
+  fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48)}));
   await client.pair('again');
   expect(samePair()).toBe(false);
   expect(client.hasFixedGrant()).toBe(false);
@@ -104,12 +104,12 @@ test('refresh, opener and mixed grants never restore fixed authority from sessio
   await expect(tab.api.command('resume',{},undefined,true)).rejects.toThrow();
   expect(fetch).not.toHaveBeenCalled();
   for(const malformed of [{fixedToken:'short'},{fixedToken,csrfToken:fixedToken},{fixedToken,landmarkToken:'a'.repeat(48)}]) {
-    fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture',...malformed}));
+    fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48),...malformed}));
     await tab.pair('fixture');
     expect(tab.hasFixedGrant()).toBe(false);
   }
   vi.stubGlobal('window',{opener:{}});
-  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture',fixedToken}));
+  fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48),fixedToken}));
   await tab.pair('fixture');
   expect(tab.hasFixedGrant()).toBe(false);
 });

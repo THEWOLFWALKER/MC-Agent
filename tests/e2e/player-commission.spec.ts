@@ -35,7 +35,7 @@ const test = base.extend<{ flow: Flow }>({
         return route.fulfill({ json: state.record });
       }
       const headers = req.headers();
-      if (req.method() !== 'POST' || headers['x-csrf-token'] !== 'synthetic-question-token' || headers.authorization ||
+      if (req.method() !== 'POST' || headers['x-csrf-token'] !== 'c'.repeat(48) || headers.authorization ||
         !headers['content-type']?.startsWith('application/json')) return route.fallback();
       const path = pathname.slice(root.length);
       const body = req.postDataJSON();

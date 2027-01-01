@@ -9,7 +9,7 @@ import { fixedConflict, FixedRecoveryNotice, PlayerCommission, updateStatusLabel
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
-  api, hasFixedGrant, hasPairToken, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
+  api, ApiError, hasFixedGrant, hasPairToken, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
   type Provider, type Snapshot, type Status, type StreamState,
 } from './api';
@@ -152,9 +152,13 @@ export default function App() {
   const [goalText, setGoalText] = useState('');
   const [message, setMessage] = useState('');
   const [selectedExecution, setSelectedExecution] = useState('');
-  const [pairingRequired, setPairingRequired] = useState(false);
+  const [needsSession, setPairingRequired] = useState(false);
   const [pairCode, setPairCode] = useState('');
-  const [pairError, setPairError] = useState<string>();
+  const [pairState, setPairState] = useState<'idle'|'pending'|'incorrect'|'uncertain'>('idle');
+  const pairLocked = useRef(false);
+  // A cookie may arrive before the one-time pairing response body. Polling
+  // success alone must not dismiss a pending or unconfirmed attempt here.
+  const pairingRequired = needsSession || pairState === 'pending' || pairState === 'uncertain';
   const [streamEpoch, setStreamEpoch] = useState(0);
   const cursor = useRef('0');
   const candidate = capabilities?.profile === inventoryProfile || status?.context?.serverProfileId === inventoryProfile;
@@ -294,14 +298,23 @@ export default function App() {
   }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion, checkCommission, checkLandmark]);
 
   const submitPair = async () => {
-    setPairError(undefined);
+    if (pairLocked.current || !pairCode.trim()) return;
+    // React may not have committed the disabled control when the next submit arrives.
+    pairLocked.current = true;
+    setPairState('pending'); setPairCode('');
     try {
       await pair(pairCode.trim());
       if (hasFixedGrant()) fixedOnly.current = true;
       question.pairedAgain();
       commission.pairedAgain();
       setPairingRequired(false); setPairCode(''); setStreamEpoch(previous => previous + 1); await refresh();
-    } catch (cause) { setPairError('Pairing could not be completed'); }
+      setPairState('idle'); pairLocked.current = false;
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401 && cause.code === 'pairing-code-invalid'
+        && JSON.stringify(cause.body) === '{"error":{"code":"pairing-code-invalid"}}') {
+        setPairState('incorrect'); pairLocked.current = false;
+      } else setPairState('uncertain');
+    }
   };
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
@@ -397,10 +410,11 @@ export default function App() {
       <p className="hero-explain">{inventoryMode || managed.current ? tr('请在玩家设置页点击“显示配对码”，然后在此输入玩家配对码。', 'Select Show pairing code on the setup page and enter the player code here.')
         : tr('请输入控制服务终端中显示的一次性配对码。', 'Enter the one-time code shown in the running service’s terminal to connect this browser.')}</p>
       <form className="form pairing-form" onSubmit={event => { event.preventDefault(); if (pairCode.trim()) void submitPair(); }}>
-        <label>{tr('配对码', 'Pairing code')}<input type="password" autoFocus aria-invalid={Boolean(pairError)} value={pairCode} onChange={event => setPairCode(event.target.value)} autoComplete="off" /></label>
-        <button className="primary" disabled={!pairCode.trim()}>{tr('配对', 'Pair')}</button>
-        {pairError && <p className="error" role="alert">{inventoryMode || managed.current ? tr('配对未确认。请核对设置页中的配对码和会话状态。','Pairing unconfirmed. Check the code and session on the setup page.')
-          : tr('配对失败。配对码只能使用一次，过期后请重启服务。', `${pairError}. Codes are single-use and expire; restart the service to issue a new one.`)}</p>}
+        <label>{tr('配对码', 'Pairing code')}<input type="password" autoFocus disabled={pairState==='pending'||pairState==='uncertain'} aria-invalid={pairState==='incorrect'} value={pairCode} onChange={event => setPairCode(event.target.value)} autoComplete="off" /></label>
+        <button className="primary" disabled={!pairCode.trim()||pairState==='pending'||pairState==='uncertain'}>{pairState==='pending'?tr('正在配对…','Pairing…'):tr('配对', 'Pair')}</button>
+        {pairState==='incorrect' && <p className="error" role="alert">{tr('配对码不正确。请核对后手动输入正确的码。','Incorrect pairing code. Check the code and enter the correct one manually.')}</p>}
+        {pairState==='uncertain' && <p className="error" role="alert">{inventoryMode || managed.current ? tr('配对未确认，请勿补发。请回设置页核对会话并停止玩家。','Pairing unconfirmed. Do not resend. Check the session and stop the player on the setup page.')
+          : tr('配对未确认，请勿补发。请在原终端核实会话状态。','Pairing unconfirmed. Do not resend. Check the session in the original terminal.')}</p>}
       </form>
     </section>
   );

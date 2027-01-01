@@ -14,7 +14,7 @@ test.each(['wall','mono','rollback','getter-timeout','getter-pair'])('discard st
   vi.stubGlobal('sessionStorage', {getItem:storage.get.bind(storage),setItem:storage.set.bind(storage)});
   const fetch = vi.fn<typeof globalThis.fetch>();
   vi.stubGlobal('fetch', fetch);
-  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture'}));
+  fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48)}));
   await client.pair('fixture');
   let wall = 100000, mono = 100;
   vi.spyOn(Date,'now').mockImplementation(() => wall);
@@ -43,7 +43,7 @@ test('only the original failed proposal can yield one bounded header hint after 
   const fetch = vi.fn<typeof globalThis.fetch>();
   vi.stubGlobal('fetch', fetch);
   const pair = async () => {
-    fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture'}));
+    fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48)}));
     await client.pair('fixture');
   };
   await pair();

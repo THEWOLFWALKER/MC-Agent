@@ -31,7 +31,7 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
     if(path==='/favicon.ico')return route.fulfill({status:204});
     if (r.method()==='GET' && !url.searchParams.has('view')) background.push(path.slice(8));
     if(r.method()!=='GET'||path.includes('view=')||!Object.hasOwn(api,path.slice(8)))calls.push(path);
-    if(path==='/api/v1/pair'){paired=true;return route.fulfill({json:{csrfToken:'dummy'}});}
+    if(path==='/api/v1/pair'){paired=true;return route.fulfill({json:{paired:true,expiresInMs:60000,csrfToken:'a'.repeat(48)}});}
     if(!paired)return route.fulfill({status:401,json:{}});
     if (unavailable.has(path.slice(8))) return route.fulfill({status:503,json:{}});
     if(managed && path==='/api/v1/player-commission' && r.method()==='GET')return route.fulfill({json:{state:'ready'}});
@@ -43,6 +43,51 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
 const consoleOnly=['goals','places','effects?limit=100','executions'];
+test('a working cookie cannot dismiss an unconfirmed pair in this document',async({page})=>{
+  const f=await fixture(page);
+  await page.route('**/api/v1/pair',async route=>{
+    await route.fulfill({status:200,json:{csrfToken:true}});
+  });
+  for(const name of ['status','capabilities','provider','config']) {
+    await page.route(`**/api/v1/${name}`,route=>route.fulfill({json:name==='status'?f.status:name==='config'?f.config:name==='provider'?provider:{profile,provider,inputsEnabled:false,skills:[]}}));
+  }
+  const tick=page.waitForResponse(`${origin}/api/v1/config`);
+  await f.pair();await tick;
+  await expect(page.getByRole('alert')).toContainText('Do not resend');
+  await expect(page.getByRole('button',{name:'View inventory'})).toHaveCount(0);
+  expect(await page.evaluate(()=>sessionStorage.getItem('furevercraft.csrf'))).toBeNull();
+});
+test('duplicate pairing submissions in one task cannot retire the winning response',async({page})=>{
+  const f=await fixture(page);
+  const input=page.locator('input[type=password]'); await input.fill('dummy');
+  await input.evaluate(node=>{const form=node.closest('form')!; form.requestSubmit();form.requestSubmit();});
+  await expect(page.getByRole('button',{name:'View inventory'})).toBeEnabled();
+  expect(f.calls).toEqual(['/api/v1/pair']);
+});
+test('explicit wrong code allows manual correction without retaining the first code',async({page})=>{
+  const f=await fixture(page);
+  await page.route('**/api/v1/pair',route=>route.fulfill({status:401,json:{error:{code:'pairing-code-invalid'}}}),{times:1});
+  await f.pair();
+  await expect(page.getByRole('alert')).toContainText('Incorrect pairing code');
+  const input=page.locator('input[type=password]');await expect(input).toHaveValue('');await expect(input).toBeEnabled();
+  await f.pair();await expect(page.getByRole('button',{name:'View inventory'})).toBeEnabled();
+  expect(f.calls).toEqual(['/api/v1/pair']);
+});
+for(const fault of ['lost','used','expired','redirect','unexpected'] as const) test(`no automatic or accidental pairing replay after ${fault}`,async({page})=>{
+  const f=await fixture(page);let requests=0;
+  await page.route('**/api/v1/pair',route=>{
+    requests++;
+    if(fault==='lost')return route.abort();
+    if(fault==='redirect')return route.fulfill({status:307,headers:{location:'/api/v1/status'}});
+    if(fault==='unexpected')return route.fulfill({status:401,json:{error:{code:'pairing-code-invalid'},extra:true}});
+    return route.fulfill({status:fault==='used'?409:410,json:{error:{code:`pairing-${fault}`}}});
+  });
+  await f.pair();
+  await expect(page.getByRole('alert')).toContainText('Do not resend');
+  const input=page.locator('input[type=password]');await expect(input).toHaveValue('');await expect(input).toBeDisabled();
+  await input.evaluate(node=>node.closest('form')!.requestSubmit());
+  expect(requests).toBe(1);expect(f.calls).toEqual([]);
+});
 test('a broken 200 response body is not a successful readiness read',async({page})=>{
   const f=await fixture(page);await f.pair();
   await page.getByRole('button',{name:'View inventory'}).click();

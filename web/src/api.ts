@@ -102,12 +102,20 @@ export async function pair(code: string): Promise<{ expiresInMs?: number }> {
   fixedGrant = undefined;
   forgetLandmark();
   const generation = pairGeneration;
+  csrfToken = undefined;
+  try { sessionStorage.removeItem('furevercraft.csrf'); } catch { /* unavailable */ }
+  const signal = AbortSignal.timeout(10000);
   const response = await fetch('/api/v1/pair', {
+    signal, redirect: 'error', cache: 'no-store',
     method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }),
   });
-  const body = await response.json().catch(() => ({})) as { csrfToken?: string; landmarkToken?: unknown; fixedToken?: unknown; expiresInMs?: number; error?: { code?: string } };
+  const body = await response.json().catch(() => ({})) as { paired?: unknown; csrfToken?: string; landmarkToken?: unknown; fixedToken?: unknown; expiresInMs?: number; error?: { code?: string } };
   if (generation !== pairGeneration) throw Error('pair-superseded');
-  if (!response.ok || !body.csrfToken) throw new ApiError(body.error?.code ?? `http-${response.status}`, response.status, body);
+  signal.throwIfAborted();
+  if (!response.ok) throw new ApiError(body?.error?.code ?? `http-${response.status}`, response.status, body);
+  if (response.status !== 200 || body?.paired !== true || typeof body.csrfToken !== 'string' || !/^[a-f0-9]{48}$/.test(body.csrfToken)
+    || !Number.isSafeInteger(body.expiresInMs) || !(body.expiresInMs! > 0)
+    || Object.keys(body).some(key=>!['paired','csrfToken','expiresInMs','fixedToken','landmarkToken'].includes(key))) throw Error('pair-unconfirmed');
   csrfToken = body.csrfToken;
   pairGeneration++;
   fixedGrant = !Object.hasOwn(body,'landmarkToken') && typeof body.fixedToken === 'string' && /^[a-f0-9]{48}$/.test(body.fixedToken)

@@ -12,7 +12,7 @@ let wall = 100000, mono = 0;
 beforeEach(async () => {
   const storage = new Map();
   vi.stubGlobal('sessionStorage',{getItem:storage.get.bind(storage),setItem:storage.set.bind(storage)});
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({csrfToken:'fixture'})));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48)})));
   await pair('fixture');
   wall = 100000; mono = 0;
   vi.spyOn(Date,'now').mockImplementation(() => wall);

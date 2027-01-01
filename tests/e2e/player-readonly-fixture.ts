@@ -10,7 +10,7 @@ export const identity = {
   connectionEpoch: 'c1', bodyEpoch: 'b1',
 };
 const mode = { provider: 'openai', model: 'deepseek-v4.1-flash-1214', endpointHost: 'laneai.dev' };
-const token = 'synthetic-question-token';
+const token = 'c'.repeat(48);
 export const answer = { state: 'answered', reads: ['inventory'], requests: 2, text: 'Seven oak planks.' };
 
 async function fixture(page: Page) {
@@ -43,7 +43,7 @@ async function fixture(page: Page) {
     if (req.method === 'POST' && path === '/api/v1/pair') {
       state.paired = true;
       res.setHeader('Set-Cookie', 'fixture=paired; HttpOnly; SameSite=Strict; Path=/');
-      return json({ csrfToken: token, expiresInMs: 60000 });
+      return json({ paired:true, csrfToken: token, expiresInMs: 60000 });
     }
     if (!state.paired || req.headers.cookie !== 'fixture=paired') {
       if (req.method !== 'GET' || path.includes('view=inventory')) unexpected.push(`before pairing: ${path}`);

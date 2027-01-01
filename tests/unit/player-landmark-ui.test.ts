@@ -16,19 +16,19 @@ test.each(['forget','replace'])('late successful pairing cannot revive the old l
   const pending = pair('old');
   if (event === 'forget') forgetLandmark();
   else {
-    fetch.mockResolvedValueOnce(Response.json({csrfToken:'new',landmarkToken:'b'.repeat(48)}));
+    fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'d'.repeat(48),landmarkToken:'b'.repeat(48)}));
     await pair('new');
   }
-  resolve(Response.json({csrfToken:'old',landmarkToken:'a'.repeat(48)}));
+  resolve(Response.json({paired:true,expiresInMs:60000,csrfToken:'e'.repeat(48),landmarkToken:'a'.repeat(48)}));
   await expect(pending).rejects.toThrow('pair-superseded');
   expect(hasLandmarkGrant()).toBe(event === 'replace');
-  expect(storage.get('furevercraft.csrf')).toBe(event === 'replace' ? 'new' : undefined);
+  expect(storage.get('furevercraft.csrf')).toBe(event === 'replace' ? 'd'.repeat(48) : undefined);
 });
 
 test('timeout during response parsing invalidates the late result even if the page is still open', async () => {
   const storage = new Map();
   vi.stubGlobal('sessionStorage',{getItem:storage.get.bind(storage),setItem:storage.set.bind(storage)});
-  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({csrfToken:'new',landmarkToken:'b'.repeat(48)}));
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'d'.repeat(48),landmarkToken:'b'.repeat(48)}));
   vi.stubGlobal('fetch', fetch);
   await pair('fixture');
   const timeout = new AbortController();
@@ -116,14 +116,14 @@ test('same-origin POST requires live page authority; never sends coordinates, re
   expect(fetch).not.toHaveBeenCalled();
   const storage = new Map();
   vi.stubGlobal('sessionStorage',{getItem:storage.get.bind(storage),setItem:storage.set.bind(storage)});
-  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture'}));
+  fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48)}));
   await pair('fixture');
   await expect(api.landmark('save', context, signal)).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(1);
   const landmarkToken = 'f'.repeat(48);
-  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture',landmarkToken}));
+  fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48),landmarkToken}));
   await pair('fixture');
-  expect([...storage.values()]).toEqual(['fixture']);
+  expect([...storage.values()]).toEqual(['c'.repeat(48)]);
   vi.resetModules();
   const reopened = await import('../../web/src/api.js');
   expect(reopened.hasPairToken()).toBe(true);
@@ -136,11 +136,11 @@ test('same-origin POST requires live page authority; never sends coordinates, re
   fetch.mockResolvedValueOnce(Response.json({state:'saved'}));
   await expect(api.landmark('save', {...context, x:11, name:'SECRET'}, signal)).resolves.toEqual({state:'saved'});
   expect(fetch).toHaveBeenCalledWith('/api/v1/player-landmark/save', expect.objectContaining({ method:'POST', credentials:'same-origin',
-    redirect:'error', cache:'no-store', headers:expect.objectContaining({'x-csrf-token':'fixture','x-landmark-token':landmarkToken}), body:JSON.stringify({context,confirmSameSave:true}) }));
+    redirect:'error', cache:'no-store', headers:expect.objectContaining({'x-csrf-token':'c'.repeat(48),'x-landmark-token':landmarkToken}), body:JSON.stringify({context,confirmSameSave:true}) }));
   await expect(api.landmark('distance', {...context,bodyEpoch:'new'}, signal)).rejects.toThrow();
   await expect(api.landmark('distance', context, signal)).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(1);
-  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture',landmarkToken}));
+  fetch.mockResolvedValueOnce(Response.json({paired:true,expiresInMs:60000,csrfToken:'c'.repeat(48),landmarkToken}));
   await pair('fixture');
   fetch.mockResolvedValueOnce(Response.json({state:'distance',blocks:3},{status:403}));
   await expect(api.landmark('distance', context, signal)).rejects.toMatchObject({status:403});
