@@ -7,7 +7,8 @@ import {inspect,settings} from '../candidate.mjs';
 import {reserveJoin,joinReadiness} from '../face.mjs';
 import {craftOnce} from './craft.mjs';
 import {requireThat as check} from './wood.mjs';
-import {anchor,near,reclaim,recoveryProofs} from './recovery.mjs';
+import {near,recoveryProofs} from './recovery.mjs';
+import {heldWindow} from './table.mjs';
 let opened=false;
 export function catalog(registry){
   for(const [id,name] of [[36,'oak_planks'],[752,'oak_button'],[768,'oak_pressure_plate'],[333,'crafting_table']])check(registry.items[id].name===name,'wrong-ids');
@@ -19,13 +20,13 @@ export function catalog(registry){
     [[[36,36],[36,36]],333,1],[[36],752,1],[[[36,36]],768,1],[[[36],[36]],947,4]
   ]),'catalog-drift');
 }
-export async function recoverTable({root,port,log,reserve,query,permission}){
+export async function heldTable({root,port,log,reserve,query,permission}){
   check(!opened&&port===35578&&typeof log==='function'&&typeof reserve==='function'&&typeof query==='function'
     &&permission instanceof AbortSignal&&!permission.aborted,'closed');opened=true;
   const {api,Vec3}=await inspect(root);
-  const raw=readFileSync(new URL('single-initial.json',import.meta.url));
-  check(createHash('sha256').update(raw).digest('hex')==='ba624db788dfd0ef4321efebb3df600d57ee47f3713d8d18bb805eb33d05848f','baseline');
-  const {items}=JSON.parse(raw),taskId=randomUUID();log({stage:'new-task',taskId});
+  const raw=readFileSync(new URL('single-final.json',import.meta.url));
+  check(createHash('sha256').update(raw).digest('hex')==='2011ddce8a8501340a4988f2946f7e546fa24977e1f05e38426d95a764d16704','baseline');
+  const taskId=randomUUID();log({stage:'new-task',taskId});
   const ctl=new AbortController(),signal=AbortSignal.any([permission,ctl.signal,AbortSignal.timeout(30000)]);
   const cancel=()=>ctl.abort();reserveJoin(signal,reserve);
   const bot=api.createBot({...settings,host:'127.0.0.1',port});
@@ -54,7 +55,7 @@ export async function recoverTable({root,port,log,reserve,query,permission}){
     const read=(x,y,z)=>bot.blockAt(new Vec3(x,y,z),false)?.name;
     check([96,97,98,99].every((y,i)=>read(-3,y,11)===['grass_block','air','air','air'][i]&&read(-3,y,12)===['dirt','air','oak_log','oak_log'][i]),'changed-area');
     if(phase){
-      const [slot,id,count]=phase==='recovery'?[36,36,4]:[9,333,1],s=bot.inventory.slots[slot];
+      const [slot,id,count]=phase==='preTable'?[36,36,4]:[9,333,1],s=bot.inventory.slots[slot];
       check(!bot.inventory.selectedItem&&bot.inventory.slots.filter(Boolean).length===1&&s?.type===id&&s.count===count,'wrong-menu');
     }
   }
@@ -76,7 +77,7 @@ export async function recoverTable({root,port,log,reserve,query,permission}){
       if(name==='update_health'){check(p.health===20,'damage');healthy=true;}
       if(name==='login'){
         check(!wire&&p.worldState?.name==='minecraft:overworld'&&p.worldState.gamemode==='survival'&&p.isHardcore===false,'wrong-world');
-        session=p.entityId;wire=reclaim({actor:session,items,anchor,log,single:true});log({stage:'identity',session});
+        session=p.entityId;wire=heldWindow(log);log({stage:'identity',session});
       }
       if(menu){
         if(['collect','close_window','set_player_inventory','set_cursor_item','window_items'].includes(name))cancel();
@@ -85,18 +86,18 @@ export async function recoverTable({root,port,log,reserve,query,permission}){
   });
   try{
     const until=performance.now()+12000;
-    while(!healthy||!report().ready){check(performance.now()<until,'missing-recovery');await wait(50,undefined,{signal});}
-    catalog(bot.registry);active=true;safe('recovery');const index=trace.length;await wait(1100,undefined,{signal});
-    check(trace.length-index>=20,'no-settle');safe('recovery');log({stage:'settled',ticks:trace.length-index,taskId});
+    while(!healthy||!report().ready){check(performance.now()<until,'missing-window');await wait(50,undefined,{signal});}
+    catalog(bot.registry);active=true;safe('preTable');const index=trace.length;await wait(1100,undefined,{signal});
+    check(trace.length-index>=20,'no-settle');safe('preTable');log({stage:'settled',ticks:trace.length-index,taskId});
     const validate=recoveryProofs(taskId,session);let requested=0;
     const observe=async phase=>{
-      if(requested)await wait(275,undefined,{signal});safe(phase);
+      if(requested)await wait(750,undefined,{signal});safe(phase);
       const req={nonce:randomBytes(32).toString('hex'),phase,taskId};requested=performance.now();const start=Date.now();
       const reply=await query(req,signal),end=Date.now();log({stage:'witness',start,end,...reply});
       check(performance.now()-requested<=500,'expired');safe(phase);return validate(req,reply,start,end);
     };
-    await observe('recovery');await observe('recovery');
-    await craftOnce({bot,signal,phase:'postTable',wood:'oak',recovered:true,reserve,observe,log,safe,
+    await observe('preTable');await observe('preTable');
+    await craftOnce({bot,signal,phase:'postTable',wood:'oak',held:true,baseState:wire.state,reserve,observe,log,safe,
       fresh(){signal.throwIfAborted();check(performance.now()-requested<=500,'expired-click');},active(value){menu=value;}});
     safe('postTable');finished=true;
   }finally{

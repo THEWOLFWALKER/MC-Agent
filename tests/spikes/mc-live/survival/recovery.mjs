@@ -1,7 +1,7 @@
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {requireThat as check} from './wood.mjs';
-const pub='MCowBQYDK2VwAyEAJ0P5iCabLF38bHgCoUBmZUHSrEd9/dQENOCEDUXrIrc=';
+const pub='MCowBQYDK2VwAyEAqvzaqC8/V4GnTC6h9g1Ivw5IUBqVH+NZMTWmso1/SB4=';
 const key=createPublicKey({key:Buffer.from(pub,'base64'),type:'spki',format:'der'});
 export const anchor=[-2.4997193032818115,97,11.571176723423221];
 export const near=(p,r=.025)=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)&&Math.hypot(...p.map((v,i)=>v-anchor[i]))<r;
@@ -63,22 +63,26 @@ export function reclaim({actor,items,anchor,log,single=false}){
 export function previewGate(wood){
   check(['oak','birch'].includes(wood),'unknown-grid');
   const expected=wood==='oak'?[752,768,0,333]:[754,770,0,333];
-  let n=0,failed=false;const clear=new Set();
+  let n=0,failed=false,results=0;const clear=new Set();
+  const consume=[0,expected[1],expected[0],0];
   return {
     receive(clicks,slot,item){
       check(!failed,'revoked-grid');failed=true;
       if(clicks===6){
-        check(n===4&&Number.isInteger(slot)&&slot>=0&&slot<=4&&!clear.has(slot)&&empty(item),'wrong-removal');clear.add(slot);
+        check(n===4&&Number.isInteger(slot)&&slot>=0&&slot<=4,'wrong-removal');
+        if(slot===0){
+          const id=consume[results];check(results<4&&(id?stack(item,id,1):empty(item)),'wrong-consumption');results++;
+        }else{check(!clear.has(slot)&&empty(item),'wrong-removal');clear.add(slot);}
       }else{
         check(n<4&&slot===0&&clicks===n+2&&(expected[n]?stack(item,expected[n],1):empty(item)),'wrong-preview');n++;
       }
       failed=false;
     },
-    authorized(clicks){return !failed&&(clicks<2||clicks<=5&&clicks===n+1||clicks===6&&clear.size===5);}
+    authorized(clicks){return !failed&&(clicks<2||clicks<=5&&clicks===n+1||clicks===6&&clear.size===4&&(results===1||results===4));}
   };
 }
 export function recoveryProofs(taskId,entity){
-  const phases=['recovery','recovery','recovery','postTable','postTable'];let previous,spent=false;
+  const phases=['preTable','preTable','preTable','postTable','postTable'];let previous,spent=false;
   const nonces=new Set();
   return (req,w,start,end)=>{
     check(!spent,'revoked-proof');spent=true;
@@ -93,7 +97,7 @@ export function recoveryProofs(taskId,entity){
       &&Math.hypot(r.motion[0],r.motion[2])<.02&&Math.abs(r.motion[1])<.1,'unstable');
     check(r.support==='grass_block'&&r.targetSupport==='dirt'&&r.above===r.above2&&r.above==='oak_log'
       &&[r.block,r.feet,r.head,r.overhead].every(s=>s==='air'),'changed-world');
-    check(equal(r.inventory,[req.phase==='recovery'?{slot:0,item:'oak_planks',count:4}:{slot:9,item:'crafting_table',count:1}]),'inventory');
+    check(equal(r.inventory,[req.phase==='preTable'?{slot:0,item:'oak_planks',count:4}:{slot:9,item:'crafting_table',count:1}]),'inventory');
     previous=r;spent=false;return r;
   };
 }

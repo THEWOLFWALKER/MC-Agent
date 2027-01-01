@@ -4,18 +4,20 @@ import {previewGate} from './recovery.mjs';
 
 // No production `craft` skill exists. Reserve one composite input, not one
 // retryable operation per click. Once spent, failure remains ambiguous.
-export async function craftOnce({bot,signal,phase,wood,reserve,observe,log,safe,fresh,active=()=>{},recovered=false}){
+export async function craftOnce({bot,signal,phase,wood,reserve,observe,log,safe,fresh,active=()=>{},recovered=false,held=false,baseState}){
   const planks=phase==='postPlanks';
-  const from=planks?'postMine':recovered?'recovery':'postPlanks';
+  if(held)check(!recovered&&phase==='postTable'&&wood==='oak'&&Number.isSafeInteger(baseState)&&baseState>=0,'wrong-source');
+  const from=planks?'postMine':held?'preTable':recovered?'recovery':'postPlanks';
   const out=planks?wood+'_planks':'crafting_table',count=planks?4:1;
   const item=bot.registry.itemsByName[out].id;
   const clean=()=>bot.inventory.id===0&&!bot.currentWindow&&!bot.inventory.selectedItem&&bot.inventory.slots.slice(0,9).every(i=>!i);
   const r=recipe(bot.recipesFor(item,null,count),wood,phase);
-  const steps=order(phase,recovered),guard=clickGuard(wood,phase,recovered),grid=planks?null:previewGate(wood);
+  const steps=order(phase,recovered||held),guard=clickGuard(wood,phase,recovered||held),grid=planks?null:previewGate(wood);
   const prior=await observe(from);safe(from);
   check(clean()&&prior.inventory.length===1,'wrong-input');
   const write=bot._client.write;
-  let clicks=0,result=false,removed=false,state=-1,spent=false,settled=false,failed=false;
+  let clicks=0,result=false,removed=false,state=held?baseState:-1,spent=false,settled=false,failed=false;
+  let wake;
   const deadline=performance.now()+6000;
   function valid(){
     signal.throwIfAborted();safe();
@@ -39,7 +41,24 @@ export async function craftOnce({bot,signal,phase,wood,reserve,observe,log,safe,
     }
     if(['collect','close_window','open_window','respawn','transfer','start_configuration'].includes(name))failed=true;
   }
-  bot._client.on('packet',receive);
+  function listener(p,meta){
+    try{receive(p,meta);}finally{if(failed||grid?.authorized(clicks))wake?.();}
+  }
+  bot._client.on('packet',listener);
+  async function verifiedGrid(){
+    for(const [slot,button] of steps){
+      valid();
+      if(slot===9){await wait(100,undefined,{signal});valid();}
+      if(!grid.authorized(clicks)){
+        await new Promise(resolve=>{wake=resolve;});wake=undefined;valid();
+      }
+      check(grid.authorized(clicks),'premature-grid');
+      if(slot===0)check(bot.inventory.slots[0]?.type===item&&bot.inventory.slots[0].count===1,'wrong-result');
+      if(slot===9)check(bot.inventory.slots.every(i=>!i)&&bot.inventory.selectedItem?.type===item&&bot.inventory.selectedItem.count===1,'unconsumed-grid');
+      // Wait for the actual server result, not craft()'s local result injection.
+      await bot.clickWindow(slot,button,0);
+    }
+  }
   let timer;
   try{
     check(reserve(phase)===true,'craft-spent');spent=true;active(true);
@@ -51,16 +70,16 @@ export async function craftOnce({bot,signal,phase,wood,reserve,observe,log,safe,
       const packet=guard(p);clicks++;log({stage:'craft-click',phase,packet});
       valid();if(clicks===1)fresh();return write.call(this,name,packet);
     };
-    await Promise.race([bot.craft(r,1),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('craft-timeout')),6000);})]);
+    await Promise.race([held?verifiedGrid():bot.craft(r,1),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('craft-timeout')),6000);})]);
     await wait(350,undefined,{signal});valid();
     check(clean()&&clicks===steps.length&&result&&removed,'incomplete-craft');safe(phase);
     const a=await observe(phase);await wait(260,undefined,{signal});const b=await observe(phase);
     valid();safe(phase);check(clean()&&b.tick-a.tick>=4,'unstable-craft');
     settled=true;log({stage:'craft-settled',phase,ticks:[a.tick,b.tick],inventory:b.inventory,status:'confirmed'});
   }finally{
-    clearTimeout(timer);active(false);bot._client.off('packet',receive);
+    clearTimeout(timer);active(false);bot._client.off('packet',listener);
     // A timed-out plugin promise must never resume clicking after teardown.
     if(settled)bot._client.write=write;
-    else {failed=true;if(spent)log({stage:'craft-unresolved',phase,clicks,status:'ambiguous'});}
+    else {failed=true;wake?.();if(spent)log({stage:'craft-unresolved',phase,clicks,status:'ambiguous'});}
   }
 }
