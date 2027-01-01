@@ -24,6 +24,20 @@ export const SkillManifestSchema = z.object({
 });
 export type SkillManifest = z.infer<typeof SkillManifestSchema>;
 
+const gatherParameters = {
+  type: 'object', required: ['block'], properties: {
+    block: { type: 'string', description: 'Exact block name to harvest.' },
+    count: { type: 'integer', minimum: 1, maximum: 16, default: 1, description: 'Maximum blocks to gather in this call.' },
+  },
+};
+export const candidateGatherParameters = {
+  ...gatherParameters, properties: {
+    ...gatherParameters.properties,
+    minimum: { type: 'integer', minimum: 1, maximum: 1024,
+      description: 'Target total of the dropped item in inventory, not an additional amount. Check get_inventory slots; grass_block drops dirt. Skip if met, otherwise gather at most count.' },
+  },
+};
+
 export const skillManifests: readonly SkillManifest[] = [
   { id: 'craft_inventory', version: '1.0.0', resources: ['hands','ui'], cancellable: true,
     parameters: craftParameters,
@@ -46,7 +60,7 @@ export const skillManifests: readonly SkillManifest[] = [
   { id: 'explore_area', version: '1.0.0', resources: ['movement','view'], cancellable: true, parameters: { type: 'object', required: ['radius'] }, prerequisites: ['local-observation'], progress: ['prepare','dispatch','observe','verify'], terminalOutcomes: ['confirmed','partial','failed','canceled'], cancellation: 'cooperative', writes: false, suspendable: true, evidence: ['snapshot'], coordinateSpace: 'world-3d' },
   { id: 'dig_one', version: '1.0.0', resources: ['hands','view'], cancellable: true, parameters: { type: 'object', required: ['x','y'] }, prerequisites: ['reachable-target','tool'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','ambiguous','failed','canceled'], cancellation: 'cooperative', writes: true, suspendable: true, evidence: ['accepted-receipt','observed-free'], coordinateSpace: 'legacy-2d' },
   { id: 'collect_nearby', version: '1.0.0', resources: ['movement','hands'], cancellable: true, parameters: { type: 'object' }, prerequisites: ['entity-observation'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','partial','ambiguous','failed','canceled'], cancellation: 'cooperative', writes: true, suspendable: true, evidence: ['collected-count','inventory-delta'], coordinateSpace: 'legacy-2d' },
-  { id: 'gather_blocks', version: '1.0.0', resources: ['movement','hands','view'], cancellable: true, parameters: { type: 'object', required: ['block'], properties: { block: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 16 } } }, prerequisites: ['known-target'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','partial','ambiguous','failed','canceled'], cancellation: 'cooperative', writes: true, suspendable: true, evidence: ['accepted-receipt','observed-free','requested-count'], coordinateSpace: 'world-3d' },
+  { id: 'gather_blocks', version: '1.0.0', resources: ['movement','hands','view'], cancellable: true, parameters: gatherParameters, prerequisites: ['known-target'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','partial','ambiguous','failed','canceled'], cancellation: 'cooperative', writes: true, suspendable: true, evidence: ['accepted-receipt','observed-free','requested-count'], coordinateSpace: 'world-3d' },
   { id: 'return_to_place', version: '1.0.0', resources: ['movement','view'], cancellable: true, parameters: { type: 'object', required: ['placeId'] }, prerequisites: ['remembered-place'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','failed','canceled'], cancellation: 'cooperative', writes: false, suspendable: true, evidence: ['fresh-place','target-reached'], coordinateSpace: 'world-3d' },
 ];
 export function findSkills(query?: string) { return skillManifests.filter(s => !query || s.id.includes(query)); }

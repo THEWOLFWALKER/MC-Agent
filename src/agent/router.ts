@@ -19,7 +19,7 @@ import { ActionGateway, type ManagedEffect } from '../execution/action-gateway.j
 import type { EffectOutcome } from '../execution/effect-coordinator.js';
 import { evaluatePreconditions } from '../skills/preconditions.js';
 import { skillImplementations, type BeginSkillEffect, type SkillResult } from '../skills/skills.js';
-import { findSkill, findSkills, skillManifests } from '../skills/registry.js';
+import { candidateGatherParameters, findSkill, findSkills, skillManifests } from '../skills/registry.js';
 import type { EventHub } from '../diagnostics/events.js';
 import { redactError } from '../diagnostics/redaction.js';
 import { MemoryService, createPlaceResolver, normalizeMemoryScope, scopeKey, type MemoryScope, type PlaceObservation } from '../autonomous/memory.js';
@@ -66,7 +66,7 @@ export const defaultTools: ToolDefinition[] = [
   { name: 'query_local_world', description: 'Read known local cells (3D world cells when a BodyAdapter is attached, otherwise the legacy planar cells)', parameters: empty },
   { name: 'capture_view', description: 'Capture synthetic test frame', parameters: empty },
   { name: 'find_skills', description: 'Find available skills', parameters: { type: 'object', properties: { query: { type: 'string' } }, additionalProperties: false } },
-  { name: 'start_skill', description: 'Start a supported skill. navigate_to requires world x/y/z. place_one/look_at/dig_one remain legacy planar tools.', parameters: { type: 'object', properties: { skill: { type: 'string' }, x: { type: 'integer' }, y: { type: 'integer' }, z: { type: 'integer' }, entityId: { type: 'integer' }, ...craftParameters.properties, text: { type: 'string' }, ms: { type: 'integer' }, radius: { type: 'integer' }, block: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 16 }, placeId: { type: 'string' }, proposalId: { type: 'string' } }, required: ['skill'], additionalProperties: false } },
+  { name: 'start_skill', description: 'Start a supported skill. Check find_skills for skill-specific limits. For gather_blocks pass block and optional count; only use minimum (1..1024) when advertised for this skill. navigate_to requires world x/y/z. place_one/look_at/dig_one remain legacy planar tools.', parameters: { type: 'object', properties: { skill: { type: 'string' }, x: { type: 'integer' }, y: { type: 'integer' }, z: { type: 'integer' }, entityId: { type: 'integer' }, ...craftParameters.properties, text: { type: 'string' }, ms: { type: 'integer' }, radius: { type: 'integer' }, block: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 16 }, placeId: { type: 'string' }, proposalId: { type: 'string' } }, required: ['skill'], additionalProperties: false } },
   { name: 'get_execution', description: 'Read execution status', parameters: { type: 'object', properties: { executionId: { type: 'string' } }, required: ['executionId'], additionalProperties: false } },
   { name: 'cancel_execution', description: 'Cancel execution', parameters: { type: 'object', properties: { executionId: { type: 'string' } }, required: ['executionId'], additionalProperties: false } },
   { name: 'read_events', description: 'Read diagnostic events from a cursor', parameters: { type: 'object', properties: { cursor: { type: 'string' }, filter: { type: 'string' }, limit: { type: 'integer' } }, additionalProperties: false } },
@@ -323,6 +323,7 @@ export class ToolRouter {
           // registry: a listed skill is one the model can actually start.
           const available = new Set(this.availableSkills());
           result = findSkills(args.query as string | undefined).filter(skill => available.has(skill.id)).flatMap(skill => {
+            if (skill.id === 'gather_blocks' && approvedMinecraft(this.bridge)) return [{ ...skill, parameters: candidateGatherParameters }];
             if (skill.id !== 'craft_inventory') return [skill];
             const targets = offeredTargets(craftSample(this.bridge));
             const properties = { ...craftParameters.properties, target: { ...craftParameters.properties.target, enum: targets } };
