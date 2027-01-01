@@ -1,0 +1,7 @@
+{"stage":"new-task","taskId":"a364619b-6a49-43eb-987e-1a3a0783c275"}
+{"stage":"identity","session":102}
+{"stage":"empty","state":1,"slots":46,"cursor":0}
+{"stage":"drop","id":17,"digest":"fc0bbd014eb13e993ac077e35fc2f8a81425d0d28a64d6b765f49b6d06c9fd3e","pos":[-2.4997193032818115,98.31999999284744,11.571176723423221]}
+{"stage":"metadata","id":17,"item":36,"count":3}
+{"stage":"guard","reason":"unbound-merge"}
+{"stage":"closed","taskId":"a364619b-6a49-43eb-987e-1a3a0783c275","ended":true,"finished":false,"aborted":true,"trace":[{"ground":false,"health":20,"pos":[-2.4997193032818115,97,11.571176723423221]},{"ground":true,"health":20,"pos":[-2.4997193032818115,97,11.571176723423221]}]}

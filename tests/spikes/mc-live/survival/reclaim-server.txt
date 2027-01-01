@@ -1,0 +1,14 @@
+[15:08:51] [Server thread/INFO]: Timeline minecraft:day is at 10038 tick(s)
+[15:08:51] [Server thread/INFO]: The game time is 34038 tick(s)
+[15:08:51] [Server thread/INFO]: The difficulty is Normal
+[15:08:51] [Server thread/INFO]: Gamerule advance_time is currently set to: true
+[15:08:51] [Server thread/INFO]: There are 2 data pack(s) enabled: [vanilla (built-in)], [file/fec-forest (world)]
+[15:08:51] [Server thread/INFO]: There are 1 whitelisted player(s): FecProbe26
+[15:08:51] [Server thread/INFO]: There are 0 of a max of 2 players online:
+[15:09:39] [Server thread/INFO]: There are 0 of a max of 2 players online:
+[15:09:39] [Server thread/INFO]: The difficulty is Normal
+[15:09:39] [Server thread/INFO]: The game time is 35003 tick(s)
+[15:09:41] [Server thread/INFO]: FecProbe26[loopback] logged in with entity id 102 at (-2.4997193032818115, 97.0, 11.571176723423221)
+[15:09:41] [Server thread/INFO]: FecProbe26 joined the game
+[15:09:41] [Server thread/INFO]: FecProbe26 lost connection: Disconnected
+[15:09:41] [Server thread/INFO]: FecProbe26 left the game
