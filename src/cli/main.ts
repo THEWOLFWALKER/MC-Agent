@@ -608,10 +608,23 @@ export function buildServeStartupDocument(fields: ServeStartupFields, options: {
   return JSON.stringify(redacted);
 }
 
-export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; landmark?: true; fixed?: true; binding?: {profile:string;run:string;code:string}; ready: (doc: string) => void }) {
+export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; inventoryOnly?:true; landmark?: true; fixed?: true; binding?: {profile:string;run:string;code:string}; ready: (doc: string) => void }) {
   const invalid = () => new Error('player-commission-configuration-invalid');
   const fixed = setup?.fixed === true;
-  if ('fixed' in options || 'binding' in options || (setup && ('fixed' in setup || 'binding' in setup) && !fixed)) throw invalid();
+  const bag = setup?.inventoryOnly === true;
+  if ('fixed' in options || 'binding' in options || 'inventoryOnly' in options
+    || (setup && (('fixed' in setup && !fixed) || ('inventoryOnly' in setup && !bag) || ('binding' in setup && !fixed && !bag)))) throw invalid();
+  if (bag) {
+    if (fixed || !process.connected || !process.send || process.execArgv.length || process.argv.length !== 2
+      || process.argv[1] !== fileURLToPath(new URL('../launcher/player-worker.js', import.meta.url)) || process.cwd() !== '/'
+      || setup.inventory !== true || typeof setup.ready !== 'function' || Object.keys(setup).sort().join(',') !== 'binding,inventory,inventoryOnly,ready'
+      || !setup.binding || !/^[a-f0-9]{32}$/.test(setup.binding.run) || !/^[a-f0-9]{40}$/.test(setup.binding.code)
+      || Object.keys(options).sort().join(',') !== 'config,db,host,pairing,pairingCode,port,profile,webRoot'
+      || options.host !== '127.0.0.1' || options.pairing !== true || options.profile !== minecraftProfile || options.port !== '0'
+      || options.pairingCode !== setup.binding.code || !options.config || !options.db || !options.webRoot
+      || !readFileSync(options.config).equals(Buffer.from(setup.binding.profile))
+      || readFileSync(resolve(dirname(options.db), 'active'), 'utf8') !== setup.binding.run) throw invalid();
+  }
   if (fixed) {
     // Issued only by the trusted worker. No ordinary serve flag or inferred fallback.
     if (!process.connected || !process.send || process.execArgv.length || process.argv.length !== 2
@@ -631,7 +644,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
     || (!fixed && !options.apiKeyFile) || !options.config || !options.db || options.db === ':memory:' || options.pairing === false)) throw invalid();
   const configPath = options.config ? resolve(options.config) : undefined;
   // Parse the approved bytes, not a second independent read that could change the target.
-  const profileConfig = fixed ? parseProfileConfig(JSON.parse(setup.binding!.profile), 'serve')
+  const profileConfig = fixed || bag ? parseProfileConfig(JSON.parse(setup.binding!.profile), 'serve')
     : configPath ? loadProfileConfig(configPath, 'serve') : undefined;
   const db = options.db ?? (options.loopbackPlayer ? ':memory:' : process.env.MINECRAFT_AGENT_DB ?? '/tmp/minecraft-agent.sqlite');
   const host = options.host ?? '127.0.0.1';

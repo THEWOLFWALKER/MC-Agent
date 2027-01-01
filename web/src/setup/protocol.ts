@@ -4,8 +4,10 @@ export type Op = 'pair' | 'status' | 'preview' | 'cancel' | 'start' | 'stop';
 const hex40 = /^[a-f0-9]{40}$/, hex48 = /^[a-f0-9]{48}$/;
 const port = (p: number) => Number.isInteger(p) && p >= 1024 && p <= 65535;
 export const validCode = (s: string) => hex40.test(s);
+const validEntry = (v: SetupView) => !Object.hasOwn(v,'inventoryOnly') || (v.inventoryOnly === true && v.modelAvailable === false);
 export function valid(s: Selection, v: SetupView) {
-  return s?.auth === 'offline' && s.version === '26.1' && s.port === v.port && port(s.port)
+  return validEntry(v) && s?.auth === 'offline' && s.version === '26.1' && s.port === v.port && port(s.port)
+    && (!v.inventoryOnly || (s.mode === 'inventory' && !Object.hasOwn(s,'landmark')))
     && typeof s.username === 'string' && /^[a-zA-Z0-9_]{3,16}$/.test(s.username)
     && typeof s.world === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(s.world) && !['.', '..'].includes(s.world)
     && (s.mode === 'inventory' || (v.modelAvailable === false && s.mode === 'fixed') || (v.modelAvailable && ['commission', 'questions'].includes(s.mode)))
@@ -15,13 +17,14 @@ export function valid(s: Selection, v: SetupView) {
 const same = (a: Selection, b: Selection) => (Object.keys(a) as (keyof Selection)[]).every(k => a[k] === b[k]);
 export function parseView(v: SetupView, previous?: SetupView, requested?: Selection) {
   const {phase, saved, preview, child} = v;
-  if (!['idle','preview','starting','running','stopping','blocked'].includes(phase) || !port(v.port)
+  if (!validEntry(v) || (previous && previous.inventoryOnly !== v.inventoryOnly)
+    || !['idle','preview','starting','running','stopping','blocked'].includes(phase) || !port(v.port)
     || typeof v.modelAvailable !== 'boolean' || (previous && (previous.port !== v.port || previous.modelAvailable !== v.modelAvailable))
     || (saved !== undefined && (!valid(saved, v) || saved.landmark !== undefined)) || (previous?.saved && (!saved || !same(previous.saved,saved)))
     || (phase === 'preview') !== !!preview || (phase === 'running') !== !!child) throw Error();
   if (preview && (!valid(preview.selection,v) || (saved && !same(saved,preview.selection))
     || !Number.isSafeInteger(preview.expiresAt) || typeof preview.ticket !== 'string' || !hex48.test(preview.ticket))) throw Error();
-  if (requested && (!preview || !same(requested,preview.selection) || requested.landmark !== preview.selection.landmark || !!saved !== !!previous?.saved)) throw Error();
+  if (requested && (!valid(requested,v) || !preview || !same(requested,preview.selection) || requested.landmark !== preview.selection.landmark || !!saved !== !!previous?.saved)) throw Error();
   if (child) {
     const match = typeof child.url === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(child.url);
     if (!saved || !match || !port(Number(match[1])) || child.url === location.origin || typeof child.code !== 'string'

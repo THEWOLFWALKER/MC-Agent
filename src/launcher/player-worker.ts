@@ -5,7 +5,7 @@ import type { Selection } from './player-contract.js';
 
 export type Launch = {
   mode: Selection['mode']; db: string; config: string; webRoot: string;
-  pair: string; init: boolean; apiKeyFile?: string; landmark?: true;
+  pair: string; init: boolean; apiKeyFile?: string; landmark?: true; inventoryOnly?: true;
   binding?: { profile: string; run: string; code: string };
 };
 
@@ -36,7 +36,7 @@ function verifyFile(path: string, expected: string) {
   } finally { closeSync(fd); }
 }
 
-function verifyFixed({ db, config, pair, binding }: Launch) {
+function verifyBinding({ db, config, pair, binding }: Launch) {
   if (!binding || !isDeepStrictEqual(Object.keys(binding).sort(), ['code', 'profile', 'run']) ||
     typeof binding.profile !== 'string' || !binding.profile.trim() || Buffer.byteLength(binding.profile) > 16384 ||
     typeof binding.run !== 'string' || !/^[a-f0-9]{32}$/.test(binding.run) ||
@@ -55,17 +55,20 @@ async function serve(input: Launch) {
   const inventory = mode === 'inventory', questions = mode === 'questions', fixed = mode === 'fixed';
   const commission = mode === 'commission' || fixed;
   const landmark = Object.hasOwn(input, 'landmark');
+  const inventoryOnly = Object.hasOwn(input, 'inventoryOnly');
+  if (inventoryOnly && (!inventory || landmark || input.inventoryOnly !== true)) lost();
   if (landmark && (!inventory || input.landmark !== true)) lost();
   if ((!inventory && !questions && !commission) || typeof init !== 'boolean' || (init && !commission)) lost();
   // The parent must omit unused fields, not supply them as false or empty.
   const model = questions || mode === 'commission';
   const keys = ['config', 'db', 'init', 'mode', 'pair', 'webRoot'];
-  if (fixed) keys.push('binding');
+  if (inventoryOnly) keys.push('inventoryOnly');
+  if (fixed || inventoryOnly) keys.push('binding');
   if (model) keys.push('apiKeyFile');
   if (landmark) keys.push('landmark');
   if (!isDeepStrictEqual(Object.keys(input).sort(), keys.sort()) ||
     (model ? typeof apiKeyFile !== 'string' || !apiKeyFile : 'apiKeyFile' in input)) lost();
-  const binding = fixed ? verifyFixed(input) : undefined;
+  const binding = fixed || inventoryOnly ? verifyBinding(input) : undefined;
   const { buildServeStartupDocument, runServe } = await import('../cli/main.js');
   const code = binding ? binding.code : readFileSync(pair, 'utf8');
   if (!/^[a-f0-9]{40}$/.test(code) || !process.connected) lost();
@@ -74,7 +77,8 @@ async function serve(input: Launch) {
     ...(commission ? { playerCommission: true, initPlayerCommission: init, pairCodeFile: pair, ...(!fixed && { apiKeyFile }) }
       : { pairingCode: code, ...(questions && { playerReadonly: true, apiKeyFile }) }),
   }, {
-    inventory, ...(binding && { fixed: true as const, binding }), ...(landmark && { landmark: true as const }),
+    inventory, ...(binding && { binding }), ...(fixed && { fixed: true as const }),
+    ...(inventoryOnly && { inventoryOnly: true as const }), ...(landmark && { landmark: true as const }),
     ready(doc: string) {
       const actual = JSON.parse(doc);
       const url = actual.listening;
@@ -84,6 +88,8 @@ async function serve(input: Launch) {
         playerInventory: inventory, playerReadonly: questions, playerCommission: commission, ...(fixed && { fixed: true as const }),
       }, { isTty: false });
       if (!isDeepStrictEqual(actual, JSON.parse(expected)) || (inventory && actual.playerInventory !== true)) lost();
+      // Startup can yield between IPC admission and pairing. Do not publish an obsolete session.
+      if (inventoryOnly) verifyBinding(input);
       phase = 'running';
       process.send!({ url, code }, (error: Error | null) => { if (error) lost(); });
     },

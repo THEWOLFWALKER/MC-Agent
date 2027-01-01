@@ -24,6 +24,7 @@ const reasons = new Map([
   ['unauthorized', t('授权无效。请在启动器终端确认状态。','Authorization failed. Check the launcher terminal.')],
 ]);
 const unknown = t('结果未确认。不会自动重试，请查询状态。','Outcome unconfirmed. Check status. Nothing will be retried automatically.');
+const recovery = t('若设置页失联或配对码已用过，请回到原终端按 Ctrl+C，等看到 Stopped 后再启动。','If the setup page lost contact or the code was already used, press Ctrl+C in the original terminal and wait for Stopped before restarting.');
 const expired = reasons.get('setup-ticket-invalid')!;
 const hiddenPreview = t('此页不再使用该预览。取消不保证送达，请重新预览。','This page discarded the preview. Cancellation delivery is not guaranteed. Preview again.');
 const blank: Selection = {version:'26.1', auth:'offline', port:0, username:'', world:'', mode:'inventory', approach:false};
@@ -42,6 +43,7 @@ function Setup() {
   const [uncertain,setUncertain] = useState(false);
   const [seconds,setSeconds] = useState(0);
   const phase = view?.phase, preview = view?.preview, saved = view?.saved;
+  const inventoryOnly = view?.inventoryOnly === true;
   const canStop = !!session.current && (uncertain || busy === 'start' || phase === 'starting' || phase === 'running');
   const canEdit = phase === 'idle' && !busy && !uncertain;
   const current = preview?.selection ?? saved ?? draft;
@@ -81,7 +83,7 @@ function Setup() {
     if (inflight.current && !(op==='stop' && ['start','status'].includes(inflight.current))) return;
     if (op==='pair' && (!validCode(code) || session.current)) return;
     if (op==='preview' && (!canEdit || !valid(draft,view!))) return;
-    if (op==='start' && (!preview || uncertain || remaining()<=0 || remaining()>60000)) return;
+    if (op==='start' && (!preview || !valid(preview.selection,view!) || uncertain || remaining()<=0 || remaining()>60000)) return;
     if ((op==='start'||op==='cancel') && preview?.selection.landmark && !lease.current?.consume(preview.ticket)) return;
     if (op==='preview') lease.current = draft.landmark ? previewLease(session.current) : undefined;
     const requestedLease = op==='preview' ? lease.current : undefined;
@@ -123,7 +125,8 @@ function Setup() {
       const detail = reasons.get(error instanceof Error ? error.message : '');
       const lost = op!=='pair' && (op!=='preview' || !detail);
       setUncertain(lost);
-      setNotice(detail ?? (op==='pair' ? t('配对未确认。请核对终端配对码；若已使用，请先确认状态再重启启动器。','Pairing unconfirmed. Check the terminal code. If already used, check state before restarting the launcher.') : unknown));
+      setNotice(op==='pair' ? t('配对未确认。请核对原终端的配对码。不会自动重试。','Pairing unconfirmed. Check the code in the original terminal. No automatic retries.') + ' ' + recovery
+        : lost ? (detail ?? unknown) + ' ' + recovery : detail ?? unknown);
     } finally {
       if(id===sequence.current){inflight.current=undefined;setBusy(undefined);}
     }
@@ -133,7 +136,8 @@ function Setup() {
     phase==='blocked'?t('已阻止连接','Connection blocked'):phase==='running'?t('玩家进程已启动','Player process running'):
     phase==='starting'?t('正在连接','Connecting'):phase==='stopping'?t('正在停止','Stopping'):
     preview?t('确认连接','Review connection'):saved?t('上次保存的设置','Saved setup'):t('设置玩家','Set up a player');
-  const modeNote = current.mode==='inventory' && (draft.landmark || preview?.selection.landmark) ? t('背包只读，记点和查距需另行确认。不调用模型，不执行游戏操作。','Read-only inventory. Landmark requests need separate confirmation. No model requests or game actions.') :
+  const modeNote = inventoryOnly ? t('只查背包。连接后需在玩家页手动配对，点击“查看背包”才会查询。不调用模型，不执行游戏操作。','Inventory only. After connecting, pair on the player page and select View inventory to check it. No model requests or game actions.') :
+    current.mode==='inventory' && (draft.landmark || preview?.selection.landmark) ? t('背包只读，记点和查距需另行确认。不调用模型，不执行游戏操作。','Read-only inventory. Landmark requests need separate confirmation. No model requests or game actions.') :
     current.mode==='inventory' ? t('只查看本地背包，不调用模型，不执行游戏操作。','Local inventory only. No model requests or game actions.') :
     current.mode==='fixed' ? saved ? t('重新连接只能查记录，即使之前未使用也不能再预览或批准。','Reconnect to view records only. Preview and approval cannot be restored, even if unused.') :
       t('固定目标：再收集 1 块泥土。仅首次启动时配对的原玩家页可操作。关闭、刷新或停止，即使未使用也不恢复。玩家页先预览，不执行；另批一次才允许采集。预览只发一次，取消、过期、没有目标或未收到回复都不能重试。不会自动切换方式。',
@@ -151,17 +155,17 @@ function Setup() {
         <label>{t('设置配对码','Setup code')}<input autoComplete="off" type="password" spellCheck={false} value={code} disabled={!!busy}
           onChange={e=>setCode(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void run('pair');}} /></label>
         <p>{t('输入本地终端中的一次性配对码。仅此页面有效，刷新后需重启启动器才能重新配对。','Enter the one-time code from your terminal. Refreshing loses access until the launcher restarts.')}</p>
-        <p>{t('若原设置页已丢失，请回原终端按 Ctrl+C，等收到停止确认后再启动。','If you lost the setup page, press Ctrl+C in the original terminal and wait for stop confirmation before restarting.')}</p>
+        {!notice && <p>{recovery}</p>}
         <button className="primary" disabled={!validCode(code)||!!busy} onClick={()=>void run('pair')}>{t('配对','Pair')}</button>
       </section> : <>
         {!busy && !uncertain && phase==='blocked' && <section role="alert">{reasons.get(view?.reason ?? '') ?? t('无法确认上次会话的状态。','Previous session state is unknown.')}
-          <p>{t('可能是 26.1 安装或运行环境不符。若上次保存的是提问或委托模式，请检查启动时是否遗漏了原来的 --api-key-file 参数。','The 26.1 installation or runtime may not match. If you saved questions or commission mode, check whether you omitted the original --api-key-file option at launch.')}</p>
+          <p>{inventoryOnly ? t('请核对 26.1 安装和运行环境。此入口只支持查看背包。','Check the 26.1 installation and runtime. This entry is for inventory only.') : t('可能是 26.1 安装或运行环境不符。若上次保存的是提问或委托模式，请检查启动时是否遗漏了原来的 --api-key-file 参数。','The 26.1 installation or runtime may not match. If you saved questions or commission mode, check whether you omitted the original --api-key-file option at launch.')}</p>
           <p>{t('请保留状态文件，由启动器管理员检查进程和数据库。不要删除锁或重新初始化。','Preserve the state files. Ask the operator to inspect the process and database. Do not remove locks or reset.')}</p></section>}
         {!busy && !uncertain && phase==='running' && view?.child && <section>
           <p>{saved?.username} · {saved?.world} · {modes[current.mode]}</p>
           <a target="_blank" rel="noreferrer noopener" href={view.child.url}>{t('打开玩家页面','Open player page')}</a>
           <p>{view.child.url}</p>
-          <p>{t('请在新页面手动配对，查看背包或可用记录。关闭此页不会停止玩家，请使用顶部的停止按钮。','Pair manually on the new page to see inventory or available history. Closing this page does not stop the player. Use Stop above.')}</p>
+          <p>{inventoryOnly ? t('点击“显示配对码”，在玩家页手动配对，再点击“查看背包”。关闭此页不会停止玩家，请使用顶部的停止按钮。','Select Show pairing code, pair manually on the player page, then select View inventory. Closing this page does not stop the player. Use Stop above.') : t('请在新页面手动配对，查看背包或可用记录。关闭此页不会停止玩家，请使用顶部的停止按钮。','Pair manually on the new page to see inventory or available history. Closing this page does not stop the player. Use Stop above.')}</p>
           <button aria-expanded={show} onClick={()=>setShow(!show)}>{show?t('隐藏配对码','Hide pairing code'):t('显示配对码','Show pairing code')}</button>
           {show && <code>{view.child.code}</code>}
         </section>}
@@ -173,19 +177,19 @@ function Setup() {
               <small id="player-hint">{t('独立角色，3–16 位英文字母、数字或下划线','Separate player · 3–16 letters, digits or _')}</small></div>
             <div><label>{t('世界标签','World label')}<input aria-describedby="world-hint" autoComplete="off" disabled={!!saved} value={draft.world} onChange={e=>setDraft({...draft,world:e.target.value})}/></label>
               <small id="world-hint">{t('1–64 位英文字母、数字、_ . -，不是身份验证','1–64 letters, digits, _ . - · not proof of identity')}</small></div>
-            <div><label>{t('本地端口','Local port')}<input aria-describedby="port-hint" type="number" disabled={!!saved} value={draft.port || ''} onChange={e=>setDraft({...draft,port:e.target.valueAsNumber})}/></label>
+            <div><label>{t('本地端口','Local port')}<input aria-describedby="port-hint" type="number" readOnly={inventoryOnly} disabled={!!saved} value={draft.port || ''} onChange={e=>setDraft({...draft,port:e.target.valueAsNumber})}/></label>
               <small id="port-hint">{t('仅允许','Only')} 127.0.0.1:{view.port}</small></div>
-            <label>{t('模式','Mode')}<select disabled={!!saved} value={draft.mode} onChange={e=>{optIn.current=false;setDraft({...withoutLandmark(draft),mode:e.target.value as Selection['mode'],approach:false});}}>
+            {!inventoryOnly && <label>{t('模式','Mode')}<select disabled={!!saved} value={draft.mode} onChange={e=>{optIn.current=false;setDraft({...withoutLandmark(draft),mode:e.target.value as Selection['mode'],approach:false});}}>
               {Object.entries(modes).filter(([k])=>k!=='fixed'||!view.modelAvailable).map(([k,name])=><option key={k} disabled={!view.modelAvailable&&k!=='inventory'&&k!=='fixed'} value={k}>{name}</option>)}
-            </select></label>
+            </select></label>}
           </div>
-          {!view.modelAvailable && <p>{t('默认仅查看背包。固定目标须手动选择。','Inventory only by default. Select the fixed goal explicitly.')}</p>}
-          {draft.mode==='inventory' && <>
+          {!inventoryOnly && !view.modelAvailable && <p>{t('默认仅查看背包。固定目标须手动选择。','Inventory only by default. Select the fixed goal explicitly.')}</p>}
+          {!inventoryOnly && draft.mode==='inventory' && <>
             <label className="choice"><input type="checkbox" autoComplete="off" aria-describedby="landmark-note" checked={!!draft.landmark}
               onChange={e=>{optIn.current=e.target.checked;setDraft(e.target.checked ? {...draft,landmark:true} : withoutLandmark(draft));}}/>{t('仅本轮开启记点和查距','Enable landmark and distance for this launch only')}</label>
             <p id="landmark-note">{landmarkNote}</p>
           </>}
-          {(draft.mode==='commission'||draft.mode==='fixed') && <label className="choice"><input type="checkbox" disabled={!!saved} checked={draft.approach} onChange={e=>setDraft({...draft,approach:e.target.checked})}/>{t('允许走近一步','Allow a one-step approach')}</label>}
+          {!inventoryOnly && (draft.mode==='commission'||draft.mode==='fixed') && <label className="choice"><input type="checkbox" disabled={!!saved} checked={draft.approach} onChange={e=>setDraft({...draft,approach:e.target.checked})}/>{t('允许走近一步','Allow a one-step approach')}</label>}
           <p>{modeNote}</p>
           <button className="primary" disabled={!valid(draft,view)} onClick={()=>void run('preview')}>{t('预览','Preview')}</button>
         </section>}
@@ -193,7 +197,7 @@ function Setup() {
           <p>{t('本地检查通过，尚未登录。','Local check passed. Not connected yet.')} {t(`预览还剩 ${seconds} 秒。`,`Preview expires in ${seconds}s.`)}</p>
           <dl>{[[t('离线玩家','Offline player'),current.username],[t('世界标签','World label'),current.world],[t('连接','Connection'),`Java 26.1 · 127.0.0.1:${current.port}`],[t('模式','Mode'),modes[current.mode]]].map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
           <p>{modeNote}</p>
-          {current.mode==='inventory' && <p>{current.landmark ? t('本轮已选择记点和查距。','Landmark and distance enabled for this launch. ') + landmarkNote : t('本轮未开启记点和查距。','Landmark and distance off for this launch.')}</p>}
+          {!inventoryOnly && current.mode==='inventory' && <p>{current.landmark ? t('本轮已选择记点和查距。','Landmark and distance enabled for this launch. ') + landmarkNote : t('本轮未开启记点和查距。','Landmark and distance off for this launch.')}</p>}
           {(current.mode==='commission'||current.mode==='fixed') && <p>{current.approach?t('批准后最多走近一步并尝试原路返回，可能无法返回。','After approval, up to one step out and an attempted return. Return may fail.'):t('仅原地采集。','Dig in place only.')}</p>}
           <p>{saved?t('重新连接会再次登录，不是只读查询。新页面重新配对后才能查看记录。','Reconnect logs in again. It is not a history lookup. Pair again on the player page to view available records.'):
             t('开始会保存并锁定上述设置，尝试加入生存主世界。此操作不授权外发或游戏动作。','Start saves and locks these settings and attempts to join the survival overworld. It does not authorize disclosure or game actions.')}</p>

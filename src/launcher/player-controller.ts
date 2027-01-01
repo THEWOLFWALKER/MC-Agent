@@ -26,8 +26,11 @@ function childView(child: SetupChild): SetupChildView {
 }
 
 /** Single owner per setup server. The host owns durable interlocks and bounded child shutdown. */
-export function createSetupController(host: SetupHost): SetupController {
-  const { port, modelAvailable } = host;
+export function createSetupController(host: SetupHost, inventoryOnly?: true): SetupController {
+  if (inventoryOnly !== undefined && inventoryOnly !== true) throw failure('configuration-invalid');
+  let port: number, modelAvailable: boolean;
+  try { port = host.port; modelAvailable = host.modelAvailable; }
+  catch { throw failure('configuration-invalid'); }
   if (!portSchema.safeParse(port).success || typeof modelAvailable !== 'boolean') throw failure('configuration-invalid');
   let saved: Selection | undefined;
   let phase: SetupView['phase'] = 'idle';
@@ -40,12 +43,14 @@ export function createSetupController(host: SetupHost): SetupController {
 
   function block(code: string) {
     phase = 'blocked'; reason = `setup-${code}`;
+    if (inventoryOnly) saved = undefined;
     visible = undefined; active = undefined; pending = undefined;
   }
   function validate(input: unknown): Selection {
     let value: Selection;
     try {
       if (!input || typeof input !== 'object') throw failure('selection-invalid');
+      if (inventoryOnly && Object.getPrototypeOf(input) !== Object.prototype) throw failure('selection-invalid');
       const fields = Object.getOwnPropertyDescriptors(input);
       const data = Object.create(null);
       for (const key of Reflect.ownKeys(fields)) {
@@ -53,6 +58,7 @@ export function createSetupController(host: SetupHost): SetupController {
         data[key] = fields[key].value;
       }
       const enabled = Object.hasOwn(data, 'landmark');
+      if (inventoryOnly && (data.mode !== 'inventory' || enabled || data.approach !== false)) throw failure('selection-invalid');
       if (enabled && (data.landmark !== true || data.mode !== 'inventory')) throw failure('selection-invalid');
       delete data.landmark;
       value = choices.parse(data);
@@ -65,6 +71,7 @@ export function createSetupController(host: SetupHost): SetupController {
     return value;
   }
   try {
+    if (inventoryOnly && modelAvailable) throw failure('configuration-invalid');
     const prior = host.saved;
     if (prior !== undefined) {
       if (Object.hasOwn(prior, 'landmark')) throw failure('selection-invalid');
@@ -73,10 +80,21 @@ export function createSetupController(host: SetupHost): SetupController {
     if (host.blocked) block('state-uncertain');
   } catch { block('state-uncertain'); }
 
+  // Validate the actual private source as well as the detached ticket. A
+  // matching opaque host fingerprint alone cannot relax this entry policy.
+  function checkInventory(selection: Selection) {
+    if (host.blocked || host.port !== port || host.modelAvailable !== false) throw failure('source-changed');
+    validate(selection);
+    const prior = host.saved;
+    if ((prior === undefined) !== (saved === undefined)) throw failure('source-changed');
+    if (prior !== undefined && JSON.stringify(validate(prior)) !== JSON.stringify(selection)) throw failure('source-changed');
+  }
   function prepare(selection: Selection) {
     try {
-      if (host.blocked || host.port !== port || host.modelAvailable !== modelAvailable) throw failure('source-changed');
+      if (inventoryOnly) checkInventory(selection);
+      else if (host.blocked || host.port !== port || host.modelAvailable !== modelAvailable) throw failure('source-changed');
       const source = host.prepare({ ...selection });
+      if (inventoryOnly) checkInventory(selection);
       if (typeof source === 'string' && source.length) return source;
     } catch { /* Never relay a host exception or an install path. */ }
     throw failure('preflight-failed');
@@ -91,7 +109,8 @@ export function createSetupController(host: SetupHost): SetupController {
   function status(): SetupView {
     if (pending && !current(pending)) clearPreview();
     return {
-      phase, port, modelAvailable, ...(saved && { saved: { ...saved } }), ...(reason && { reason }),
+      phase, port, modelAvailable: inventoryOnly ? false : modelAvailable, ...(inventoryOnly && { inventoryOnly }),
+      ...(saved && { saved: { ...saved } }), ...(reason && { reason }),
       ...(visible && { child: { ...visible } }),
       ...(pending && { preview: { selection: { ...pending.selection }, ticket: pending.ticket, expiresAt: pending.expiresAt } }),
     };

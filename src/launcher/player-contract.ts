@@ -6,6 +6,8 @@ export type Selection = {
 };
 export type SetupChildView = { url: string; code: string };
 export type SetupView = {
+  /** Server-selected first-bag policy. Not a selection, file or client grant. */
+  inventoryOnly?: true;
   phase: 'idle' | 'preview' | 'starting' | 'running' | 'stopping' | 'blocked';
   port: number; modelAvailable: boolean; saved?: Selection;
   preview?: { selection: Selection; ticket: string; expiresAt: number };

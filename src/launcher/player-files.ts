@@ -100,7 +100,9 @@ function checkStopped(bytes: Buffer, saved: Selection) {
   } finally { db.close(); }
 }
 
-export function openPlayerFiles(options: Options) {
+export function openPlayerFiles(options: Options, inventoryOnly?: true) {
+  check(inventoryOnly === undefined || inventoryOnly === true);
+  if (inventoryOnly) check(!('apiKeyFile' in options));
   const { root, state, port, apiKeyFile } = options;
   const hasReference = 'apiKeyFile' in options;
   check(process.platform === 'linux' && process.versions.node.startsWith('22.') && Number.isInteger(port) && port >= 1024 && port <= 65535);
@@ -128,6 +130,7 @@ export function openPlayerFiles(options: Options) {
   }
   function choices(input: Selection) {
     const value = selection.parse(input);
+    if (inventoryOnly) check(value.mode === 'inventory' && !value.approach && !('landmark' in input) && !('apiKeyFile' in input));
     check(value.port === port && (!value.approach || commissioned(value.mode)));
     if (value.mode === 'fixed') check(!hasReference);
     else if (value.mode !== 'inventory') check(apiKeyFile);
@@ -217,7 +220,7 @@ export function openPlayerFiles(options: Options) {
       create(pair, code);
       active = { selection: s, run, code, inode }; closed = false;
       return { db, config, pair, code, init,
-        ...(s.mode === 'fixed' && { binding: { profile: expectedProfile, run, code } }) };
+        ...((s.mode === 'fixed' || inventoryOnly) && { binding: { profile: expectedProfile, run, code } }) };
     },
     end,
     close() { if (active) end(false); closed = true; preview = undefined; },

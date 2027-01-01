@@ -12,10 +12,13 @@ const worker = fileURLToPath(new URL('./player-worker.js', import.meta.url));
 const unavailable = () => Error('player-setup-unavailable');
 function check(ok: unknown): asserts ok { if (!ok) throw unavailable(); }
 
-export function openSetupHost(options: Options): SetupHost & { close(): void } {
+export function openSetupHost(options: Options, inventoryOnly?: true): SetupHost & { close(): void } {
+  check(inventoryOnly === undefined || inventoryOnly === true);
+  if (inventoryOnly) check(!('apiKeyFile' in options) && Reflect.ownKeys(options).length === 4 &&
+    ['state', 'root', 'port', 'webRoot'].every(k => Object.hasOwn(options, k)));
   const { state, root, port, webRoot, apiKeyFile } = options;
   let files: ReturnType<typeof openPlayerFiles> | undefined;
-  try { files = openPlayerFiles({ state, root, port, ...('apiKeyFile' in options && { apiKeyFile }) }); } catch { /* show triage, never recreate */ }
+  try { files = openPlayerFiles({ state, root, port, ...('apiKeyFile' in options && { apiKeyFile }) }, inventoryOnly); } catch { /* show triage, never recreate */ }
   let blocked = !files;
   let revoke: (() => void) | undefined;
   let preview: string | undefined;
@@ -26,6 +29,8 @@ export function openSetupHost(options: Options): SetupHost & { close(): void } {
     check(!flag || (flag.enumerable && flag.value === true && selection.mode === 'inventory'));
     // Keep the old file schema and stopped receipt strict; only the host binds this launch bit.
     const profile = { ...selection };
+    if (inventoryOnly) check(profile.mode === 'inventory' && profile.approach === false && !('landmark' in selection)
+      && !('apiKeyFile' in options) && !('apiKeyFile' in selection));
     delete profile.landmark;
     const web = playerWebRoot(webRoot, []);
     check(web === webRoot && ![state,root,...(apiKeyFile ? [apiKeyFile] : [])].some(p => resolve(p) === web || resolve(p).startsWith(web + '/')));
@@ -60,8 +65,9 @@ export function openSetupHost(options: Options): SetupHost & { close(): void } {
     try {
       const run = files.begin(profile);
       code = run.code;
-      check(profile.mode === 'fixed' ? run.binding && run.binding.code === code : !run.binding);
+      check(profile.mode === 'fixed' || inventoryOnly ? run.binding && run.binding.code === code : !run.binding);
       launch = { db: run.db, config: run.config, pair: run.pair, init: run.init, mode: profile.mode, webRoot,
+        ...(inventoryOnly && { inventoryOnly }),
         ...(run.binding && { binding: run.binding }),
         ...(enabled && { landmark: true }), ...((profile.mode === 'questions' || profile.mode === 'commission') && { apiKeyFile }) };
       // Keep terminal SIGINT in the launcher. Retain the referenced IPC lifeline:
