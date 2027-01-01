@@ -1,5 +1,8 @@
 import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus } from './presentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GoalPanel } from './onboarding/GoalPanel';
+import { connection, turnResponse } from './onboarding/connection';
+import { Icon, initialChinese, translate } from './onboarding/ui';
 import {
   api, isAuthError, pair, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
@@ -95,6 +98,12 @@ function ObservationPanel({ status }: { status?: Status }) {
 }
 
 export default function App() {
+  const [zh, setZh] = useState(initialChinese);
+  const tr = (cn: string, en: string) => zh ? cn : en;
+  useEffect(() => {
+    document.documentElement.lang = zh ? 'zh-CN' : 'en';
+    try { localStorage.setItem('mc-agent.locale', document.documentElement.lang); } catch { /* Session-only preference. */ }
+  }, [zh]);
   const [status, setStatus] = useState<Status>();
   const [goals, setGoals] = useState<Goal[]>([]);
   const [executions, setExecutions] = useState<Execution[]>([]);
@@ -111,6 +120,13 @@ export default function App() {
   const [httpReadReady, setHttpReadReady] = useState(false);
   const [feedback, setFeedback] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [turnPending, setTurnPending] = useState(false);
+  const [chosenModel, chooseModel] = useState('');
+  const [chosenBody, chooseBody] = useState('');
+  const [draft, setDraft] = useState('');
+  const [reply, setReply] = useState<{ goal: string; message: string }>();
+  const [history, setHistory] = useState<Array<{ goal: string; message: string }>>([]);
+  const turnGeneration = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const refreshingRef = useRef(false);
   const refreshGeneration = useRef(0);
@@ -178,7 +194,7 @@ export default function App() {
       onSnapshot: (snapshot, restarted) => {
         // An accepted snapshot supersedes reads already in flight, including from a retired boot.
         refreshGeneration.current++;
-        if (restarted) { setEvents([]); setHttpReadReady(false); }
+        if (restarted) { setEvents([]); setHttpReadReady(false); chooseModel(''); chooseBody(''); setHistory([]); setReply(undefined); setConversation([]); }
         applySnapshot(snapshot); setStream('open');
         // Snapshot read evidence does not grant HTTP write readiness or clear a pairing requirement.
         if (snapshot.state !== 'closed' && !snapshot.closed) setReadError(undefined);
@@ -198,6 +214,10 @@ export default function App() {
   };
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
+    if (command === 'pause' || command === 'stop') {
+      turnGeneration.current++;
+      setReply(previous => previous && { ...previous, message: 'Interruption requested. Check runtime status and Tasks before continuing.' });
+    }
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision);
@@ -224,82 +244,130 @@ export default function App() {
   const terminalStatuses = ['succeeded', 'failed', 'canceled'];
 
   const blocked = pairingRequired ? 'Pair this browser first' : !status || readError ? 'Current status is unavailable' : status.closed || status.state === 'closed' ? 'Runtime is closed' : status.stopping ? 'Runtime is stopping' : !httpReadReady ? 'Waiting for HTTP status' : undefined;
+  const target = connection(status, capabilities, provider, blocked);
+  const ready = Boolean(target.key && chosenModel === target.model && chosenBody === target.body);
+  useEffect(() => {
+    if (chosenModel !== target.model) chooseModel('');
+    if (chosenBody !== target.body) chooseBody('');
+  }, [target.model, target.body, chosenModel, chosenBody]);
+  useEffect(() => {
+    turnGeneration.current++;
+    setReply(previous => previous && { ...previous, message: 'Connection or availability changed. Check Tasks for the prior turn.' });
+  }, [target.key]);
+
+  const submitTurn = async (input: string) => {
+    const text = input.trim();
+    if (!text || !ready || busy || turnPending) return;
+    const generation = ++turnGeneration.current;
+    const current = () => generation === turnGeneration.current;
+    const report = (message: string) => { if (current()) setReply({ goal: text, message }); };
+    if (reply) setHistory(previous => [...previous.slice(-19), reply]);
+    setTurnPending(true); setCommandError(undefined); setFeedback(undefined);
+    report('Checking the selected connection…');
+    try {
+      const next = await Promise.all([api.status(), api.capabilities(), api.provider()]);
+      if (!current()) return;
+      if (connection(...next).key !== target.key) {
+        chooseModel(''); chooseBody('');
+        setCommandError('The connection changed. Select the current model and connection again. No goal was sent.');
+        return;
+      }
+      report('Waiting for the agent…');
+      if (activeTab === 'overview') setDraft(previous => previous === input ? '' : previous);
+      const result = await api.command('message', { text });
+      if (!current()) return;
+      if (result.status === 401) { setPairingRequired(true); setHttpReadReady(false); return; }
+      const message = turnResponse(result);
+      report(message);
+      setConversation(previous => [...previous.slice(-38), { role: 'you', text }, { role: 'agent · game outcome not verified', text: message }]);
+    } catch (error) {
+      if (isAuthError(error)) { setPairingRequired(true); setHttpReadReady(false); }
+      else setCommandError('Connection unavailable. Check Tasks before retrying.');
+      report('Outcome unknown.');
+    } finally { setTurnPending(false); void refresh(); }
+  };
+  const candidateBlock = target.live && !ready ? target.modelReason ?? target.bodyReason ?? 'Select the model and connection in Overview' : undefined;
+  const writeBlock = turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock;
   const gameInput = status?.gameInput;
   const actionReasons = {
-    goal: busy ? 'A command is in flight' : blocked ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required' : undefined),
-    revise: busy ? 'A command is in flight' : blocked ?? (!activeGoal ? 'No active goal to revise' : undefined),
+    goal: busy ? 'A command is in flight' : writeBlock ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required' : undefined),
+    revise: busy ? 'A command is in flight' : writeBlock ?? (!activeGoal ? 'No active goal to revise' : undefined),
     pause: busy ? 'A command is in flight' : blocked ?? (status?.paused ? 'Runtime is already paused' : undefined),
     resume: busy ? 'A command is in flight' : blocked ?? (!status?.paused && !sessionRecoverable ? 'Runtime is not paused and has no recoverable failure' : undefined),
     recover: busy ? 'A command is in flight' : blocked ?? (!sessionRecoverable ? `No recoverable failure (session: ${value(sessionState)})` : undefined),
     stop: busy ? 'A command is in flight' : blocked,
     save: busy ? 'A command is in flight' : blocked,
     cancel: busy ? 'A command is in flight' : blocked ?? (!selected ? 'Select an execution first' : terminalStatuses.includes(selected.status) ? `Selected execution is already ${selected.status}` : undefined),
-    message: busy ? 'A command is in flight' : blocked ?? (!message.trim() ? 'Message text is required' : undefined),
+    message: busy ? 'A command is in flight' : writeBlock ?? (!message.trim() ? 'Message text is required' : undefined),
   };
   const unavailable = Object.entries(actionReasons).filter(([, reason]) => reason).map(([action, reason]) => `${action}: ${reason}`);
 
-  const sectionCopy = {
-    overview: ['Player overview', 'Goals, activity and observations in one place.'],
-    conversation: ['Goals & conversation', 'Set a direction and stay in touch with your player.'],
-    tasks: ['Tasks & effects', 'Follow execution progress and inspect the recorded results.'],
-    world: ['World & places', 'Review observed surroundings and remembered locations.'],
-    settings: ['Settings & capabilities', 'Check configured services and available capabilities.'],
-  }[activeTab];
+  const sections = {
+    overview: tr('会话', 'Overview'), conversation: tr('控制', 'Conversation'), tasks: tr('任务', 'Tasks'),
+    world: tr('世界', 'World'), settings: tr('设置', 'Settings'),
+  };
+  const simulated = capabilities?.profile === 'simulated' || capabilities?.profile === 'simulated-3d';
+  const bodyStatus = blocked ? translate(blocked, zh) : simulated ? tr('离线模拟', 'Offline simulation')
+    : status?.paused ? tr('已暂停', 'Paused') : target.body ? tr('允许游戏操作', 'Game actions enabled')
+    : target.live && capabilities?.inputsEnabled === false ? tr('仅观察', 'Read only') : tr('游戏未就绪', 'Game not ready');
   return (
     <div className="app">
-      <a className="skip-link" href="#workspace">Skip to workspace</a>
-      <header className="app-bar">
+      <a className="skip-link" href="#workspace">{tr('跳到主要内容', 'Skip to workspace')}</a>
+      <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">F</span>
-          <span className="brand-lockup"><span className="brand-name">FUREVERCRAFT</span><span className="brand-caption">PLAYER CONTROL</span></span>
+          <span className="brand-mark"><Icon name="cube" /></span><span className="brand-name">MC-Agent</span>
+        </div>
+        <nav className="app-tabs" aria-label={tr('工作区', 'Sections')}>
+          {(['overview','conversation','tasks','world','settings'] as const).map(tab => (
+            <button key={tab} onClick={() => setActiveTab(tab)} aria-pressed={tab === activeTab}><Icon name={tab} />{sections[tab]}</button>
+          ))}
+        </nav>
+        <button className="language" onClick={() => setZh(!zh)}><Icon name="world" />{tr('English', '简体中文')}</button>
+      </aside>
+      <div className="workspace">
+      <header className="app-bar">
+        <div className="toolbar-title"><h1>{activeTab === 'overview' ? tr('当前会话', 'Current session') : sections[activeTab]}</h1>
+          <span><Dot tone={target.body ? 'ok' : target.live ? 'warn' : 'idle'} />{bodyStatus}</span>
         </div>
         <div className="app-bar-actions">
-          <Dot tone={stream === 'open' ? 'ok' : stream === 'error' ? 'bad' : 'idle'} />
-          <span className="row-meta">{stream === 'open' ? 'live' : stream === 'error' ? 'stream unavailable' : stream}</span>
-          <span className="row-meta stream-cursor">cursor {value(cursor.current)}</span>
-          <button className="refresh-button" aria-label="Refresh" aria-busy={refreshing} onClick={() => void refresh()} disabled={busy || refreshing}><span className={refreshing ? "refresh-icon spinning" : "refresh-icon"} aria-hidden="true">↻</span>Refresh</button>
+          <span className="stream-state">{stream === 'open' ? tr('实时更新', 'live') : tr('等待实时更新', 'Waiting for updates')}</span>
+          <button className="refresh-button" aria-label={tr('刷新', 'Refresh')} title={tr('刷新', 'Refresh')} aria-busy={refreshing} onClick={() => void refresh()} disabled={busy || refreshing}><Icon name="refresh" /></button>
+          {target.live && (status?.paused ? <button disabled={Boolean(actionReasons.resume) || turnPending} onClick={() => void run('resume', {})}><Icon name="play" />{tr('恢复会话', 'Resume session')}</button> :
+            <button className="danger-quiet" disabled={Boolean(actionReasons.pause)} onClick={() => void run('pause', {})}><Icon name="pause" />{tr('暂停并取消执行', 'Pause and cancel active work')}</button>)}
         </div>
       </header>
-
-      <div className="workspace-heading">
-        <div><p className="eyebrow">WORKSPACE</p><h1>{sectionCopy[0]}</h1><p className="page-description">{sectionCopy[1]}</p></div>
-        <span className="workspace-context"><span className="context-dot" />{value(capabilities?.profile)}<span className="context-divider">/</span>{value(provider?.provider)}</span>
-      </div>
-
-      {gap && <div className="panel notice" role="status">Event stream gap ({gap}); full state was reloaded. The cursor is {value(cursor.current)}.</div>}
-      {readError && <div className="panel error" role="alert">Read failed: {readError} Unavailable values are shown as —.</div>}
-      {commandError && <div className="panel error" role="alert">Command failed: {commandError}</div>}
-      {feedback && <div className="panel notice" role="status">{feedback}. The state below was re-read from the service.</div>}
+      <main id="workspace" tabIndex={-1}>
+      {gap && <div className="panel notice" role="status">{tr('实时更新有中断，请刷新确认当前状态。', 'Live updates were interrupted. Refresh to check the current state.')}</div>}
+      {readError && !pairingRequired && <div className="panel error" role="alert">{tr('暂时无法读取状态，已显示的数据可能过期。', `Read failed: ${readError} Unavailable values are shown as —.`)}</div>}
+      {commandError && <div className="panel error" role="alert">{tr('请求未完成。请核对连接和任务记录后再试。', `Command failed: ${commandError}`)}</div>}
+      {feedback && <div className="panel notice" role="status">{tr('服务已返回回执，请核对当前状态和任务记录。', `${feedback}. Check the current state below.`)}</div>}
 
       {pairingRequired && (
         <section className="panel primary pairing" role="dialog" aria-modal="false" aria-labelledby="pair-title">
-          <h2 id="pair-title">Pair this browser</h2>
-          <p className="hero-explain">Enter the one-time code shown in the running service’s terminal to connect this browser.</p>
-          <div className="form pairing-form">
-            <label>Pairing code<input type="password" autoFocus aria-invalid={Boolean(pairError)} value={pairCode} onChange={event => setPairCode(event.target.value)} autoComplete="off" /></label>
-            <button className="primary" disabled={!pairCode.trim()} onClick={() => void submitPair()}>Pair</button>
-            {pairError && <p className="error" role="alert">{pairError}. Codes are single-use and expire; restart the service to issue a new one.</p>}
-          </div>
+          <h2 id="pair-title">{tr('配对此浏览器', 'Pair this browser')}</h2>
+          <p className="hero-explain">{tr('请输入控制服务终端中显示的一次性配对码。', 'Enter the one-time code shown in the running service’s terminal to connect this browser.')}</p>
+          <form className="form pairing-form" onSubmit={event => { event.preventDefault(); if (pairCode.trim()) void submitPair(); }}>
+            <label>{tr('配对码', 'Pairing code')}<input type="password" autoFocus aria-invalid={Boolean(pairError)} value={pairCode} onChange={event => setPairCode(event.target.value)} autoComplete="off" /></label>
+            <button className="primary" disabled={!pairCode.trim()}>{tr('配对', 'Pair')}</button>
+            {pairError && <p className="error" role="alert">{tr('配对失败。配对码只能使用一次，过期后请重启服务。', `${pairError}. Codes are single-use and expire; restart the service to issue a new one.`)}</p>}
+          </form>
         </section>
       )}
 
-      <nav className="app-tabs" aria-label="Sections">
-        {(['overview','conversation','tasks','world','settings'] as const).map(tab => (
-          <button key={tab} className={tab === activeTab ? 'primary' : ''} onClick={() => setActiveTab(tab)} aria-pressed={tab === activeTab}>{tab[0]!.toUpperCase() + tab.slice(1)}</button>
-        ))}
-      </nav>
-
-      <main id="workspace" tabIndex={-1}>
-      {activeTab === 'overview' && (
+      {activeTab === 'overview' && !pairingRequired && (
         <>
-          <div className="grid two overview-grid">
-            <section className="panel primary hero-panel">
-              <div className="section-heading"><h2>Runtime status</h2><span className="tag">{status ? "Latest snapshot" : "No data yet"}</span></div>
-              <div className="hero-status" role="status"><Dot tone={tone} /> {headline}</div>
-              <p className="hero-explain">{activeGoal?.spec?.text ?? activeGoal?.text ?? (status ? 'No active goal. Set one in Conversation when you are ready.' : 'Waiting for a current snapshot from the service.')}</p>
-              {capabilities?.profile === 'simulated' && (
-                <p className="notice" role="status">Offline fixture · contract-ready. Real game body unavailable; real login and server connection are not claimed.</p>
+          <div className="overview-grid">
+            <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
+              text={draft} edit={setDraft} ready={ready} busy={busy || turnPending} submit={() => void submitTurn(draft)}
+              response={reply} skills={capabilities?.skills} inspect={() => setActiveTab('tasks')} />
+            <section className="panel hero-panel">
+              <div className="section-heading"><h2>{tr('服务状态', 'Runtime status')}</h2>
+              <div className="hero-status" role="status"><Dot tone={tone} /> {translate(headline, zh)}</div></div>
+              {activeGoal && <p className="hero-explain">{activeGoal.spec?.text ?? activeGoal.text}</p>}
+              {simulated && (
+                <p className="notice" role="status">{tr('离线模拟，仅供验证交互。没有连接真实游戏。', 'Offline fixture · contract-ready. Real game body unavailable; real login and server connection are not claimed.')}</p>
               )}
+              <details className="runtime-details"><summary>{tr('连接详情', 'Connection details')}</summary>
               <div className="hero-meta">
                 <span>profile {value(capabilities?.profile)}</span>
                 <span>provider {value(provider?.provider)}</span>
@@ -307,69 +375,72 @@ export default function App() {
                 {clientState && <span>client {clientState}</span>}
                 <span>updated {value(lastUpdated)}</span>
               </div>
-              {sessionRecoverable && <p className="notice">Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.</p>}
+              </details>
+              {sessionRecoverable && <p className="notice">{tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
             </section>
-            <ObservationPanel status={status} />
           </div>
+          <details className="evidence-details"><summary>{tr('观测与活动详情', 'Observation and activity details')}</summary>
+          <ObservationPanel status={status} />
           <div className="grid metrics" style={{ marginTop: 16 }}>
             <Metric label="Active goal revision" count={activeGoal?.revision} hint="Current goal version" />
             <Metric label="Executions" count={executionsMetricCount({ status, unavailable: Boolean(readError) })} hint="Recorded skill runs" />
             <Metric label="Non-confirmed effects" count={displayCount(loaded.effects, pendingEffects)} hint="Results awaiting confirmation" />
             <Metric label="Places" count={displayCount(loaded.places, places.length)} hint="Locations in this world" />
           </div>
+          </details>
         </>
       )}
 
       {activeTab === 'conversation' && (
         <div className="grid two">
           <section className="panel">
-            <h2>Goal and control</h2>
+            <h2>{tr('目标与控制', 'Goal and control')}</h2>
             <div className="form">
-              <label>Goal id<input value={goalId} onChange={event => setGoalId(event.target.value)} /></label>
-              <label>Goal text<textarea rows={2} value={goalText} onChange={event => setGoalText(event.target.value)} /></label>
+              <label>{tr('目标编号', 'Goal id')}<input value={goalId} onChange={event => setGoalId(event.target.value)} /></label>
+              <label>{tr('目标内容', 'Goal text')}<textarea rows={2} value={goalText} onChange={event => setGoalText(event.target.value)} /></label>
               <div className="actions">
-                <button className="primary" disabled={Boolean(actionReasons.goal)} title={actionReasons.goal ?? 'Set goal'} onClick={() => void run('goal.set', { goalId, text: goalText }, activeGoal && activeGoal.goal_id === goalId ? activeGoal.revision : undefined)}>Set goal</button>
-                <button disabled={Boolean(actionReasons.revise)} title={actionReasons.revise ?? 'Revise active goal'} onClick={() => void run('goal.revise', { goalId: activeGoal!.goal_id, expectedRevision: activeGoal!.revision, change: goalText })}>Revise goal</button>
+                <button className="primary" disabled={Boolean(actionReasons.goal)} title={actionReasons.goal ? translate(actionReasons.goal, zh) : (zh ? undefined : 'Set goal')} onClick={() => void run('goal.set', { goalId, text: goalText }, activeGoal && activeGoal.goal_id === goalId ? activeGoal.revision : undefined)}>{tr('保存目标', 'Set goal')}</button>
+                <button disabled={Boolean(actionReasons.revise)} title={actionReasons.revise ? translate(actionReasons.revise, zh) : (zh ? undefined : 'Revise active goal')} onClick={() => void run('goal.revise', { goalId: activeGoal!.goal_id, expectedRevision: activeGoal!.revision, change: goalText })}>{tr('修改目标', 'Revise goal')}</button>
               </div>
-              <label>Message to agent<textarea rows={2} value={message} onChange={event => setMessage(event.target.value)} /></label>
+              <label>{tr('发送给智能体的消息', 'Message to agent')}<textarea rows={2} value={message} onChange={event => setMessage(event.target.value)} /></label>
               <div className="actions">
-                <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ?? 'Send message'} onClick={() => void run('message', { text: message })}>Send message</button>
-                <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ?? 'Send game chat'} onClick={() => void run('chat', { text: message })}>Send game chat</button>
+                <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ? translate(actionReasons.message, zh) : (zh ? undefined : 'Send message')} onClick={() => target.live ? void submitTurn(message) : void run('message', { text: message })}>{tr('发送消息', 'Send message')}</button>
+                <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ? translate(actionReasons.message, zh) : (zh ? undefined : 'Send game chat')} onClick={() => void run('chat', { text: message })}>{tr('发送到游戏聊天', 'Send game chat')}</button>
               </div>
               <div className="actions">
-                <button disabled={Boolean(actionReasons.pause)} title={actionReasons.pause ?? 'Pause'} onClick={() => void run('pause', {})}>Pause</button>
-                <button disabled={Boolean(actionReasons.resume)} title={actionReasons.resume ?? 'Resume'} onClick={() => void run('resume', {})}>Resume</button>
-                <button disabled={Boolean(actionReasons.recover)} title={actionReasons.recover ?? 'Recover session'} onClick={() => void run('recover', {})}>Recover</button>
-                <button disabled={Boolean(actionReasons.save)} title={actionReasons.save ?? 'Save checkpoint'} onClick={() => void run('save', {})}>Save checkpoint</button>
-                <button className="danger-quiet" disabled={Boolean(actionReasons.stop)} title={actionReasons.stop ?? 'Stop runtime'} onClick={() => setConfirmStop(true)}>Stop</button>
+                <button disabled={Boolean(actionReasons.pause)} title={actionReasons.pause ? translate(actionReasons.pause, zh) : (zh ? undefined : 'Pause')} onClick={() => void run('pause', {})}>{tr('暂停', 'Pause')}</button>
+                <button disabled={Boolean(actionReasons.resume)} title={actionReasons.resume ? translate(actionReasons.resume, zh) : (zh ? undefined : 'Resume')} onClick={() => void run('resume', {})}>{tr('继续', 'Resume')}</button>
+                <button disabled={Boolean(actionReasons.recover)} title={actionReasons.recover ? translate(actionReasons.recover, zh) : (zh ? undefined : 'Recover session')} onClick={() => void run('recover', {})}>{tr('恢复会话', 'Recover')}</button>
+                <button disabled={Boolean(actionReasons.save)} title={actionReasons.save ? translate(actionReasons.save, zh) : (zh ? undefined : 'Save checkpoint')} onClick={() => void run('save', {})}>{tr('保存检查点', 'Save checkpoint')}</button>
+                <button className="danger-quiet" disabled={Boolean(actionReasons.stop)} title={actionReasons.stop ? translate(actionReasons.stop, zh) : (zh ? undefined : 'Stop runtime')} onClick={() => setConfirmStop(true)}>{tr('停止', 'Stop')}</button>
               </div>
               {gameInput && <>
                 <p className="notice" role="status">Game input {gameInput.allowed ? 'armed' : 'disarmed'}{gameInput.reasons.length ? ` · ${gameInput.reasons.join(', ')}` : ''}</p>
                 <div className="actions">
-                  <button disabled={Boolean(busy || blocked || status?.paused || gameInput.allowed)} onClick={() => void run('arm', {})}>Arm game input</button>
-                  <button disabled={Boolean(busy || blocked || !gameInput.allowed)} onClick={() => void run('disarm', {})}>Disarm game input</button>
+                  <button disabled={Boolean(busy || blocked || status?.paused || gameInput.allowed)} onClick={() => void run('arm', {})}>{tr('允许游戏输入', 'Arm game input')}</button>
+                  <button disabled={Boolean(busy || blocked || !gameInput.allowed)} onClick={() => void run('disarm', {})}>{tr('停用游戏输入', 'Disarm game input')}</button>
                 </div>
               </>}
-              {confirmStop && <div className="confirmation" role="group" aria-label="Confirm stop">
-                <p>Stop autonomous work? Actions already sent to the game cannot be undone.</p>
-                <div className="actions"><button className="danger" disabled={Boolean(actionReasons.stop)} onClick={() => { setConfirmStop(false); void run('stop', {}); }}>Confirm stop</button><button onClick={() => setConfirmStop(false)}>Keep working</button></div>
+              {confirmStop && <div className="confirmation" role="group" aria-label={tr('确认停止', 'Confirm stop')}>
+                <p>{tr('要停止自主操作吗？已发送到游戏的操作无法撤销。', 'Stop autonomous work? Actions already sent to the game cannot be undone.')}</p>
+                <div className="actions"><button className="danger" disabled={Boolean(actionReasons.stop)} onClick={() => { setConfirmStop(false); void run('stop', {}); }}>{tr('确认停止', 'Confirm stop')}</button><button onClick={() => setConfirmStop(false)}>{tr('继续运行', 'Keep working')}</button></div>
               </div>}
-              {unavailable.length > 0 && <p className="notice">Disabled: {unavailable.join(' · ')}</p>}
+              {unavailable.length > 0 && <details><summary>{tr('查看操作限制', 'Disabled actions')}</summary><p className="notice">{unavailable.join(' · ')}</p></details>}
             </div>
           </section>
           <section className="panel">
-            <h2>Conversation</h2>
+            <h2>{tr('对话记录', 'Conversation')}</h2>
             <div className="list">
-              {conversation.length === 0 ? <div className="empty">No messages exchanged yet.</div> : conversation.map((entry, index) => (
+              {conversation.length === 0 ? <div className="empty">{tr('还没有消息。', 'No messages exchanged yet.')}</div> : conversation.map((entry, index) => (
                 <div className="row" key={`${index}-${entry.role}`}>
-                  <div className="row-main"><span className="row-id">{entry.role}</span><span className="row-meta">{entry.text}</span></div>
+                  <div className="row-main"><span className="row-id">{zh && entry.role === 'you' ? '你' : zh && entry.role.startsWith('agent') ? '智能体 · 结果未经核实' : entry.role}</span><span className="row-meta">{entry.role.startsWith('agent') ? translate(entry.text, zh) : entry.text}</span></div>
                   <Tag status={entry.state} />
                 </div>
               ))}
             </div>
-            <h2 style={{ marginTop: 16 }}>Goals</h2>
+            <h2 style={{ marginTop: 16 }}>{tr('已保存目标', 'Goals')}</h2>
             <div className="list">
-              {goals.length === 0 ? <div className="empty">{loaded.goals ? 'No goals stored.' : 'Waiting for goal records.'}</div> : goals.map(goal => (
+              {goals.length === 0 ? <div className="empty">{loaded.goals ? tr('尚无已保存目标。', 'No goals stored.') : tr('正在读取目标。', 'Waiting for goal records.')}</div> : goals.map(goal => (
                 <div className="row" key={`${goal.goal_id}-${goal.revision}`}>
                   <div className="row-main">
                     <span className="row-id">{goal.goal_id}</span>
@@ -386,17 +457,17 @@ export default function App() {
       {activeTab === 'tasks' && (
         <div className="grid two">
           <section className="panel">
-            <h2>Executions</h2>
+            <h2>{tr('执行记录', 'Executions')}</h2>
             <div className="actions" style={{ marginBottom: 8 }}>
-              <label className="inline">Inspect effects<select value={selectedExecution} onChange={event => setSelectedExecution(event.target.value)}>
-                <option value="">All effects</option>
+              <label className="inline">{tr('查看效果', 'Inspect effects')}<select value={selectedExecution} onChange={event => setSelectedExecution(event.target.value)}>
+                <option value="">{tr('全部效果', 'All effects')}</option>
                 {executions.map(execution => <option key={execution.execution_id} value={execution.execution_id}>{execution.execution_id} ({execution.status})</option>)}
               </select></label>
-              <button disabled={Boolean(actionReasons.cancel)} title={actionReasons.cancel ?? 'Cancel selected execution'} onClick={() => void run('cancel', { executionId: selectedExecution })}>Cancel execution</button>
+              <button disabled={Boolean(actionReasons.cancel)} title={actionReasons.cancel ? translate(actionReasons.cancel, zh) : (zh ? undefined : 'Cancel selected execution')} onClick={() => void run('cancel', { executionId: selectedExecution })}>{tr('取消执行', 'Cancel execution')}</button>
             </div>
-            {actionReasons.cancel && selectedExecution && <p className="notice">Cancel unavailable: {actionReasons.cancel}</p>}
+            {actionReasons.cancel && selectedExecution && <p className="notice">{tr('无法取消：', 'Cancel unavailable: ')}{translate(actionReasons.cancel, zh)}</p>}
             <div className="list">
-              {executions.length === 0 ? <div className="empty">{loaded.executions ? 'No executions yet.' : 'Waiting for execution records.'}</div> : executions.slice(0, 20).map(execution => (
+              {executions.length === 0 ? <div className="empty">{loaded.executions ? tr('暂无执行记录。', 'No executions yet.') : tr('正在读取执行记录。', 'Waiting for execution records.')}</div> : executions.slice(0, 20).map(execution => (
                 <div className={`row selectable ${execution.execution_id === selectedExecution ? 'selected' : ''}`} role="button" tabIndex={0} aria-pressed={execution.execution_id === selectedExecution} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedExecution(execution.execution_id); } }} key={execution.execution_id} onClick={() => setSelectedExecution(execution.execution_id)}>
                   <div className="row-main">
                     <span className="row-id">{execution.execution_id}</span>
@@ -409,9 +480,9 @@ export default function App() {
             </div>
           </section>
           <section className="panel">
-            <h2>Effects</h2>
+            <h2>{tr('操作效果', 'Effects')}</h2>
             <div className="list">
-              {visibleEffects.length === 0 ? <div className="empty">{loaded.effects ? 'No effects recorded. Absence is not confirmation.' : 'Waiting for effect records.'}</div> : visibleEffects.slice(0, 20).map(effect => (
+              {visibleEffects.length === 0 ? <div className="empty">{loaded.effects ? tr('暂无效果记录，不能据此确认游戏结果。', 'No effects recorded. Absence is not confirmation.') : tr('正在读取效果记录。', 'Waiting for effect records.')}</div> : visibleEffects.slice(0, 20).map(effect => (
                 <div className="row" key={effect.effect_id}>
                   <div className="row-main">
                     <span className="row-id">{effect.effect_id}</span>
@@ -429,24 +500,24 @@ export default function App() {
       {activeTab === 'world' && (
         <div className="grid two">
           <section className="panel">
-            <h2>World and observation</h2>
+            <h2>{tr('世界观测', 'World and observation')}</h2>
             <WorldCanvas cells={worldCells} />
             <div className="kv" style={{ marginTop: 12 }}>
-              <div className="kv-row"><span className="kv-key">Server profile</span><span className="kv-value">{value(status?.context?.serverProfileId)}</span></div>
-              <div className="kv-row"><span className="kv-key">Dimension</span><span className="kv-value">{value(status?.context?.dimension)}</span></div>
-              <div className="kv-row"><span className="kv-key">World generation</span><span className="kv-value">{value(status?.context?.worldGenerationId)}</span></div>
-              <div className="kv-row"><span className="kv-key">Connection / body epoch</span><span className="kv-value">{value(status?.context?.connectionEpoch)} / {value(status?.context?.bodyEpoch)}</span></div>
-              <div className="kv-row"><span className="kv-key">Observation source / freshness</span><span className="kv-value">{value(status?.observation?.source)} / {value(status?.observation?.freshness)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('服务器配置', 'Server profile')}</span><span className="kv-value">{value(status?.context?.serverProfileId)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('维度', 'Dimension')}</span><span className="kv-value">{value(status?.context?.dimension)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('世界代次', 'World generation')}</span><span className="kv-value">{value(status?.context?.worldGenerationId)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('连接和游戏体代次', 'Connection / body epoch')}</span><span className="kv-value">{value(status?.context?.connectionEpoch)} / {value(status?.context?.bodyEpoch)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('观测来源和时效', 'Observation source / freshness')}</span><span className="kv-value">{value(status?.observation?.source)} / {value(status?.observation?.freshness)}</span></div>
             </div>
           </section>
           <section className="panel">
-            <h2>Places</h2>
+            <h2>{tr('已记住的位置', 'Places')}</h2>
             <div className="list">
-              {places.length === 0 ? <div className="empty">{loaded.places ? 'No places remembered in this scope.' : 'Waiting for remembered places.'}</div> : places.slice(0, 20).map(place => (
+              {places.length === 0 ? <div className="empty">{loaded.places ? tr('当前世界还没有位置记录。', 'No places remembered in this scope.') : tr('正在读取位置记录。', 'Waiting for remembered places.')}</div> : places.slice(0, 20).map(place => (
                 <div className="row" key={`${place.placeId ?? place.place_id}-${String(place.context ?? '')}`}>
                   <div className="row-main">
                     <span className="row-id">{value(place.placeId ?? place.place_id)}</span>
-                    <span className="row-meta">freshness {value(place.freshness)} · verified {place.lastVerifiedAt ?? place.last_verified_at ? time(place.lastVerifiedAt ?? place.last_verified_at) : 'never (unknown)'} · payload {jsonSnippet(place.payload, 80)}</span>
+                    <span className="row-meta">freshness {value(place.freshness)} · verified {place.lastVerifiedAt ?? place.last_verified_at ? time(place.lastVerifiedAt ?? place.last_verified_at) : tr('尚未核实', 'never (unknown)')} · payload {jsonSnippet(place.payload, 80)}</span>
                   </div>
                   <Tag status={place.freshness ?? place.status} />
                 </div>
@@ -459,20 +530,20 @@ export default function App() {
       {activeTab === 'settings' && (
         <div className="grid two">
           <section className="panel">
-            <h2>Provider and config</h2>
+            <h2>{tr('模型与配置', 'Provider and config')}</h2>
             <div className="kv">
-              <div className="kv-row"><span className="kv-key">Provider</span><span className="kv-value">{value(provider?.provider)}</span></div>
-              <div className="kv-row"><span className="kv-key">Model</span><span className="kv-value">{value(provider?.model)}</span></div>
-              <div className="kv-row"><span className="kv-key">Network</span><span className="kv-value">{provider?.networkEnabled === undefined ? '—' : provider.networkEnabled ? 'enabled' : 'disabled'}</span></div>
-              <div className="kv-row"><span className="kv-key">Configured</span><span className="kv-value">{provider?.configured === undefined ? '—' : provider.configured ? 'yes' : 'no'}</span></div>
-              <div className="kv-row"><span className="kv-key">Transport</span><span className="kv-value">{value(provider?.transport)}</span></div>
-              <div className="kv-row"><span className="kv-key">Profile</span><span className="kv-value">{value(config?.profile ?? capabilities?.profile)}</span></div>
-              <div className="kv-row"><span className="kv-key">Browser pairing</span><span className="kv-value">{config?.pairing === undefined ? '—' : config.pairing ? 'required' : 'loopback-open'}</span></div>
-              <div className="kv-row"><span className="kv-key">CLI token</span><span className="kv-value">{value(config?.cliAccess)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('模型服务', 'Provider')}</span><span className="kv-value">{value(provider?.provider)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('模型名称', 'Model')}</span><span className="kv-value">{value(provider?.model)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('网络访问', 'Network')}</span><span className="kv-value">{provider?.networkEnabled === undefined ? '—' : provider.networkEnabled ? 'enabled' : 'disabled'}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('已配置', 'Configured')}</span><span className="kv-value">{provider?.configured === undefined ? '—' : provider.configured ? tr('是', 'yes') : tr('否', 'no')}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('传输方式', 'Transport')}</span><span className="kv-value">{value(provider?.transport)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('运行配置', 'Profile')}</span><span className="kv-value">{value(config?.profile ?? capabilities?.profile)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('浏览器配对', 'Browser pairing')}</span><span className="kv-value">{config?.pairing === undefined ? '—' : config.pairing ? tr('需要配对', 'required') : tr('仅本机访问', 'loopback-open')}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('命令行令牌状态', 'CLI token')}</span><span className="kv-value">{value(config?.cliAccess)}</span></div>
             </div>
           </section>
           <section className="panel">
-            <h2>Capabilities</h2>
+            <h2>{tr('可用能力', 'Capabilities')}</h2>
             <div className="kv">
               {Object.entries(capabilities?.bridge ?? {}).filter(([key]) => !['limitations', 'source'].includes(key)).map(([key, entry]) => (
                 <div className="kv-row" key={key}>
@@ -480,40 +551,39 @@ export default function App() {
                   <span className="kv-value">{typeof entry === 'boolean' ? <Tag status={entry ? 'enabled' : 'disabled'} /> : value(jsonSnippet(entry, 60))}</span>
                 </div>
               ))}
-              <div className="kv-row"><span className="kv-key">Skills</span><span className="kv-value">{Array.isArray(capabilities?.skills) ? capabilities.skills.join(', ') || 'none' : value(capabilities?.skills)}</span></div>
-              <div className="kv-row"><span className="kv-key">Inputs enabled</span><span className="kv-value">{capabilities?.inputsEnabled === undefined ? '—' : capabilities.inputsEnabled ? 'yes' : 'no'}</span></div>
-              <div className="kv-row"><span className="kv-key">Limitations</span><span className="kv-value">{capabilities?.limitations === undefined ? '—' : capabilities.limitations.length ? capabilities.limitations.join(', ') : 'none reported'}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('技能', 'Skills')}</span><span className="kv-value">{Array.isArray(capabilities?.skills) ? capabilities.skills.join(', ') || 'none' : value(capabilities?.skills)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('允许游戏操作', 'Inputs enabled')}</span><span className="kv-value">{capabilities?.inputsEnabled === undefined ? '—' : capabilities.inputsEnabled ? tr('是', 'yes') : tr('否', 'no')}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('限制', 'Limitations')}</span><span className="kv-value">{capabilities?.limitations === undefined ? '—' : capabilities.limitations.length ? capabilities.limitations.join(', ') : tr('未报告', 'none reported')}</span></div>
             </div>
           </section>
           <section className="panel">
-            <h2>Diagnostics</h2>
+            <h2>{tr('诊断', 'Diagnostics')}</h2>
             <div className="kv">
               <div className="kv-row"><span className="kv-key">SSE</span><span className="kv-value"><Tag status={stream === 'open' ? 'enabled' : stream === 'error' ? 'failed' : stream} /></span></div>
-              <div className="kv-row"><span className="kv-key">Snapshot cursor</span><span className="kv-value">{value(cursor.current)}</span></div>
-              <div className="kv-row"><span className="kv-key">Last event gap</span><span className="kv-value">{value(gap)}</span></div>
-              <div className="kv-row"><span className="kv-key">Last refresh</span><span className="kv-value">{value(lastUpdated)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('快照位置', 'Snapshot cursor')}</span><span className="kv-value">{value(cursor.current)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('最近事件缺口', 'Last event gap')}</span><span className="kv-value">{value(gap)}</span></div>
+              <div className="kv-row"><span className="kv-key">{tr('上次刷新', 'Last refresh')}</span><span className="kv-value">{value(lastUpdated)}</span></div>
             </div>
-            <button onClick={() => { setStreamEpoch(previous => previous + 1); setGap(undefined); }}>Reconnect stream</button>
+            <button onClick={() => { setStreamEpoch(previous => previous + 1); setGap(undefined); }}>{tr('重新连接事件流', 'Reconnect stream')}</button>
           </section>
         </div>
       )}
 
-      <section className="panel" style={{ marginTop: 16 }}>
-        <h2>Event stream {gap ? <span className="tag warn">gap: {gap}</span> : null}</h2>
+      <details className="evidence-details">
+        <summary>{tr('事件记录', 'Event stream')} {gap ? <span className="tag warn">gap: {gap}</span> : null}</summary>
         <div className="list">
-          {events.length === 0 ? <div className="empty">No events received yet.</div> : events.slice(0, 20).map(event => (
+          {events.length === 0 ? <div className="empty">{tr('尚未收到事件。', 'No events received yet.')}</div> : events.slice(0, 20).map(event => (
             <div className="row" key={`${event.seq}-${event.kind}`}>
               <div className="row-main"><span className="row-id">{event.kind}</span><span className="row-meta">{jsonSnippet(event.payload)}</span></div>
               <span className="row-time">#{event.seq}</span>
             </div>
           ))}
         </div>
-      </section>
+      </details>
 
       </main>
-      <footer className="footer">
-        FurEverCraft · Local player workspace. — means unavailable. Accepted actions are not confirmed game results.
-      </footer>
+      <footer className="footer">{tr('— 表示暂无数据。收到回执不代表游戏操作成功。', '— means unavailable. Accepted actions are not confirmed game results.')}</footer>
+      </div>
     </div>
   );
 }
