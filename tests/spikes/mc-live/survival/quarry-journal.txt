@@ -1,0 +1,332 @@
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[unrelated line removed]
+[15:58:49] [Server thread/INFO]: Timeline minecraft:day is at 3198 tick(s)
+[15:58:49] [Server thread/INFO]: The game time is 51198 tick(s)
+[15:58:49] [Server thread/INFO]: The difficulty is Normal
+[15:58:49] [Server thread/INFO]: Gamerule advance_time is currently set to: true
+[15:58:49] [Server thread/INFO]: There are 2 data pack(s) enabled: [vanilla (built-in)], [file/fec-forest (world)]
+[15:58:49] [Server thread/INFO]: There are 1 whitelisted player(s): FecProbe26
+[15:58:49] [Server thread/INFO]: There are 0 of a max of 2 players online:
+[15:59:30] [Server thread/INFO]: There are 0 of a max of 2 players online:
+[15:59:30] [Server thread/INFO]: The difficulty is Normal
+[15:59:30] [Server thread/INFO]: The game time is 52023 tick(s)
+[15:59:32] [Server thread/INFO]: FecProbe26[loopback] logged in with entity id 98 at (-4.553972396693988, 95.0, 11.571176723423221)
+[15:59:32] [Server thread/INFO]: FecProbe26 joined the game
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52081 tick(s)
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [-4.553972396693988d, 95.0d, 11.571176723423221d]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [94.35f, 65.85f]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 1}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 1, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52081 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52081 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52081 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52081 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52081 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52081 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52086 tick(s)
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [-4.553972396693988d, 95.0d, 11.571176723423221d]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [94.35f, 65.85f]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 1}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 1, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:33] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52086 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52086 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:33] [Server thread/INFO]: The game time is 52086 tick(s)
+[15:59:33] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:35] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:35] [Server thread/INFO]: The game time is 52120 tick(s)
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [-4.553972396693988d, 95.0d, 11.571176723423221d]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [94.35f, 65.85f]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 2}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 1, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:35] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:35] [Server thread/INFO]: The game time is 52120 tick(s)
+[15:59:35] [Server thread/INFO]: The game time is 52120 tick(s)
+[15:59:35] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:35] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:35] [Server thread/INFO]: The game time is 52121 tick(s)
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [-4.553972396693988d, 95.0d, 11.571176723423221d]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [94.35f, 65.85f]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 2}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 1, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:35] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:35] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:35] [Server thread/INFO]: The game time is 52121 tick(s)
+[15:59:35] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:35] [Server thread/INFO]: The game time is 52121 tick(s)
+[15:59:35] [Server thread/INFO]: The game time is 52121 tick(s)
+[15:59:35] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: The game time is 52143 tick(s)
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [-5.462044083988376d, 94.0d, 11.571176733862814d]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [90.0f, -1.5258748E-6f]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 2}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 2, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: The game time is 52143 tick(s)
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: The game time is 52143 tick(s)
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: The game time is 52147 tick(s)
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [-5.462044083988376d, 94.0d, 11.571176733862814d]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [93.9f, 6.5999985f]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 2}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 2, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:36] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: The game time is 52147 tick(s)
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: The game time is 52147 tick(s)
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:36] [Server thread/INFO]: The game time is 52147 tick(s)
+[15:59:36] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52179 tick(s)
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [-5.462044083988376d, 94.0d, 11.571176733862814d]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [93.9f, 6.5999985f]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 2, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52179 tick(s)
+[15:59:38] [Server thread/INFO]: The game time is 52179 tick(s)
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52190 tick(s)
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [-5.462044083988376d, 94.0d, 11.571176733862814d]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [93.9f, 6.5999985f]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52190 tick(s)
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52190 tick(s)
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52191 tick(s)
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [-5.462044083988376d, 94.0d, 11.571176733862814d]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [93.9f, 6.5999985f]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:38] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52191 tick(s)
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52191 tick(s)
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:38] [Server thread/INFO]: The game time is 52191 tick(s)
+[15:59:38] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: The game time is 52213 tick(s)
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [-4.445678694902519d, 95.0d, 11.571176727077036d]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [-90.0f, -1.5258748E-6f]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: The game time is 52213 tick(s)
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: The game time is 52213 tick(s)
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: The game time is 52214 tick(s)
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [-4.445678694902519d, 95.0d, 11.571176727077036d]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [-90.0f, -1.5258748E-6f]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:39] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: The game time is 52214 tick(s)
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: The game time is 52214 tick(s)
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:39] [Server thread/INFO]: The game time is 52214 tick(s)
+[15:59:39] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: The game time is 52235 tick(s)
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [-3.4293133058166605d, 96.0d, 11.571176720291259d]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [-90.0f, -1.5258748E-6f]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: The game time is 52235 tick(s)
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: The game time is 52235 tick(s)
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: The game time is 52236 tick(s)
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [-3.4293133058166605d, 96.0d, 11.571176720291259d]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [-90.0f, -1.5258748E-6f]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:41] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: The game time is 52236 tick(s)
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: The game time is 52236 tick(s)
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:41] [Server thread/INFO]: The game time is 52236 tick(s)
+[15:59:41] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52258 tick(s)
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.412947916730801d, 97.0d, 11.571176713505482d]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [-90.0f, -1.5258748E-6f]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52258 tick(s)
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52258 tick(s)
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52265 tick(s)
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.412947916730801d, 97.0d, 11.571176713505482d]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [175.34999f, 46.199997f]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52265 tick(s)
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52265 tick(s)
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52272 tick(s)
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.412947916730801d, 97.0d, 11.571176713505482d]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [175.34999f, 46.199997f]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 3, Slot: 3b, id: "minecraft:cobblestone"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}, {count: 2, Slot: 11b, id: "minecraft:stick"}]
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:42] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52272 tick(s)
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:42] [Server thread/INFO]: The game time is 52272 tick(s)
+[15:59:42] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: FecProbe26 has made the advancement [Getting an Upgrade]
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: The game time is 52285 tick(s)
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.412947916730801d, 97.0d, 11.571176713505482d]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [175.34999f, 46.199997f]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 1, Slot: 3b, id: "minecraft:stone_pickaxe"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: The game time is 52285 tick(s)
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: The game time is 52285 tick(s)
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: The game time is 52293 tick(s)
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.412947916730801d, 97.0d, 11.571176713505482d]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [175.34999f, 46.199997f]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 1, Slot: 3b, id: "minecraft:stone_pickaxe"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}]
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:43] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: The game time is 52293 tick(s)
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:43] [Server thread/INFO]: The game time is 52293 tick(s)
+[15:59:43] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:44] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:44] [Server thread/INFO]: The game time is 52305 tick(s)
+[15:59:44] [Server thread/INFO]: FecProbe26 has the following entity data: [-2.412947916730801d, 97.0d, 11.571176713505482d]
+[15:59:44] [Server thread/INFO]: FecProbe26 has the following entity data: 1b
+[15:59:44] [Server thread/INFO]: FecProbe26 has the following entity data: [175.34999f, 46.199997f]
+[15:59:44] [Server thread/INFO]: FecProbe26 has the following entity data: [0.0d, -0.0784000015258789d, 0.0d]
+[15:59:44] [Server thread/INFO]: FecProbe26 has the following entity data: [{components: {"minecraft:damage": 3}, count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}, {count: 7, Slot: 1b, id: "minecraft:dirt"}, {count: 1, Slot: 2b, id: "minecraft:leaf_litter"}, {count: 1, Slot: 3b, id: "minecraft:stone_pickaxe"}, {count: 3, Slot: 10b, id: "minecraft:oak_planks"}]
+[15:59:44] [Server thread/INFO]: FecProbe26 has the following entity data: "minecraft:overworld"
+[15:59:44] [Server thread/INFO]: FecProbe26 has the following entity data: 20.0f
+[15:59:44] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:44] [Server thread/INFO]: The game time is 52305 tick(s)
+[15:59:44] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:44] [Server thread/INFO]: The game time is 52305 tick(s)
+[15:59:44] [Server thread/INFO]: There are 1 of a max of 2 players online: FecProbe26
+[15:59:44] [Server thread/INFO]: FecProbe26 lost connection: Disconnected
+[15:59:44] [Server thread/INFO]: FecProbe26 left the game
