@@ -1,0 +1,34 @@
+import {it,expect} from 'vitest';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
+import {selectTree} from './wood.mjs';
+import {analyse} from './terrain.mjs';
+const input=name=>readFileSync(new URL(name,import.meta.url));
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const raw=gunzipSync(input('./wood-terrain.json.gz'));
+const terrain=JSON.parse(raw);
+it('binds the sole no-input login to the stopped forest and all client observations',()=>{
+  const agent=input('./wood-agent.ndjson'),server=input('./wood-server.txt');
+  expect(hash(agent)).toBe('acbe18aefe6eac570228ed7d9b5644c8b60128629eced83ac7e00a07f35a9784');
+  expect(hash(server)).toBe('0b6a7e510818fd2e636f831239ba7870a0c552d9c36b5ea77bd4151693b1d067');
+  expect(hash(raw)).toBe('743684e9131cbf9c849094133c60e431ef496119c29d2c234d9c80c24eb76f24');
+  const rows=agent.toString().trim().split('\n').map(JSON.parse);
+  expect(rows.map(r=>r.stage)).toEqual(['bundle','ready','stationary','search','closed']);
+  expect(rows.at(-1)).toMatchObject({issued:false,ended:true,aborted:false});
+  expect(server.toString().match(/logged in with entity id/g)).toHaveLength(1);
+  expect(server.toString()).toContain('entity id 9 at (-0.5, 96.0, 7.5)');
+  expect(terrain.player).toEqual({DataVersion:4786,Pos:[-.5,96,7.5],OnGround:1,Health:20,Dimension:'minecraft:overworld',playerGameType:0,Inventory:[]});
+  expect(terrain.biomes).toHaveLength(4);
+  for(const [,,biome] of terrain.biomes)expect(biome).toEqual(['minecraft:forest']);
+  const observed={};
+  expect(selectTree(terrain.player.Pos,(x,y,z)=>observed[[x,y,z]]=terrain.columns[[x,z]][y-terrain.y0])).toBeUndefined();
+  expect(observed).toEqual(rows[3].observed);expect(Object.keys(observed)).toHaveLength(78);
+});
+it('separates a real flat-ground failure from a hypothetical one-rise route',()=>{
+  const flat=analyse(terrain,0,0);
+  expect(flat).toMatchObject({count:14,depth:8,boundary:{air:5,water:3,dirt:1,grass_block:7,stone:2},routes:[]});
+  expect(analyse(terrain,0,1).routes).toHaveLength(0);
+  const best={target:[-3,97,12],wood:'oak_log',path:[[-1,96,7],[-2,96,7],[-3,97,7],[-3,97,8],[-3,97,9],[-3,97,10],[-3,97,11]]};
+  for(const down of [0,1])expect(analyse(terrain,1,down).routes[0]).toEqual(best);
+});
