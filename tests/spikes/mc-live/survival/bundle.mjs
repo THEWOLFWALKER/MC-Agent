@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {createHash,createPublicKey} from 'node:crypto';
-export const pin='MCowBQYDK2VwAyEA/nXrNZ9yVP6yH4xw6kuVGatZcE9/tk83xOhZDRWuBh4=';
+export const pin='MCowBQYDK2VwAyEAg3Z8SqAZMoQ11BGn7PUjkHjO+fjCYgcrOZKoMKKhVzM=';
 export const publicKey=createPublicKey({key:Buffer.from(pin,'base64'),format:'der',type:'spki'});
 const path=s=>fileURLToPath(new URL(s,import.meta.url));
 function once(text,from,to){
@@ -33,9 +33,15 @@ function specialize(file,kind){
   text=once(text,'stone|red_sandstone|sandstone|red_sand|dirt|(?:[a-z_]+_)?terracotta','grass_block|dirt|podzol|coarse_dirt|moss_block|stone|sand');
   // The outer validator verifies the same raw signature, phase, ray, edge,
   // nonce and session before passing the intact envelope to the body.
-  return once(text,'const r = (route ? walking : signed).parse(JSON.parse(payload));',`const r = walking.extend({edge:z.number().int().min(0).max(15),wood:z.enum(['oak','birch']),
-      phase:z.enum(['preMine','postMine']),above:z.enum(['oak_log','birch_log'])}).strict().parse(JSON.parse(payload));
-    check(!route && r.phase===(command?'postMine':'preMine') && r.above===block && r.wood+'_log'===block);`);
+  // Keep zod outside read(), where the third coordinate is also named z.
+  text=once(text,'type Request =',`const woodFrame = walking.extend({edge:z.number().int().min(0).max(15),wood:z.enum(['oak','birch']),
+      phase:z.enum(['preMine','postMine']),above:z.enum(['oak_log','birch_log']),above2:z.enum(['oak_log','birch_log']),
+      health:z.literal(20),targetSupport:column.shape.support,corridor:z.object({
+        origin:column.extend({overhead:z.literal('air'),fourth:z.literal('air').optional()}),
+        stand:column.extend({overhead:z.literal('air')})}).strict()}).strict();
+    type Request =`);
+  return once(text,'const r = (route ? walking : signed).parse(JSON.parse(payload));',`const r = woodFrame.parse(JSON.parse(payload));
+    check(!route && r.phase===(command?'postMine':'preMine') && r.above===block && r.above2===block && r.wood+'_log'===block);`);
 }
 export async function bundle(){
   const entry=path('../gather-runtime.ts'),wire=path('../wire.mjs'),authority=path('../../../../src/motor/experimental-gather.ts');

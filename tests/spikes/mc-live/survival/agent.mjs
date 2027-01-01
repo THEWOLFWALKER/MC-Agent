@@ -3,11 +3,12 @@
 import {randomBytes} from 'node:crypto';
 import {setTimeout as wait} from 'node:timers/promises';
 import {inspect,settings} from '../candidate.mjs';
-import {reserveJoin,joinReadiness,corridorPose} from '../face.mjs';
+import {reserveJoin,joinReadiness} from '../face.mjs';
 import {settled} from '../wire.mjs';
 import {bundle,publicKey} from './bundle.mjs';
 import {proofs,edgeOf} from './proofs.mjs';
-import {selectTree,requireThat as check,clearColumn,inventory} from './wood.mjs';
+import {requireThat as check,inventory} from './wood.mjs';
+import {planRise,drive,edgeSafe} from './step.mjs';
 import {craftOnce} from './craft.mjs';
 
 let opened=false;
@@ -20,7 +21,7 @@ export async function woodField({root,port,log,reserve,query,permission,database
   const ctl=new AbortController(),signal=AbortSignal.any([ctl.signal,permission,AbortSignal.timeout(115000)]);
   const cancel=()=>ctl.abort();reserveJoin(signal,reserve);
   const bot=api.createBot({...settings,host:'127.0.0.1',port});
-  const release=()=>{bot.clearControlStates?.();bot.stopDigging?.();};
+  const release=()=>{bot.clearControlStates?.();bot.jumpQueued=false;bot.stopDigging?.();};
   signal.addEventListener('abort',release,{once:true});process.on('SIGINT',cancel);process.on('SIGTERM',cancel);
   const ready=joinReadiness(),baseline=[];
   let identified=false,spawned=false,positioned=false,closing=false,ended=false,wire,issued=false,stopped=false,crafting=false,menu=false;
@@ -72,7 +73,7 @@ export async function woodField({root,port,log,reserve,query,permission,database
     while(!report().ready){check(performance.now()<until,'join-timeout');await wait(50,undefined,{signal});}
     log({stage:'ready',...report(),day:bot.time.timeOfDay});await still(signal);
     const p=pos().clone();const observed=new Map();
-    const selection=selectTree([p.x,p.y,p.z],(...xyz)=>{const b=read(...xyz);observed.set(String(xyz),b??null);return b;});
+    const selection=planRise([p.x,p.y,p.z],(...xyz)=>{const b=read(...xyz);observed.set(String(xyz),b??null);return b;});
     log({stage:'search',position:p,observed:Object.fromEntries(observed),selection});check(selection,'no-safe-tree');
     const {wood,path,target}=selection,block=wood+'_log',point=new Vec3(...target),end=path.at(-1);
     const center=a=>new Vec3(...a).offset(.5,0,.5);
@@ -91,8 +92,9 @@ export async function woodField({root,port,log,reserve,query,permission,database
         &&bot.health===20&&report().ready&&bot.time.doDaylightCycle===true&&!bot.entity.isInWater&&!bot.entity.isInLava
         &&Number.isFinite(day?.rate)&&day.rate>0&&Number.isSafeInteger(day.totalTicks)&&day.totalTicks>=0&&day.totalTicks%24000<12500
         &&Number.isInteger(bot.time.timeOfDay)&&bot.time.timeOfDay>=0&&bot.time.timeOfDay<12500
-        &&bot.entity.onGround&&corridorPose(pos(),route)&&clearColumn(route.origin,read)&&clearColumn(route.stand,read)
-        &&!['sneak','jump','back','left','right','sprint'].some(k=>bot.getControlState(k))
+        &&edgeSafe(route,read)&&(walking||bot.entity.onGround&&!bot.getControlState('jump')
+          &&Math.min(pos().distanceTo(center(route.origin)),pos().distanceTo(center(route.stand)))<=.2)
+        &&!['sneak','back','left','right','sprint'].some(k=>bot.getControlState(k))
         &&(walking?!bot.targetDigBlock:!bot.getControlState('forward')&&(unconfirmed||clear())),'changed-session');
       check(!Object.values(bot.entities).some(e=>e.id!==bot.entity.id&&e.position.distanceTo(pos())<8
         &&!(unconfirmed&&e.name==='item'&&e.position.distanceTo(center(target))<2)),'interference');
@@ -124,21 +126,13 @@ export async function woodField({root,port,log,reserve,query,permission,database
       const before=await observe('walk');const dx=stand[0]-origin[0],dz=stand[2]-origin[2];
       const heading=()=>-Math.sin(bot.entity.yaw)*dx-Math.cos(bot.entity.yaw)*dz;
       check(heading()>.97&&-Math.sin(before.rotation[0]*Math.PI/180)*dx+Math.cos(before.rotation[0]*Math.PI/180)*dz>.97,'wrong-heading');
-      check(reserve('walk'+edge)===true&&Date.now()-before.at<=500,'spent-walk');
-      const samples=[];walking=true;
+      check(Date.now()-before.at<=500&&pos().distanceTo(center(origin))<=.18,'motion-start');
+      walking=true;
       try{
-        fresh();bot.setControlState('forward',true);
-        while(samples.length<6){
-          await new Promise((resolve,reject)=>{
-            const done=()=>{clearTimeout(timer);resolve();};
-            const timer=setTimeout(()=>{bot.off('physicsTick',done);reject(Error('motion-timeout'));},100);
-            bot.once('physicsTick',done);
-          });
-          safe('walk');check(heading()>.97&&bot.getControlState('forward'),'steering');
-          samples.push(pos().clone());if(pos().distanceTo(aim)<=.33)break;
-        }
-      }finally{release();walking=false;log({stage:'released',edge,samples,clear:clear()});}
-      check(pos().distanceTo(aim)<=.33,'hold-limit');await wait(300,undefined,{signal});await still(signal);
+        await drive({bot,route:{origin,stand},signal,reserve,edge,release,log,
+          safe:()=>{safe('walk');check(heading()>.97,'heading');},fresh:()=>{safe('walk');fresh();}});
+      }finally{release();walking=false;}
+      check(pos().distanceTo(aim)<=.18,'hold-limit');await wait(300,undefined,{signal});await still(signal);
       const after=await observe('walk');check(after.tick>before.tick&&pos().distanceTo(aim)<=.2,'not-arrived');
     }
     edge=Math.max(0,path.length-2);
@@ -156,7 +150,7 @@ export async function woodField({root,port,log,reserve,query,permission,database
       const original=bot._client.write;let started=false,finished=false;
       bot._client.write=function(name,p){
         if(name!=='block_dig')return original.call(this,name,p);
-        check(p.location.equals(point)&&!finished,'dig-scope');
+        check(['x','y','z'].every(k=>p.location?.[k]===point[k])&&!finished,'dig-scope');
         if(p.status===0){check(!started,'repeated-start');started=true;}
         else {check(started&&(p.status===1||p.status===2),'dig-transition');finished=true;}
         // With forceLook='ignore' the plugin defaults to TOP. Use the actual
