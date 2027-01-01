@@ -54,3 +54,7 @@ npm run test:offline -- --dir "$PWD/tests" --maxWorkers=1 --minWorkers=1 mc-live
 ```
 
 **三个启动均在 90s 内，2 次走采确认；满足完整 10 分钟持续走采并复现指定硬件的窗口是 0/3。** 这不是三窗均超预算，也不是预算已过：短窗内 RSS、平均 CPU 和全窗 p95 均低于阈值，但动作观察不足且挖掘有显著空窗。不能降低帧龄标准、用降采样掩盖不足或据此启用生产适配器。依 P2.2 的[插件对照未闭环](p2-plugin-live.md)，保留实验并走 P3.1 评估，不把离线测试、被动观察和可用接口算作实机成功。
+
+### 离线回归的分歧
+
+Node 22.23.4，源码来自 `git archive`，独立实拷依赖。`f1bfcf4` 两工作进程全套为 1553 通过、14 跳过、1 失败：未改动的 `p24-round4-cli.test.ts:161` 退出后 owner.lock 仍存在，单文件复核 10/10。含全部实录与测试的 `2f4cf908cdfeda12559f23a574a40e7cb8860169` 干净归档 `typecheck`、`build` 通过；`npm run test:offline -- --maxWorkers=2 --minWorkers=1` 为 164/165 文件、1554 通过、14 跳过、1 失败，仍在该 CLI 文件，但这次为 495/511 行断链后恢复 `fixture-state-timeout`，观察到 `suspended/observation-stale`，没有再现前述锁失败。同一归档 `--maxWorkers=1 --minWorkers=1` 为 165/165 文件、1555 通过、14 跳过。只作串行对照，**并发回归未全绿**；两次失败根因未定，不将其归因于实机或修改非本阶段 CLI。
