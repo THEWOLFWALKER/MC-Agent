@@ -203,7 +203,8 @@ export class MotionController {
 
     const finish = async (status: NavigationStatus, outcome: NavigationOutcome, reason?: string, reasonCode?: string): Promise<NavigationResult> => {
       await this.stopAndRelease();
-      const beforeSettle = this.body.advance && this.inputIssued ? this.latest : undefined;
+      // A simulator may drive the next tick; every adapter must prove it happened.
+      const beforeSettle = this.inputIssued ? this.latest : undefined;
       if (outcome === 'confirmed' && beforeSettle && !this.guardRun?.() && this.body.advance) {
         this.body.advance(1); tick();
       }

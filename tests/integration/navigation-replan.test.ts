@@ -116,7 +116,7 @@ describe('P4.2 simulated navigation recovery', () => {
     expect(f.body.ownerToken).toBeUndefined();
   });
 
-  it.each(['support', 'drift', 'epoch', 'frozen'] as const)('rechecks %s on a settled sample after terminal release', async fault => {
+  it.each(['support', 'drift', 'epoch', 'frozen', 'no-advance'] as const)('rechecks %s on a settled sample after terminal release', async fault => {
     const f = makeFixture({ context: { ...mcContext } });
     const release = f.adapter.release.bind(f.adapter);
     let injected = false;
@@ -125,6 +125,7 @@ describe('P4.2 simulated navigation recovery', () => {
       if (f.sink.at(-1)?.commandId !== `stop-${nav.ownerToken}`) return;
       injected = true;
       if (fault === 'frozen') f.adapter.advance = () => undefined;
+      if (fault === 'no-advance') Object.defineProperty(f.adapter, 'advance', { value: undefined });
       if (fault === 'support') f.world.setUnknown({ ...goal, y: -1 });
       if (fault === 'epoch') f.adapter.context.bodyEpoch = 'reconnected';
       if (fault === 'drift') f.body.injectCorrection({ pose: { ...f.body.currentPose, x: 2.7 }, reason: 'coasting', revision: '1' });
