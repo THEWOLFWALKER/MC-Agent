@@ -45,6 +45,10 @@
 8. **无冗余类型**：`Clock`/`SourceSelectionOptions`/`ProbedSource`/`SourceSelectionResult` 均被
    实现与测试实际使用；未保留两套并行候选类型。
 
+## 集成复核
+
+混合裸下载器与对象源时保留原索引及裸下载器的资源 URL；同步取消后不再启动微任务中的探测；ETag 改变后重取不携旧标签，未标记的新响应也不继承旧标签。另复现摘要匹配、长度超限却被接受的问题：普通响应、ETag 重取、满计数缓存三条路径均已拒绝。以上七条补测先失败，修正后 `launcher-resume` 24/24 通过。
+
 ## 未覆盖（blocked-external）
 
 - 真实多源 HTTP、真实 206/Content-Range 头、ETag 服务端行为、断点持久化落盘与重开。

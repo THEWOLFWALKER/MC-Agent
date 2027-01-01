@@ -168,6 +168,9 @@ export async function downloadResource(record: ResourceRecord, transport?: Downl
   if (!range && !record.content) return { record: { ...record, state: 'failed', error: 'content-missing', updatedAt: now } };
   if (!transport) return { record: { ...record, state: 'blocked-external', error: 'transport-unavailable', updatedAt: now } };
   if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: now } };
+  const sizeMismatch = (): DownloadResult => ({ record: { ...record, state: 'failed', error: 'size-mismatch', updatedAt: Date.now() } });
+  if (!Number.isSafeInteger(record.bytes) || record.bytes < 0 || record.downloaded > record.bytes
+    || (record.content?.byteLength ?? 0) !== record.downloaded) return sizeMismatch();
   if (!range) {
     if (!record.content) return { record: { ...record, state: 'failed', error: 'content-missing', updatedAt: now } };
     const digest = createHash('sha256').update(record.content).digest('hex');
@@ -181,14 +184,16 @@ export async function downloadResource(record: ResourceRecord, transport?: Downl
       chunk = await transport({ url: record.url, start: 0, end: record.bytes - 1, signal });
       if (signal.aborted) return { record: { ...record, state: 'paused', error: 'aborted', updatedAt: Date.now() } };
       const content = chunk.bytes;
-      const next = { ...record, content, etag: chunk.etag, downloaded: Math.min(record.bytes, content.byteLength), updatedAt: Date.now() };
+      if (content.byteLength > record.bytes) return sizeMismatch();
+      const next = { ...record, content, etag: chunk.etag, downloaded: content.byteLength, updatedAt: Date.now() };
       if (next.downloaded < record.bytes) return { record: { ...next, state: 'paused' }, bytes: chunk.bytes };
       const digest = createHash('sha256').update(content).digest('hex');
       if (digest !== record.sha256) return { record: { ...next, state: 'failed', error: 'checksum-mismatch' } };
       return { record: { ...next, state: 'verified' }, bytes: chunk.bytes };
     }
+    if (chunk.bytes.byteLength > record.bytes - record.downloaded) return sizeMismatch();
     const content = record.content ? new Uint8Array([...record.content, ...chunk.bytes]) : chunk.bytes;
-    const next = { ...record, content, etag: chunk.etag ?? record.etag, downloaded: Math.min(record.bytes, record.downloaded + chunk.bytes.byteLength), updatedAt: Date.now() };
+    const next = { ...record, content, etag: chunk.etag ?? record.etag, downloaded: content.byteLength, updatedAt: Date.now() };
     if (next.downloaded < record.bytes) return { record: { ...next, state: 'paused' }, bytes: chunk.bytes };
     const digest = createHash('sha256').update(next.content ?? chunk.bytes).digest('hex');
     if (digest !== record.sha256) return { record: { ...next, state: 'failed', error: 'checksum-mismatch' } };

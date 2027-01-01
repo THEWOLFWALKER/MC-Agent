@@ -65,6 +65,15 @@ describe('offline launcher resume (single transport)', () => {
     expect(result.record.error).toBe('checksum-mismatch');
   });
 
+  it.each(['download', 'etag-reset', 'cached'] as const)('rejects excess bytes even with a matching digest: %s', async mode => {
+    const bytes = new TextEncoder().encode('hello');
+    const base = createResourceRecord(spec({ bytes: 4 }));
+    const record = mode === 'cached' ? { ...base, downloaded: 4, content: bytes }
+      : mode === 'etag-reset' ? { ...base, downloaded: 1, content: bytes.slice(0, 1), etag: 'old' } : base;
+    const result = await downloadResource(record, async req => ({ bytes: req.start ? bytes.slice(1, 4) : bytes, etag: 'new' }));
+    expect(result.record).toMatchObject({ state: 'failed', error: 'size-mismatch' });
+  });
+
   it('rejects a full record without content and blocks without transport', async () => {
     const base = createResourceRecord(spec({ kind: 'asset', bytes: 1, sha256: 'bad' }));
     expect((await downloadResource({ ...base, downloaded: 1 })).record.error).toBe('content-missing');
