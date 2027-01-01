@@ -43,6 +43,47 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
 const consoleOnly=['goals','places','effects?limit=100','executions'];
+test('a broken 200 response body is not a successful readiness read',async({page})=>{
+  const f=await fixture(page);await f.pair();
+  await page.getByRole('button',{name:'View inventory'}).click();
+  await expect(page.locator('.inventory li')).toContainText('dirt');
+  await page.route('**/api/v1/provider',route=>route.fulfill({status:200,contentType:'application/json',body:'{"configured":'}));
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  await refresh.click();await expect(refresh).toBeEnabled();
+  await expect(page.getByRole('status')).toContainText('Inventory unavailable',{timeout:1200});
+  await expect(page.locator('.inventory li')).toHaveCount(0);
+  expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory']);
+});
+test('a stalled status read cannot pin a stale bag or require browser reload',async({page})=>{
+  const f=await fixture(page);await f.pair();
+  await page.getByRole('button',{name:'View inventory'}).click();
+  await expect(page.locator('.inventory li')).toContainText('dirt');
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  let release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve});
+  let pending=0;
+  await page.route('**/api/v1/status',async route=>{
+    pending++;
+    await held;
+    await route.fulfill({json:{...f.status,stopping:true}}).catch(()=>{});
+  });
+  const failed=page.waitForEvent('requestfailed',r=>r.url()===origin+'/api/v1/status');
+  try {
+    await refresh.click();
+    await expect(page.locator('.inventory li')).toHaveCount(0,{timeout:7000});
+    await failed;
+    expect(pending).toBe(1);
+    await expect(page.getByRole('status')).toContainText('Inventory unavailable');
+    await page.unroute('**/api/v1/status');
+    await refresh.click();
+    const load=page.getByRole('button',{name:/^(View|Refresh) inventory$/});
+    await expect(load).toBeEnabled();
+    expect(f.calls).toEqual(['/api/v1/pair','/api/v1/status?view=inventory']);
+    await load.click();await expect(page.locator('.inventory li')).toContainText('dirt');
+    release(); await refresh.click(); await expect(refresh).toBeEnabled();
+    await expect(page.locator('.inventory li')).toContainText('dirt');
+  } finally {release();void failed.catch(()=>{});}
+});
 test('four armor slots plus offhand are a breakdown, not five more stacks',async({page})=>{
   const f=await fixture(page); f.config.setupManaged=true;
   const head={item:'iron_helmet',count:1},feet={item:'leather_boots',count:1};

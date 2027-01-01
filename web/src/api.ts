@@ -119,9 +119,11 @@ export async function pair(code: string): Promise<{ expiresInMs?: number }> {
 }
 
 const json = async <T>(response: Response): Promise<T> => {
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new ApiError((body as { error?: { code?: string } })?.error?.code ?? `http-${response.status}`, response.status, body);
-  return body as T;
+  // Only the error envelope is optional. A cancelled or partial 2xx body
+  // must not turn into an apparently successful empty object.
+  if (response.ok) return response.json() as Promise<T>;
+  const body = await response.json().catch(() => undefined);
+  throw new ApiError(body?.error?.code ?? `http-${response.status}`, response.status, body);
 };
 
 export const inventoryProfile = 'minecraft-26.1-candidate';
@@ -421,21 +423,21 @@ export const api = {
   inventory: (signal: AbortSignal) => fetch('/api/v1/status?view=inventory', {
     credentials: 'same-origin', cache: 'no-store', signal,
   }).then(r => json<unknown>(r)),
-  status: () => fetch('/api/v1/status', { credentials: 'same-origin' }).then(r => json<Status>(r)),
-  goals: () => fetch('/api/v1/goals', { credentials: 'same-origin' }).then(r => json<Goal[]>(r)),
-  executions: () => fetch('/api/v1/executions', { credentials: 'same-origin' }).then(r => json<Execution[]>(r)),
-  effects: (executionId?: string, limit?: number, cursor?: string) => {
+  status: (signal?: AbortSignal) => fetch('/api/v1/status', { credentials: 'same-origin', signal }).then(r => json<Status>(r)),
+  goals: (signal?: AbortSignal) => fetch('/api/v1/goals', { credentials: 'same-origin', signal }).then(r => json<Goal[]>(r)),
+  executions: (signal?: AbortSignal) => fetch('/api/v1/executions', { credentials: 'same-origin', signal }).then(r => json<Execution[]>(r)),
+  effects: (executionId?: string, limit?: number, cursor?: string, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (executionId) params.set('executionId', executionId);
     if (limit !== undefined) params.set('limit', String(limit));
     if (cursor) params.set('cursor', cursor);
     const query = params.toString();
-    return fetch(`/api/v1/effects${query ? `?${query}` : ''}`, { credentials: 'same-origin' }).then(r => json<EffectPage>(r));
+    return fetch(`/api/v1/effects${query ? `?${query}` : ''}`, { credentials: 'same-origin', signal }).then(r => json<EffectPage>(r));
   },
-  places: () => fetch('/api/v1/places', { credentials: 'same-origin' }).then(r => json<Place[]>(r)),
-  capabilities: () => fetch('/api/v1/capabilities', { credentials: 'same-origin' }).then(r => json<Capabilities>(r)),
-  provider: () => fetch('/api/v1/provider', { credentials: 'same-origin' }).then(r => json<Provider>(r)),
-  config: () => fetch('/api/v1/config', { credentials: 'same-origin' }).then(r => json<Config>(r)),
+  places: (signal?: AbortSignal) => fetch('/api/v1/places', { credentials: 'same-origin', signal }).then(r => json<Place[]>(r)),
+  capabilities: (signal?: AbortSignal) => fetch('/api/v1/capabilities', { credentials: 'same-origin', signal }).then(r => json<Capabilities>(r)),
+  provider: (signal?: AbortSignal) => fetch('/api/v1/provider', { credentials: 'same-origin', signal }).then(r => json<Provider>(r)),
+  config: (signal?: AbortSignal) => fetch('/api/v1/config', { credentials: 'same-origin', signal }).then(r => json<Config>(r)),
   events: (cursor = '0', limit = 50) => fetch(`/api/v1/events?cursor=${encodeURIComponent(cursor)}&limit=${limit}`, { credentials: 'same-origin' }).then(r => json<EventRead>(r)),
   command: async (command: string, payload: Record<string, unknown>, expectedRevision?: number, fixed = false) => {
     if ((fixedGrant && !fixed) || (fixed && !['pause','resume'].includes(command))) throw Error('invalid-command');

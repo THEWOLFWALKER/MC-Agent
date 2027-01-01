@@ -203,15 +203,21 @@ export default function App() {
     if (refreshingRef.current) return;
     const generation = refreshGeneration.current;
     const resync = inventoryResync.current;
+    // Cancel only this batch of background reads, including stalled response bodies.
+    // A failed sibling must not leave requests accumulating at each polling interval.
+    const batch = new AbortController();
+    const { signal } = batch;
+    const deadline = setTimeout(() => batch.abort(), 4000);
     refreshingRef.current = true; setRefreshing(true);
     try {
       // Dedicated inventory never renders the console history. Do not make a
       // player's first read depend on it, or treat skipped data as empty.
       const [nextStatus, history, nextCapabilities, nextProvider, nextConfig] = await Promise.all([
-        api.status(),
-        inventoryOnly.current ? undefined : Promise.all([api.goals(), api.executions(), api.effects(undefined, 100), api.places()]),
-        api.capabilities(), api.provider(), api.config(),
+        api.status(signal),
+        inventoryOnly.current ? undefined : Promise.all([api.goals(signal), api.executions(signal), api.effects(undefined, 100, undefined, signal), api.places(signal)]),
+        api.capabilities(signal), api.provider(signal), api.config(signal),
       ]);
+      signal.throwIfAborted();
       if (generation !== refreshGeneration.current) return;
       if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
       if (nextConfig?.setupManaged === true) managed.current = true;
@@ -238,7 +244,10 @@ export default function App() {
       setHttpReadReady(false);
       if (isAuthError(cause)) { setPairingRequired(true); setReadError('This browser could not read the current status.'); }
       else setReadError('The latest data could not be read. Previously loaded values may be out of date.');
-    } finally { refreshingRef.current = false; setRefreshing(false); }
+    } finally {
+      clearTimeout(deadline); batch.abort();
+      refreshingRef.current = false; setRefreshing(false);
+    }
   }, [checkInventory, checkQuestion, checkCommission, checkLandmark, interrupt]);
 
   useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2500); return () => clearInterval(timer); }, [refresh]);
