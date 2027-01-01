@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync, readSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { observePosts,expectedPost } from './observed-posts.js';
 import { createPlayerReadonlyProvider, READONLY_PROVIDER, validatePlayerReadonly, type ReadonlyModelOptions } from '../../src/providers/model-readonly.js';
 import { createReadonlyTools, runReadonlySession } from '../../src/agent/model-readonly-session.js';
 import type { ModelMessage } from '../../src/providers/scripted/index.js';
@@ -112,6 +113,7 @@ describe.skipIf(process.platform !== 'linux')('player read-only bounded provider
         else res.writeHead(status,{location:'/again'}).end(JSON.stringify(answer('石头')));
       });
     });
+    const observed=observePosts(server);
     await new Promise<void>((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok));
     try {
       const address=server.address();
@@ -129,7 +131,7 @@ describe.skipIf(process.platform !== 'linux')('player read-only bounded provider
       if(status===200) expect((await last).text).toBe('石头');
       else await expect(last).rejects.toThrow();
       await expect(provider.complete(turns[2],tools)).rejects.toThrow();
-      await new Promise(resolve=>setTimeout(resolve,250));
+      expect(await observed()).toEqual([expectedPost,expectedPost,expectedPost]);
       expect(bodies).toHaveLength(3);
       expect(requests()).toBe(3);expect(gate).toHaveBeenCalledTimes(3);expect(fetchSpy).toHaveBeenCalledTimes(3);
       expect(lengths).toEqual(bodies.map(b=>b.byteLength));

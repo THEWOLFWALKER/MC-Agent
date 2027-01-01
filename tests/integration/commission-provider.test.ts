@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { observePosts,expectedPost } from './observed-posts.js';
 import { commissionFailure, proposeDirtGain, type ReadonlyModelOptions } from '../../src/providers/model-readonly.js';
 import { ProviderError } from '../../src/providers/shared.js';
 
@@ -132,6 +133,7 @@ describe.skipIf(process.platform !== 'linux')('one text-only commission decision
         else res.writeHead(status, { location: '/same' }).end('{}');
       });
     });
+    const observed=observePosts(server);
     server.on('connection', () => { connections++; });
     await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
     try {
@@ -147,6 +149,7 @@ describe.skipIf(process.platform !== 'linux')('one text-only commission decision
       expect(send).toHaveBeenCalledTimes(1);
       expect(result).toBe(status === 307 || status === 0 ? undefined : status);
       expect({ requests, complete, connections }).toEqual({ requests: 1, complete: 1, connections: 1 });
+      if(status===421) expect(await observed()).toEqual([expectedPost]);
     } finally {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
