@@ -10,6 +10,8 @@ import {summary,transact,intact} from './tool-menu.mjs';
 import {below,free,moveDecision} from './stair.mjs';
 import {rock,floor,load} from './kiln.mjs';
 import {smelt} from './smelt.mjs';
+import {clear} from './prospect.mjs';
+export const deepKey=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEAbXJP7HJItYKFZ9dd6LuJcx0Rnb0Hg0aYld7E8rZ0Fyc=','base64')});
 const key=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEAyBmHrslrhak4qWxiRDSmmUhBXhAWbm4yV1wPXF8Cvb4=','base64')});
 export const continuationKey=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEA7cyXnK4WlmdwgkGTasrRn4+Nv71ICg8zms8PBaa0OvE=','base64')});
 export const kilnKey=createPublicKey({type:'spki',format:'der',key:Buffer.from('MCowBQYDK2VwAyEA4e/Mf7lGv722XVWjwWZ7dYBFV+9hd5CHIVzQg+8gK0M=','base64')});
@@ -19,7 +21,7 @@ export function certify(req,w,start,end,entity,verifier=key){
   const r=JSON.parse(w.payload);
   check(r.taskId===req.taskId&&r.phase===req.phase&&r.nonce===req.nonce&&equal(r.blocks,req.blocks)&&r.matches.length===r.blocks.length
     &&r.player==='FecProbe26'&&r.world==='lab-survival-261'&&r.dimension==='minecraft:overworld'&&r.entity===entity
-    &&r.at>=start&&r.at<=end&&end-start<=([kilnKey,shaftKey].includes(verifier)?900:500)&&Number.isSafeInteger(r.tick)&&r.tick%24000<12500
+    &&r.at>=start&&r.at<=end&&end-start<=([kilnKey,shaftKey,deepKey].includes(verifier)?900:500)&&Number.isSafeInteger(r.tick)&&r.tick%24000<12500
     &&r.health===20&&r.ground===true&&r.pos.every(Number.isFinite)&&Math.hypot(r.motion[0],r.motion[2])<.06,'bad-observation');return r;
 }
 const xyz=v=>[v.x,v.y,v.z],home=[-3,97,11],bench=[-3,97,10];
@@ -71,7 +73,7 @@ export async function tools({root,port,log,reserve,query,permission}){
     signal.throwIfAborted();const e=bot.entity,day=bot.time.clocks?.overworld;
     check(bot.version==='26.1'&&bot.protocolVersion===775&&bot.game.dimension==='overworld'&&bot.game.gameMode==='survival'&&e.id===entity
       &&bot.health===20&&bot.food>=12&&bot.time.doDaylightCycle&&day?.rate>0&&day.totalTicks%24000<12500&&e.position.distanceTo(center(home))<31
-      &&!e.isInWater&&!e.isInLava&&e.position.y>=93.95&&(walking||report().ready),'unsafe-session');
+      &&!e.isInWater&&!e.isInLava&&e.position.y>=75.95&&(walking||report().ready),'unsafe-session');
     check(!Object.values(bot.entities).some(t=>t.id!==entity&&!['item','experience_orb'].includes(t.name)&&t.position.distanceTo(pos())<5),'interference');
   };
   bot.on('physicsTick',()=>{if(active&&!closing&&!signal.aborted)try{safe();}catch(e){log({stage:'safety',reason:e.message,pos:xyz(pos())});cancel();}});
@@ -104,7 +106,7 @@ export async function tools({root,port,log,reserve,query,permission}){
       if(attempt)await pause(260);safe();check(++queries<=350,'query-budget');
       const req={taskId,phase,nonce:randomBytes(32).toString('hex'),blocks};const start=Date.now();
       const reply=await query(req,signal),end=Date.now();log({stage:'witness',start,end,...reply});
-      const r=certify(req,reply,start,end,entity,shaftKey);safe();check(Number.isInteger(r.food)&&r.food>=12&&r.food<=20,'low-food');
+      const r=certify(req,reply,start,end,entity,deepKey);safe();check(Number.isInteger(r.food)&&r.food>=12&&r.food<=20,'low-food');
       if(r.tick>last&&r.matches.every(x=>x===true)&&pos().distanceTo(v(r.pos))<.08&&equal(inv(),r.inventory)&&test(r.inventory,r)){
         last=r.tick;return r;
       }
@@ -126,18 +128,18 @@ export async function tools({root,port,log,reserve,query,permission}){
     const hit=bot.blockAtCursor(4.45);return !!hit&&near(xyz(hit.position),p);
   }
   async function dig(p){
-    const name=get(p);check(!near(p,below(foot()))&&(name==='oak_log'||rock(name))&&intact(bot.inventory)&&!bot.currentWindow,'unsafe-dig');
+    const name=get(p);check(!near(p,below(foot()))&&(name==='oak_log'||floor(name))&&intact(bot.inventory)&&!bot.currentWindow,'unsafe-dig');
     await select(rock(name)?'stone_pickaxe':null);
     const before=inv(),hit=await aim(p);check(hit.name===name&&bot.canDigBlock(hit)&&bot.digTime(hit)<5000,'unmineable');
     await observe('beforeDig',[at(p,name),at(below(foot()),get(below(foot())))]);
     await effect('dig',{where:p,face:hit.face,name},()=>bot.dig(hit,'ignore'));await pause(320);
-    const old=before.find(i=>i.item==='stone_pickaxe');
-    await observe('mined',[at(p,'air')],a=>!rock(name)||a.some(i=>i.item==='stone_pickaxe'&&i.damage===old.damage+1));
+    const old=before.find(i=>i.item==='stone_pickaxe'&&i.slot===bot.quickBarSlot);
+    await observe('mined',[at(p,'air')],a=>!rock(name)||a.some(i=>i.item==='stone_pickaxe'&&i.slot===old.slot&&i.damage===old.damage+1));
     check(get(p)==='air','not-air');
   }
   async function move(to){
     const from=foot(),dx=to[0]-from[0],dz=to[2]-from[2],rise=to[1]-from[1];
-    check(Math.abs(dx)+Math.abs(dz)===1&&Math.abs(rise)<=1&&floor(get(below(to)))&&(rise?[0,1,2]:[0,1]).every(i=>free(get(below(to,-i))))
+    check(Math.abs(dx)+Math.abs(dz)===1&&Math.abs(rise)<=1&&floor(get(below(to)))&&(rise?[0,1,2]:[0,1]).every(i=>clear(get(below(to,-i))))
       &&(rise<1||free(get(below(from,-3)))),'unsafe-step');
     await observe('step',[at(below(to),get(below(to))),at(below(from),get(below(from)))]);
     await bot.lookAt(pos().offset(dx,1.62,dz),true);await pause(125);safe();

@@ -1,6 +1,7 @@
 import {requireThat as check} from './wood.mjs';
 import {below,free} from './stair.mjs';
 import {rock,floor,unstable,exposed} from './kiln.mjs';
+import {prospect} from './prospect.mjs';
 
 const north=[0,-1],west=[-1,0],south=[0,1],east=[1,0];
 const offset=([x,y,z],[dx,dz],h=0)=>[x+dx,y+h,z+dz];
@@ -32,21 +33,8 @@ export async function smelt(io){
   };
   const established=get(wood)==='furnace';
   if(established){
-    await pause(800);await observe('baseInventory',[at(wood,'furnace')]);
-    if(count('stick')<2&&count('oak_planks')>=2)await recipe('sticks',()=>count('stick')>=4);
-    const trail=[home];
-    for(const next of path.slice(1)){await move(next);trail.push(next);}
-    // Follow existing open cells first. New headings target only the next
-    // face, not hidden ore; the safety scan never ranks a hidden mineral.
-    for(let i=0;i<24&&day()<10400&&food()>=15&&budget()>90;i++){
-      await collect();if(count('raw_iron')>=3)break;
-      const next=offset(foot(),west),head=below(next,-1);
-      if(!floor(get(below(next)))||[head,next].some(p=>!free(get(p))&&!safeFace(p,get))){log({stage:'blocked-face',next});break;}
-      for(const p of [head,next])if(!free(get(p)))await dig(p);
-      await move(next);trail.push(next);
-    }
-    await collect();await pause(650);await observe('explored',[at(below(foot()),get(below(foot())))]);
-    for(const p of trail.slice(0,-1).reverse())await move(p);
+    await observe('baseInventory',[at(wood,'furnace')]);
+    await prospect(io,path,work,count);
   }
   if(!established&&get(wood)==='air'&&!count('furnace')&&count('oak_log')===0){
     for(const h of [3,4]){
@@ -82,7 +70,8 @@ export async function smelt(io){
     const w=await open(wood,'furnace');check(w.furnace?.inventory.length===0,'occupied-kiln');
     const before=count(name);
     const fuelName={36:'oak_planks',897:'coal',898:'charcoal'}[fuel];
-    await kiln(fuel,1,1);await inspect('loadedFuel',f=>f.inventory.some(i=>i.slot===1&&i.item===fuelName&&i.count===1));
+    const quantity=fuel===36?Math.ceil(n*2/3):1;
+    await kiln(fuel,1,quantity);await inspect('loadedFuel',f=>f.inventory.some(i=>i.slot===1&&i.item===fuelName&&i.count===quantity));
     await kiln(input,0,n);await inspect('ignition',f=>f.burnRemaining>0&&f.cookTotal>0&&f.inventory.some(i=>i.slot===0&&i.item===(input===134?'oak_log':'raw_iron')&&i.count===n));
     const deadline=performance.now()+n*15000+4000;
     while(true){
@@ -94,8 +83,8 @@ export async function smelt(io){
     await kiln(output,2,n);await inspect('product',f=>f.inventory.length===0&&count(name)===before+n);await close(wood,'furnace');
   }
   if(!established&&count('oak_log'))await fire(134,1,898,'charcoal',36);
-  if(count('raw_iron')&&(count('coal')||count('charcoal'))){
-    await fire(904,Math.min(3,count('raw_iron')),905,'iron_ingot',count('coal')?897:898);
+  if(count('raw_iron')&&(count('coal')||count('charcoal')||count('oak_planks')>=2)){
+    await fire(904,Math.min(3,count('raw_iron')),905,'iron_ingot',count('coal')?897:count('charcoal')?898:36);
     if(count('iron_ingot')>=3&&count('stick')>=2)await work('iron',()=>count('iron_pickaxe')===1);
   }
   await observe('complete',[at(bench,'crafting_table'),at(wood,'furnace')]);

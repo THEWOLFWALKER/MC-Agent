@@ -1,6 +1,7 @@
 import {it,expect} from 'vitest';
 import {planMenu,summary} from './tool-menu.mjs';
 import {transfer,exposed} from './kiln.mjs';
+import {nextCut} from './prospect.mjs';
 const menu=(slots,type='minecraft:furnace')=>{const inventoryStart=type==='minecraft:furnace'?3:10;const w={type,id:1,inventoryStart,inventoryEnd:inventoryStart+36,slots:Array(inventoryStart+36).fill(null)};for(const [slot,id,count] of slots)w.slots[slot]={type:id,count,slot};return w;};
 it('plans a hollow cobble ring, then moves only an intended fuel portion and takes production',()=>{
   expect(planMenu(menu([[13,35,12]],'minecraft:crafting'),'furnace').steps.map(s=>s.slot)).toEqual([13,1,2,3,4,6,7,8,9,13,0,37]);
@@ -16,4 +17,12 @@ it('never selects concealed ore, a support, or an adjacent unbounded vertical dr
   expect(exposed(foot,get,true)).toEqual([[1,94,0],[0,95,1]]);
   expect(exposed(foot,get,false)).toEqual([[1,94,0]]);
   expect(exposed(foot,p=>p[1]===93?'air':get(p),false)).toEqual([]);
+});
+it('keeps the stair heading unchanged for concealed ore and vetoes fluids, unstable roof or missing support',()=>{
+  const foot=[0,94,0],stone=()=> 'stone',cut=nextCut(foot,stone);
+  expect(cut.digs).toEqual([[0,96,-1],[0,95,-1],[0,94,-1],[0,93,-1]]);
+  expect(nextCut(foot,p=>p[1]===93?'iron_ore':'stone')).toEqual(cut);
+  for(const [point,name] of [['1,93,-1','water'],['0,97,-1','gravel'],['0,92,-1','air'],['0,91,-1',null],['0,93,-2','lava']]){
+    expect(nextCut(foot,p=>String(p)===point?name:'stone')).toBeUndefined();
+  }
 });

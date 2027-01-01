@@ -22,7 +22,7 @@ export function summary(w){
   return a.sort((a,b)=>a.slot-b.slot);
 }
 export function planMenu(w,kind){
-  const table=['wood','stone','furnace','iron'].includes(kind);
+  const table=['wood','stone','furnace','iron'].includes(kind),hotOutput=table||kind==='charTorch'||kind==='coalTorch';
   check(intact(w)&&w.type===(table?'minecraft:crafting':'minecraft:inventory')&&w.inventoryStart===(table?10:9),'wrong-menu');
   const hot=w.inventoryStart+27,slots=w.slots.map(v=>v?[v.type,v.count]:null),steps=[];
   const pick=f=>slots.findIndex((s,k)=>k>=w.inventoryStart&&k<w.inventoryEnd&&f(s,k));
@@ -41,7 +41,7 @@ export function planMenu(w,kind){
   }
   add(0,0,null,result);
   let target=table?-1:pick(s=>s?.[0]===result[0]&&s[1]+result[1]<=64);
-  if(target<0)target=pick((s,k)=>!s&&(!table||k>=hot));check(target>=w.inventoryStart,'no-result-space');
+  if(target<0)target=pick((s,k)=>!s&&(!hotOutput||k>=hot));check(target>=w.inventoryStart,'no-result-space');
   add(target,0,[result[0],(slots[target]?.[1]??0)+result[1]],null);
   return {steps,cells:parts.flatMap(p=>p[1]),result};
 }
