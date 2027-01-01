@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {createHash,createPublicKey} from 'node:crypto';
-export const pin='MCowBQYDK2VwAyEAyiPodwczU9LdMhOpjxD6Cc8tAdbM84v19n9uAHKWPmU=';
+export const pin='MCowBQYDK2VwAyEAPdLjZegF6spYub8wnFbAFR3Zn6sWLvXmX9D5vOTcWjA=';
 export const publicKey=createPublicKey({key:Buffer.from(pin,'base64'),format:'der',type:'spki'});
 const path=s=>fileURLToPath(new URL(s,import.meta.url));
 function once(text,from,to){
