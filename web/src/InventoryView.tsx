@@ -99,7 +99,12 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     cancel();
     setView(previous => previous && { state });
   }, [cancel, history]);
+  // The first authenticated config selects the inventory variant. Updating
+  // the checker must not restart both the polling effect and the event stream.
+  const variant = useRef({ compare, firstBag });
+  useLayoutEffect(() => { variant.current = { compare, firstBag }; }, [compare, firstBag]);
   const check = useCallback((next: Status, profile: unknown) => {
+    const { compare, firstBag } = variant.current;
     if (active.current?.expired?.()) return invalidate('expired');
     const nextKey = profile !== inventoryProfile ? undefined : !firstBag ? inventoryKey(next) : firstBagAccess(next);
     const unknownPoll = firstBag && !inventoryKey(next);
@@ -113,7 +118,7 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
       if (!compare || !nextKey || active.current.loading) return invalidate('unknown');
       cancel(); setView({state:'unknown'});
     }
-  }, [cancel, compare, firstBag, history, invalidate]);
+  }, [cancel, history, invalidate]);
   useLayoutEffect(() => {
     history.check(scope);
     const changed = lastUncertain.current !== uncertain;

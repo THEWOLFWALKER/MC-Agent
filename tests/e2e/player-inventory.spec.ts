@@ -43,6 +43,44 @@ async function fixture(page:Page, marker=true, managed?:'playerReadonly'|'player
   return {config,status,calls,sample,background,unavailable,pair:async()=>{const field=page.locator('input[type=password]');await field.fill('dummy');await field.press('Enter');}};
 }
 const consoleOnly=['goals','places','effects?limit=100','executions'];
+for (const order of ['crossed','normal','failed','twice']) test(`first bag pairing: HTTP and initial snapshot ${order}`,async({page})=>{
+  const f=await fixture(page);
+  Object.assign(f.config,{setupManaged:true,firstBag:true});
+  const open=page.getByRole('button',{name:'View inventory',exact:true});
+  const releases:(()=>void)[]=[];
+  let reads=0;
+  await page.route('**/api/v1/status',async route=>{
+    reads++;
+    if(reads<=2) await new Promise<void>(ok=>releases.push(ok));
+    await route.fallback();
+  });
+  await page.evaluate(()=>{Object.assign(window,{beforePair:(window as any).fixtureStream});});
+  try {
+    await f.pair();
+    await page.waitForFunction(()=> (window as any).fixtureStream !== (window as any).beforePair);
+    await expect.poll(()=>releases.length).toBe(1);
+    const snapshot=(cursor:string)=>page.evaluate(data=>{
+      const stream=(window as {fixtureStream?:EventTarget}).fixtureStream!;
+      stream.dispatchEvent(new MessageEvent('snapshot',{lastEventId:`boot:${data.cursor}`,data:JSON.stringify(data)}));
+    },{...f.status,cursor,gap:false,executionsTotal:0});
+    await page.evaluate(()=>{Object.assign(window,{pairedStream:(window as any).fixtureStream});});
+    if(order!=='normal') await snapshot('1');
+    await expect(open).toHaveCount(0);
+    if(order==='failed') f.unavailable.add('status');
+    releases[0]();
+    if(order==='crossed'||order==='twice') {
+      await expect.poll(()=>releases.length,{timeout:900}).toBe(2);
+      await expect(open).toHaveCount(0);
+      if(order==='twice') await snapshot('2');
+      releases[1]();
+    }
+    if(order==='normal'||order==='crossed') await expect(open).toBeEnabled({timeout:700});
+    await page.waitForTimeout(250);
+    if(order==='failed'||order==='twice') await expect(open).toHaveCount(0);
+    expect(await page.evaluate(()=>(window as any).pairedStream===(window as any).fixtureStream)).toBe(true);
+    expect(f.calls).toEqual(['/api/v1/pair']);expect(reads).toBe(order==='normal'||order==='failed'?1:2);
+  } finally {for(const release of releases) release();}
+});
 for(const variant of ['late','moved','aged']) test(`same save landmark ${variant} does not imply current distance`,async({page})=>{
   const f=await fixture(page);
   Object.assign(f.config,{setupManaged:true,playerLandmark:true});

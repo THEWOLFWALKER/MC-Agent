@@ -226,7 +226,7 @@ export default function App() {
         api.capabilities(signal), api.provider(signal), api.config(signal),
       ]);
       signal.throwIfAborted();
-      if (generation !== refreshGeneration.current) return;
+      if (generation !== refreshGeneration.current) return 'superseded' as const;
       if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
       if (nextConfig && Object.hasOwn(nextConfig,'firstBag')) { firstBagOnly.current = true; inventoryOnly.current = true; }
       if (nextConfig?.setupManaged === true) managed.current = true;
@@ -312,7 +312,11 @@ export default function App() {
       if (hasFixedGrant()) fixedOnly.current = true;
       question.pairedAgain();
       commission.pairedAgain();
-      setPairingRequired(false); setPairCode(''); setStreamEpoch(previous => previous + 1); await refresh();
+      setPairingRequired(false); setPairCode(''); setStreamEpoch(previous => previous + 1);
+      // A first stream snapshot may retire the entire successful HTTP batch.
+      // Only the dedicated inventory page can catch up once here. Never replay
+      // pairing, a failed batch, an inventory query or an action.
+      if (await refresh() === 'superseded' && inventoryOnly.current && !document.hidden) await refresh();
       setPairState('idle'); pairLocked.current = false;
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 401 && cause.code === 'pairing-code-invalid'
@@ -427,7 +431,7 @@ export default function App() {
   if (inventoryMode) return <PlayerInventory zh={zh} changeLanguage={()=>setZh(!zh)} pairing={pairingPanel}
     landmark={landmark}
     inventory={inventory} status={status} ready={inventoryConnected} conflict={!!config && !allowed}
-    refresh={refresh} refreshing={refreshing} />;
+    refresh={async () => { await refresh(); }} refreshing={refreshing} />;
   const commissionBlock = commissionMode ? tr('单次委托模式', 'One-time commission mode') : undefined;
   const historyBlock = historyOnly ? tr('本页仅可查询委托记录', 'Read-only commission history in this tab') : undefined;
   const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : commissionBlock ?? (turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock);
