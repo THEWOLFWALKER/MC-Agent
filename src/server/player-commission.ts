@@ -88,7 +88,7 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
   option: { config: ReadonlyModelOptions; port: DirtOncePort }, access: (request: FastifyRequest, write: boolean) => Session | undefined,
   now: () => number) {
   const { port, config } = option;
-  const { bridge, store, ownership, control } = runtime;
+  const { bridge, store, ownership, control, session: runtimeSession, bodyAdapter } = runtime;
   const context = identity.parse(bridge.context);
   const scope = scopeOf(context);
   if (!ownership) throw Error('commission-ownership-required');
@@ -100,20 +100,22 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
   // One short-lived hint for the current service only. Never recover authority
   // from it or persist exceptions, model data or credentials in the ledger.
   let hint: { id: string; checkpoint: Checkpoint } | undefined;
-  function end(a: Attempt, uncertain: boolean) {
-    if (active !== a) return;
+  function end(a: Attempt, uncertain: boolean): boolean {
+    if (active !== a) return false;
     active = undefined;
     clearTimeout(a.timer);
     a.generation.removeEventListener('abort', a.revoke);
     a.controller.abort();
-    try { port.revoke(); } finally {
+    let revoked = false, committed = false;
+    try { revoked = port.revoke() === undefined; } finally {
       if (uncertain) {
         try {
-          ledger.finish(a.id, 'unknown');
+          committed = ledger.finish(a.id, 'unknown') === undefined;
           hint = { id: a.id, checkpoint: a.phase === 'action' ? 'action-unconfirmed' : 'revoked' };
         } catch { /* an orphaned spend is permanently non-retryable */ }
       }
     }
+    return revoked && committed && a.controller.signal.aborted;
   }
   function limit(a: Attempt, duration: number) {
     clearTimeout(a.timer);
@@ -127,9 +129,10 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     && same(bridge.context, context) && commissionIsolated(runtime, port);
   const running = () => !closed && isolated() && runtime.session.state === 'running' && runtime.control === control
     && !control.pausedValue && !control.closedValue && !control.stoppingValue;
-  const valid = (a: Attempt) => active === a && !a.controller.signal.aborted && !a.generation.aborted
+  const originalAuthority = (a: Attempt) => !a.generation.aborted
     && a.generation === control.abortSignal && running() && ledger.owns()
     && now() < Math.min(a.expires, a.session.expiresAt) && performance.now() < a.cutoff;
+  const valid = (a: Attempt) => active === a && !a.controller.signal.aborted && originalAuthority(a);
   const ready = () => runtime.observationAvailable() && minecraftReady(bridge);
   function status(readOnly = false) {
     if (active && !valid(active)) active.revoke();
@@ -183,7 +186,14 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
       limit(a, 20_000);
     }
     // The preview outlives this response but never the pairing, lifecycle generation or deadline.
-    const current = () => !req.raw.aborted && !reply.raw.destroyed && access(req, true) === session && valid(a);
+    // Loss of evidence is irreversible for this response only. Do not change
+    // the existing grant checks or turn a later successful check into recovery.
+    let uninterrupted = true;
+    const track = (guard: () => boolean) => {
+      let ok = false;
+      try { return ok = guard(); } finally { if (!ok) uninterrupted = false; }
+    };
+    const current = () => track(() => !req.raw.aborted && !reply.raw.destroyed && access(req, true) === session && valid(a));
     req.raw.once('aborted', a.revoke);
     reply.raw.once('close', a.revoke);
     let stage: 'model' | 'inspection' | undefined;
@@ -195,7 +205,7 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
         stage = undefined;
         if (!current()) throw Error();
         stage = 'inspection';
-        if (!ready()) throw Error();
+        if (!track(ready)) throw Error();
         const plan = decision === 'proposed' ? port.preview() : undefined;
         stage = undefined;
         if (!current()) throw Error();
@@ -230,17 +240,41 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
       return status();
     } catch (error) {
       const first = active === a;
-      a.revoke(); // Revocation and durable failure always precede optional diagnostics.
+      const ended = end(a, true); // Never wait for diagnostics before revoking and spending.
       if (first && hint?.id === id && stage) {
         hint = undefined;
-        if (stage === 'inspection') hint = { id, checkpoint: 'inspection' };
+        let checkpoint: Exclude<Checkpoint, 'action-unconfirmed'> | undefined;
+        if (stage === 'inspection') checkpoint = 'inspection';
         else {
           try {
             const reason = commissionFailure(error);
             if (reason === 'preflight' || reason === 'transport-unconfirmed' || reason === 'response-invalid' || reason === 'revoked') {
-              hint = { id, checkpoint: reason };
+              checkpoint = reason;
             }
           } catch { /* An unclassified error stays unknown. */ }
+        }
+        if (checkpoint) {
+          hint = { id, checkpoint };
+          // A cached GET hint alone is never evidence for the original POST.
+          // Revalidate both sides of the synchronous read; no request or retry.
+          const eligible = () => uninterrupted && !active && req.headers.origin === `http://${req.headers.host}`
+            && access(req, true) === session && ready() && originalAuthority(a) && access(req, true) === session
+            // External checks may themselves have invalidated the original snapshot.
+            && runtime.session === runtimeSession && runtimeSession.state === 'running' && runtime.bodyAdapter === bodyAdapter
+            && runtime.bridge === bridge && same(bridge.context, context) && runtime.store === store
+            && runtime.ownership === ownership && ownership.held && runtime.control === control
+            && !control.pausedValue && !control.closedValue && !control.stoppingValue
+            && a.generation === control.abortSignal && !a.generation.aborted && a.session === session
+            && !canceledByPair.get(session)?.has(id) && !req.raw.aborted && !reply.raw.destroyed && !reply.sent
+            && !closed && !active && uninterrupted;
+          try {
+            if (ended && op === 'propose' && a.phase === 'model' && !a.preview && eligible()) {
+              const row = ledger.read();
+              if (row.requestId === id && row.state === 'unknown' && !('plan' in row) && eligible()) {
+                reply.header('X-Commission-Checkpoint', checkpoint);
+              }
+            }
+          } catch { /* Optional metadata cannot change the original failure response. */ }
         }
       }
       return fail(reply, 503);

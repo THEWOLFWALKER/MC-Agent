@@ -17,7 +17,8 @@ vi.mock('../../src/motor/contracts.js',()=>({currentBodyObservation:()=>true,obs
 const url = '/api/v1/player-commission';
 const cleanup: (()=>Promise<unknown>)[]=[];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); vi.resetAllMocks(); });
-function fixture() {
+const header='x-commission-checkpoint';
+function fixture(origin='http://127.0.0.1:41500') {
   const app = Fastify(); cleanup.push(() => app.close());
   const plan = { block:'grass_block', from:{x:0,y:2,z:3}, stand:{x:0,y:2,z:3}, target:{x:1,y:2,z:3}, dirtBefore:9 };
   let now = 20_000;
@@ -27,7 +28,7 @@ function fixture() {
   const row: any = { state:'ready' };
   const ledger = { owns:vi.fn(()=>true), read:()=>({...row}), claimModel:vi.fn(() => Object.assign(row,{state:'model',requestId})),
     prepare:vi.fn(() => Object.assign(row,{state:'prepared',plan})), claimAction:vi.fn(() => Object.assign(row,{state:'spent'})),
-    finish:vi.fn((_id,state) => Object.assign(row,{state})) };
+    finish:vi.fn((_id,state) => { Object.assign(row,{state}); }) };
   mocks.ledger.mockReturnValue(ledger);
   mocks.decide.mockImplementation(async () => { expect(row.state).toBe('model'); return 'proposed'; });
   const invocation = { executionId:'exec', context:{...context}, scopeKey, contextStatus:'resolved', status:'succeeded', outcome:'confirmed', skillId:'gather_blocks' };
@@ -46,12 +47,13 @@ function fixture() {
   const port={preview:()=>plan,revoke:vi.fn(),run:vi.fn(async (_plan,_requestId,_signal,current,run) => {
     expect(_plan).toBe(plan); expect(current()).toBe(true); return run(plan.block);
   })};
-  registerPlayerCommission(app,runtime,{port,config:{}} as any,()=>session,()=>now);
-  const post=async (op:string,args:object={}) => app.inject({method:'POST',url:`${url}/${op}`,payload:{requestId,context,...args}});
+  const clock=vi.fn(()=>now);
+  registerPlayerCommission(app,runtime,{port,config:{}} as any,()=>session,clock);
+  const post=async (op:string,args:object={}) => app.inject({method:'POST',url:`${url}/${op}`,headers:{host:'127.0.0.1:41500',origin},payload:{requestId,context,...args}});
   const propose=()=>post('propose',{question:'  再收一块泥土  ',allowDisclosure:true});
   const approve=(previewId:string)=>post('approve',{previewId,allowAction:true});
   const read=async()=> (await app.inject({method:'GET',url})).json();
-  return {available,latest,pair:()=>session={...session},rotate:()=>Reflect.set(runtime.control,'abortSignal',new AbortController().signal),advance:(ms:number)=>now+=ms,requestId,propose,approve,post,read,row,ledger,port,generation,invoke,getEffect,effect,effects,invocation,response};
+  return {runtime,clock,available,latest,pair:()=>session={...session},rotate:()=>Reflect.set(runtime.control,'abortSignal',new AbortController().signal),advance:(ms:number)=>now+=ms,requestId,propose,approve,post,read,row,ledger,port,generation,invoke,getEffect,effect,effects,invocation,response};
 }
 
 it.each(['pair','rotate'] as const)('does not label lost %s authority as inspection of nearby blocks',async change=>{
@@ -63,28 +65,112 @@ it.each(['pair','rotate'] as const)('does not label lost %s authority as inspect
 it.each(['preflight','transport-unconfirmed','response-invalid','revoked'])('shows only a bounded %s checkpoint for this failed proposal on GET',async checkpoint=>{
   const f=fixture();mocks.reason.mockReturnValue(checkpoint);mocks.decide.mockRejectedValue(Error('PRIVATE'));
   const response=await f.propose();expect(response.statusCode).toBe(503);
+  expect(response.headers[header]).toBe(checkpoint);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.json()).toStrictEqual({state:'unknown',code:'commission-unavailable'});
   expect(response.body).not.toMatch(/PRIVATE|checkpoint/);
   expect(await f.read()).toEqual({state:'unknown',requestId:f.requestId,checkpoint});
-  expect(f.row).not.toHaveProperty('checkpoint');await f.propose();expect(mocks.decide).toHaveBeenCalledTimes(1);
+  expect(f.row).not.toHaveProperty('checkpoint');expect((await f.propose()).headers[header]).toBeUndefined();expect(mocks.decide).toHaveBeenCalledTimes(1);
   f.row.requestId=randomUUID();expect(await f.read()).not.toHaveProperty('checkpoint');
 });
 it('omits untrusted reasons and never relies on classification for revocation',async()=>{
   for(const value of ['PRIVATE',()=>{throw Error('PRIVATE');}]){
     const f=fixture();mocks.decide.mockRejectedValue(Error('PRIVATE'));
     if(typeof value==='string')mocks.reason.mockReturnValue(value);else mocks.reason.mockImplementation(value);
-    await f.propose();expect(f.port.revoke).toHaveBeenCalledOnce();expect(await f.read()).toEqual({state:'unknown',requestId:f.requestId});
+    expect((await f.propose()).headers[header]).toBeUndefined();expect(f.port.revoke).toHaveBeenCalledOnce();expect(await f.read()).toEqual({state:'unknown',requestId:f.requestId});
   }
 });
 it('separates local inspection from an approval whose result is unknown',async()=>{
-  const a=fixture();a.port.preview=()=>{throw Error('PRIVATE')};await a.propose();
+  const a=fixture();a.port.preview=()=>{throw Error('PRIVATE')};expect((await a.propose()).headers[header]).toBe('inspection');
   expect(await a.read()).toEqual({state:'unknown',requestId:a.requestId,checkpoint:'inspection'});
   const b=fixture();const {previewId}= (await b.propose()).json();b.port.run.mockRejectedValueOnce(Error('PRIVATE'));
-  await b.approve(previewId);expect(await b.read()).toEqual({state:'unknown',requestId:b.requestId,plan:b.row.plan,checkpoint:'action-unconfirmed'});
+  expect((await b.approve(previewId)).headers[header]).toBeUndefined();expect(await b.read()).toEqual({state:'unknown',requestId:b.requestId,plan:b.row.plan,checkpoint:'action-unconfirmed'});
   expect(b.invoke).not.toHaveBeenCalled();await b.approve(previewId);expect(b.port.run).toHaveBeenCalledOnce();
+});
+it('keeps a pre-admission 503 generic without claiming or touching a proposal',async()=>{
+  const f=fixture();f.available.mockReturnValue(false);
+  const response=await f.propose();expect(response.statusCode).toBe(503);
+  expect(response.headers[header]).toBeUndefined();expect(f.row).toEqual({state:'ready'});
+  expect(response.json()).toStrictEqual({state:'unknown',code:'commission-unavailable'});
+  for(const fn of [f.ledger.claimModel,mocks.decide,f.port.revoke,f.ledger.finish])expect(fn).not.toHaveBeenCalled();
+});
+it('does not publish inspection when the observation disappears after admission',async()=>{
+  const f=fixture();f.available.mockReturnValueOnce(true).mockReturnValue(false);
+  const response=await f.propose();expect(response.statusCode).toBe(503);
+  expect(response.headers[header]).toBeUndefined();expect(f.row.state).toBe('unknown');
+  expect((await f.read()).checkpoint).toBe('inspection');
+});
+it.each(['origin','pair','rotate','expired','ownership','context','stopped','finish','revoke','read','wrong-id','orphan','plan','late-rotate','late-expiry','late-owner','late-pair','late-offline','late-session','late-adapter','offline'] as const)('omits proposal header on %s even with a trusted reason',async why=>{
+  const f=fixture(why==='origin'?'http://other.invalid':undefined);
+  const read=f.ledger.read;
+  vi.spyOn(f.ledger,'read').mockImplementation(()=>{
+    const row=read(); if(row.state==='ready')return row;
+    if(why==='read')throw Error('PRIVATE');
+    if(why==='wrong-id')row.requestId=randomUUID();
+    if(why==='orphan')row.state='model';
+    if(why==='plan')row.plan={};
+    if(why==='late-rotate')f.rotate();
+    if(why==='late-expiry')f.advance(32000);
+    if(why==='late-owner')f.ledger.owns.mockReturnValue(false);
+    if(why==='late-pair')f.pair();
+    if(why==='late-offline')f.available.mockReturnValue(false);
+    if(why==='late-session')Reflect.set(f.runtime,'session',{...f.runtime.session});
+    if(why==='late-adapter')Reflect.set(f.runtime,'bodyAdapter',{...f.runtime.bodyAdapter});
+    return row;
+  });
+  if(why==='finish')f.ledger.finish.mockImplementation(()=>{throw Error('PRIVATE')});
+  if(why==='revoke')f.port.revoke.mockImplementation(()=>{throw Error('PRIVATE')});
+  mocks.reason.mockReturnValue('transport-unconfirmed');
+  mocks.decide.mockImplementation(async()=>{
+    if(why==='pair'||why==='rotate')f[why]();
+    if(why==='expired')f.advance(32000);
+    if(why==='ownership')f.ledger.owns.mockReturnValue(false);
+    if(why==='context')Reflect.set(f.runtime.bridge,'context',{...context,bodyEpoch:'other'});
+    if(why==='stopped')Reflect.set(f.runtime.control,'stoppingValue',true);
+    if(why==='offline')f.available.mockReturnValue(false);
+    throw Error('PRIVATE');
+  });
+  const r=await f.propose();expect(r.headers[header]).toBeUndefined();expect(r.body).not.toContain('PRIVATE');
+  expect(r.statusCode).toBe(why==='revoke'?400:503);
+  if(why==='offline')expect(f.ledger.read).toHaveBeenCalledOnce();
+  expect(f.port.revoke).toHaveBeenCalledOnce();expect(f.ledger.finish).toHaveBeenCalledOnce();
+});
+it.each(['false','throw','last-owns','last-now'])('does not restore an interrupted guard or miss a final change at %s',async why=>{
+  const f=fixture();mocks.reason.mockReturnValue('revoked');
+  mocks.decide.mockImplementation(async(_config,_question,current)=>{
+    if(why==='false'||why==='throw') {
+      f.ledger.owns.mockImplementationOnce(()=>{if(why==='throw')throw Error('PRIVATE');return false});
+      try{current();}catch{/* simulate an adapter handling the failure */}
+    }else{
+      const read=f.ledger.read;
+      vi.spyOn(f.ledger,'read').mockImplementation(()=>{
+        if(why==='last-owns')f.ledger.owns.mockImplementationOnce(()=>{f.rotate();return true;});
+        else f.clock.mockImplementationOnce(()=>{f.rotate();return 20000;});
+        return read();
+      });
+    }
+    throw Error('PRIVATE');
+  });
+  const response=await f.propose();expect(response.statusCode).toBe(503);
+  expect(response.headers[header]).toBeUndefined();expect(f.row.state).toBe('unknown');
+});
+it('only classifies after revocation and verifies the committed unknown on the original request',async()=>{
+  const f=fixture(); const read=vi.spyOn(f.ledger,'read');
+  mocks.decide.mockRejectedValue(new Error('PRIVATE'));mocks.reason.mockReturnValue('response-invalid');
+  const response=await f.propose();expect(response.headers[header]).toBe('response-invalid');
+  expect(f.port.revoke.mock.invocationCallOrder[0]).toBeLessThan(f.ledger.finish.mock.invocationCallOrder[0]);
+  expect(f.ledger.finish.mock.invocationCallOrder[0]).toBeLessThan(mocks.reason.mock.invocationCallOrder[0]);
+  expect(read).toHaveBeenCalledTimes(2);expect(read.mock.invocationCallOrder[1]).toBeGreaterThan(f.ledger.finish.mock.invocationCallOrder[0]);
+});
+it('does not reuse the same-id hint for a late error after cancellation',async()=>{
+  const f=fixture();mocks.reason.mockReturnValue('transport-unconfirmed');
+  mocks.decide.mockImplementation(async()=>{expect((await f.post('cancel')).headers[header]).toBeUndefined();throw Error('PRIVATE')});
+  const response=await f.propose();expect(response.headers[header]).toBeUndefined();expect((await f.read()).checkpoint).toBe('revoked');
+  expect(mocks.reason).not.toHaveBeenCalled();expect(f.port.revoke).toHaveBeenCalledOnce();
 });
 it('retains revocation over late provider errors and suppresses orphan hints',async()=>{
   const f=fixture();mocks.reason.mockReturnValue('response-invalid');
-  mocks.decide.mockImplementation(async()=>{f.generation.abort();throw Error('PRIVATE')});await f.propose();
+  mocks.decide.mockImplementation(async()=>{f.generation.abort();throw Error('PRIVATE')});expect((await f.propose()).headers[header]).toBeUndefined();
   expect((await f.read()).checkpoint).toBe('revoked');f.row.state='model';expect(await f.read()).not.toHaveProperty('checkpoint');
 });
 it('spends each authority before the next capability and only reports this exact durable gain',async()=>{

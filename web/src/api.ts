@@ -92,6 +92,7 @@ export async function pair(code: string): Promise<{ expiresInMs?: number }> {
   if (generation !== pairGeneration) throw Error('pair-superseded');
   if (!response.ok || !body.csrfToken) throw new ApiError(body.error?.code ?? `http-${response.status}`, response.status, body);
   csrfToken = body.csrfToken;
+  pairGeneration++;
   landmarkGrant = typeof body.landmarkToken === 'string' && /^[a-f0-9]{48}$/.test(body.landmarkToken)
     && body.landmarkToken !== csrfToken && (typeof window === 'undefined' || !window.opener) ? { token: body.landmarkToken } : undefined;
   try { sessionStorage.setItem('furevercraft.csrf', body.csrfToken); } catch { /* storage may be disabled */ }
@@ -283,6 +284,31 @@ export function landmarkLease() {
   };
 }
 
+// Only the local error for this exact response can expose a passive hint.
+// Defer even header inspection until after revocation and the original cancel.
+export function proposalWindow() {
+  const round = pairGeneration, wall = Date.now(), mono = performance.now();
+  return () => {
+    const elapsed = Date.now() - wall, duration = performance.now() - mono;
+    return elapsed >= 0 && elapsed < 32000 && duration >= 0 && duration < 32000
+      && hasPairToken() && round === pairGeneration;
+  };
+}
+const proposalFailures = new WeakMap<ApiError, { id: string; fresh: () => boolean; signal: AbortSignal; response: Response }>();
+export function proposalCheckpoint(error: unknown, requestId: string) {
+  if (!(error instanceof ApiError)) return;
+  const failure = proposalFailures.get(error);
+  if (!failure) return;
+  proposalFailures.delete(error);
+  if (failure.id !== requestId || !failure.signal.aborted || !failure.fresh()) return;
+  try {
+    const value = failure.response.headers.get('X-Commission-Checkpoint');
+    if (!failure.fresh()) return;
+    if (value === 'preflight' || value === 'transport-unconfirmed' || value === 'response-invalid'
+      || value === 'inspection' || value === 'revoked') return value;
+  } catch { return; }
+}
+
 export const api = {
   landmark: async (op: LandmarkOp, source: Record<string, unknown>, signal: AbortSignal): Promise<LandmarkResult> => {
     const scope = inventoryScope(source), grant = landmarkGrant;
@@ -316,8 +342,15 @@ export const api = {
       init.headers = { 'content-type': 'application/json', 'x-csrf-token': csrfToken };
       init.body = JSON.stringify({ requestId: post.requestId, context, ...permission });
     }
+    const fresh = post?.path === 'propose' ? proposalWindow() : undefined;
     const response = await fetch(`/api/v1/player-commission${post ? `/${post.path}` : ''}`, init);
-    if (response.status !== 200) throw new ApiError('commission-refused', response.status, undefined);
+    if (response.status !== 200) {
+      const failure = new ApiError('commission-refused', response.status, undefined);
+      if (post?.path === 'propose' && response.status === 503 && signal && !signal.aborted && fresh) {
+        proposalFailures.set(failure, { id: post.requestId, fresh, signal, response });
+      }
+      throw failure;
+    }
     return response.json();
   },
   askPlayer: async (question: string, source: Record<string, unknown>, signal: AbortSignal) => {

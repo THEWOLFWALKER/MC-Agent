@@ -1,6 +1,6 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, commissionPreview, commissionReceipt, commissionRecord, currentPlayer, hasPairToken, inventoryProfile, inventoryScope,
-  playerModel, type Capabilities, type CommissionPlan, type CommissionPreview, type CommissionRecord, type Config,
+  playerModel, proposalCheckpoint, proposalWindow, type Capabilities, type CommissionPlan, type CommissionPreview, type CommissionRecord, type Config,
   type Provider, type Status } from './api';
 
 // Reading the durable record requires the same paired player, not an available
@@ -41,6 +41,8 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
   const sent = useRef<{ scope: string; requestId: string; plan?: string }>();
   const reading = useRef<AbortController>();
   const identity = useRef<string>();
+  const generation = useRef(0);
+  const passive = useRef<CommissionRecord>();
   const lastConfig = useRef(config);
   const deadline = useRef(0);
   const scope = visible && !denied && !rejected ? readScope(status, caps, provider, config) : undefined;
@@ -51,12 +53,16 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
   const live = !!scope && !historyOnly && connected && (view.state === 'acting' ? stillRunning(status) : currentPlayer(status) === scope);
   const clear = useCallback(() => { permission.current = undefined; setConsent(false); }, []);
   const revoke = useCallback(() => {
+    generation.current++;
+    const hint = passive.current;
+    passive.current = undefined;
+    if (hint) show(old => old === hint ? { state: 'unknown' } : old);
     clear(); edit('');
     const attempt = current.current;
     if (!attempt) return;
     current.current = undefined;
-    attempt.controller.abort();
     warn(true); show({ state: 'unknown' });
+    attempt.controller.abort();
     // Never promise delivery: keepalive is best effort even during pagehide.
     void api.commission(undefined, { path: 'cancel', requestId: attempt.requestId, source: attempt.source }).catch(() => {});
   }, [clear]);
@@ -71,6 +77,7 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
   }, [invalidate, revoke]);
   const lookup = useCallback(async () => {
     if (!scope || current.current || reading.current) return;
+    generation.current++; passive.current = undefined;
     const controller = new AbortController();
     reading.current = controller;
     clear(); show({ state: 'checking' });
@@ -125,6 +132,7 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
     }
     const attempt = current.current;
     const { requestId, source, controller } = attempt;
+    const submitted = generation.current, fresh = !review && proposalWindow();
     clear(); show({ state: review ? 'acting' : 'proposing' });
     try {
       const response = await api.commission(controller.signal, review
@@ -149,7 +157,21 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
     } catch (error) {
       if (current.current !== attempt) return;
       if (forbidden(error)) { revoke(); reject(true); return; }
-      if (!review) return revoke();
+      if (!review) {
+        revoke();
+        // Only our own revoke may have intervened. Both cancel and header access
+        // can synchronously trigger navigation, invalidation or a manual lookup.
+        const validHint = () => fresh && fresh() && !document.hidden && identity.current === scope
+          && sent.current?.requestId === requestId && sent.current.scope === scope && !sent.current.plan
+          && !current.current && !reading.current && generation.current === submitted + 1;
+        if (!validHint()) return;
+        const checkpoint = proposalCheckpoint(error, requestId);
+        if (checkpoint && validHint()) {
+          passive.current = { state: 'unknown', requestId, checkpoint };
+          show(passive.current);
+        }
+        return;
+      }
       // Losing the approval response does not authorize another POST.
       show({ state: 'unknown' });
     }

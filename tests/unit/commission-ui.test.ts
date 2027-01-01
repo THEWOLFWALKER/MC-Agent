@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import * as client from '../../web/src/api.js';
 
 const requestId = '0a6945ab-caad-4293-b8c9-57416a11864a';
@@ -7,6 +7,74 @@ const preview = { state: 'preview', plan, requestId, previewId: '801f865c-a614-4
 
 const proposalChecks = ['preflight', 'transport-unconfirmed', 'response-invalid', 'inspection'];
 const unknown = { state: 'unknown', requestId };
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+test.each(['wall','mono','rollback','getter-timeout','getter-pair'])('discard stale proposal diagnostic: %s', async scenario => {
+  const storage = new Map();
+  vi.stubGlobal('sessionStorage', {getItem:storage.get.bind(storage),setItem:storage.set.bind(storage)});
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  vi.stubGlobal('fetch', fetch);
+  fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture'}));
+  await client.pair('fixture');
+  let wall = 100000, mono = 100;
+  vi.spyOn(Date,'now').mockImplementation(() => wall);
+  vi.spyOn(performance,'now').mockImplementation(() => mono);
+  const source = {serverProfileId:client.inventoryProfile,accountId:'test',worldGenerationId:'local',dimension:'overworld',connectionEpoch:'one',bodyEpoch:'one'};
+  const controller = new AbortController();
+  const get = vi.fn(() => {
+    if (scenario === 'getter-timeout') mono += 32000;
+    if (scenario === 'getter-pair') void client.pair('next').catch(() => {});
+    return 'inspection';
+  });
+  fetch.mockResolvedValueOnce({ status:503, headers:{get} } as unknown as Response);
+  const pending = client.api.commission(controller.signal,{path:'propose',requestId,source,question:'test'}).catch(e => e);
+  if (scenario === 'wall') wall += 32000;
+  if (scenario === 'mono') mono += 32000;
+  if (scenario === 'rollback') wall--;
+  const error = await pending;
+  controller.abort();
+  expect(client.proposalCheckpoint(error, requestId)).toBeUndefined();
+  expect(get).toHaveBeenCalledTimes(scenario.startsWith('getter') ? 1 : 0);
+});
+
+test('only the original failed proposal can yield one bounded header hint after abort, without consuming the body', async () => {
+  const storage = new Map();
+  vi.stubGlobal('sessionStorage', {getItem:storage.get.bind(storage),setItem:storage.set.bind(storage)});
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  vi.stubGlobal('fetch', fetch);
+  const pair = async () => {
+    fetch.mockResolvedValueOnce(Response.json({csrfToken:'fixture'}));
+    await client.pair('fixture');
+  };
+  await pair();
+  const source = {serverProfileId:client.inventoryProfile,accountId:'test',worldGenerationId:'local',dimension:'overworld',connectionEpoch:'one',bodyEpoch:'one'};
+  const propose = {path:'propose',requestId,source,question:'test'} as const;
+  async function probe(value: string | null, post: Parameters<typeof client.api.commission>[1], status=503, replace=false) {
+    const headers = new Headers();
+    if (value !== null) headers.set('X-Commission-Checkpoint', value);
+    const get = vi.spyOn(headers,'get');
+    const read = vi.fn();
+    fetch.mockResolvedValueOnce({status, headers, json:read, text:read} as unknown as Response);
+    const controller = new AbortController();
+    const error = await client.api.commission(controller.signal, post).catch(e => e);
+    expect(error).toBeInstanceOf(client.ApiError);
+    expect(read).not.toHaveBeenCalled(); expect(get).not.toHaveBeenCalled();
+    controller.abort();
+    if (replace) await pair();
+    const result = client.proposalCheckpoint(error, requestId);
+    expect(client.proposalCheckpoint(error, requestId)).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    return result;
+  }
+  for (const value of [...proposalChecks,'revoked']) expect(await probe(value,propose)).toBe(value);
+  for (const value of [null,'','action-unconfirmed','inspection, revoked','revoked, revoked','PRIVATE','Preflight']) expect(await probe(value,propose)).toBeUndefined();
+  expect(await probe('inspection',undefined)).toBeUndefined();
+  expect(await probe('inspection',{path:'approve',requestId,source,previewId:preview.previewId})).toBeUndefined();
+  expect(await probe('inspection',{path:'cancel',requestId,source})).toBeUndefined();
+  expect(await probe('inspection',{...propose,requestId:preview.previewId})).toBeUndefined();
+  expect(await probe('inspection',propose,500)).toBeUndefined();
+  expect(await probe('inspection',propose,503,true)).toBeUndefined();
+});
 test('bound GET diagnostics must match the phase actually submitted by this tab', () => {
   for (const checkpoint of [...proposalChecks, 'revoked']) {
     const record = { ...unknown, checkpoint };

@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createConnection } from 'node:net';
 import { expect, it } from 'vitest';
 import { open } from './commission-port-fixture.js';
 import { createControlServer } from '../../src/server/index.js';
@@ -26,5 +27,23 @@ it('uses fresh connections across pairing, status, and a rejected approval',asyn
       else expect(res.status).toBe(400);
     }
     expect(connections).toEqual(['close','close','close']);expect(sockets.size).toBe(3);expect(wire).not.toHaveBeenCalled();
+    // A client can pipeline despite Connection: close. Node may itself reject
+    // the second request before it can reach the application.
+    let dropped=0, handled=0;
+    app.server.on('dropRequest',()=>dropped++);
+    app.server.on('request',()=>handled++);
+    const {host,hostname,port:service}=new URL(origin);
+    const replies=await new Promise<string>((resolve,reject)=>{
+      let text='';
+      const socket=createConnection({host:hostname,port:Number(service)},()=>{
+        socket.write(`GET /api/v1/player-commission HTTP/1.1\r\nHost: ${host}\r\nCookie: ${auth.cookie}\r\n\r\n`+
+          `POST /api/v1/player-commission/propose HTTP/1.1\r\nHost: ${host}\r\nOrigin: ${origin}\r\nCookie: ${auth.cookie}\r\nx-csrf-token: ${auth['x-csrf-token']}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`);
+      });
+      socket.setTimeout(3000,()=>socket.destroy(Error('pipeline timeout')));
+      socket.on('data',data=>text+=data.toString()).on('error',reject).on('end',()=>resolve(text));
+    });
+    expect([handled,dropped]).toEqual([1,1]);expect(wire).not.toHaveBeenCalled();
+    expect(replies.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200','HTTP/1.1 503']);
+    expect(replies).not.toMatch(/x-commission-checkpoint/i);
   } finally {await app.close();}
 });
