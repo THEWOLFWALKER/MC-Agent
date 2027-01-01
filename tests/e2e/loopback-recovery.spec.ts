@@ -6,7 +6,9 @@ import { createInterface } from 'node:readline';
 
 test.use({ locale: 'zh-CN' });
 
-for (const revise of [false, true]) test(`offline recovery uses the saved goal, explicit matching edit: ${revise}`, async ({ page }) => {
+for (const mode of ['saved', 'revise', 'paused', 'uncertain', 'mixed']) test(`offline recovery uses the saved goal: ${mode}`, async ({ page }) => {
+  const revise = mode === 'revise';
+  const hold = mode === 'paused' || mode === 'uncertain';
   const code = randomBytes(20).toString('hex');
   const child = spawn(process.execPath, ['dist/cli/main.js', 'serve', '--loopback-player', '--fixture-disconnect-on-walk', '2', '--port', '0'], {
     env: { PATH: process.env.PATH, MINECRAFT_AGENT_PAIRING_CODE: code }, stdio: ['ignore', 'pipe', 'ignore'],
@@ -35,13 +37,24 @@ for (const revise of [false, true]) test(`offline recovery uses the saved goal, 
     const before = await read('status');
     const id = page.getByRole('textbox', { name: '目标编号' });
     const text = page.getByRole('textbox', { name: '目标内容' });
+    if (mode === 'mixed') {
+      // Seed a paused goal that sorts before the running route. Only the fixture
+      // request adds this status; all subsequent commands use the normal UI.
+      await page.route('**/api/v1/commands', route => {
+        const request = route.request().postDataJSON();
+        request.payload.status = 'paused';
+        return route.continue({ postData: JSON.stringify(request) });
+      }, { times: 1 });
+      await id.fill('a-paused'); await text.fill('walk 0 1'); await button('保存目标').click();
+      await expect.poll(() => read('goals')).toMatchObject([{ goal_id: 'a-paused', status: 'paused' }]);
+    }
     await id.fill('walk-test'); await text.fill('walk 0 3'); await button('保存目标').click();
     await expect(button('恢复会话')).toBeEnabled();
     expect((await read('status')).session.clientState).toBe('disconnected');
     await expect.poll(async () => (await read('events')).events.map((e: { kind: string }) => e.kind)).toContain('fixture.input-released');
     await expect.poll(() => read('executions')).toMatchObject([{ goalId: 'walk-test', status: 'canceled' }]);
     const [old] = await read('executions');
-    await expect(button('修改目标')).toBeEnabled();
+    if (mode !== 'mixed') await expect(button('修改目标')).toBeEnabled();
     await text.fill('   ');
     await expect(button('修改目标')).toBeDisabled();
     await id.fill('walk-test '); await text.fill('walk 0 2');
@@ -49,7 +62,17 @@ for (const revise of [false, true]) test(`offline recovery uses the saved goal, 
     await id.fill('other-goal'); await text.fill('walk 0 2');
     await expect(button('修改目标')).toBeDisabled();
     await expect(page.locator('.app-bar')).toContainText('离线模拟 · 已断开');
-    await expect(page.getByRole('alert').filter({ hasText: '恢复会话' })).toContainText('walk-test');
+    const notice = page.getByRole('alert').filter({ hasText: '离线模拟已断开' });
+    if (mode === 'mixed') {
+      expect(await read('goals')).toMatchObject([{ goal_id: 'a-paused', status: 'paused' }, { goal_id: 'walk-test', status: 'active' }]);
+      expect(await read('status')).not.toHaveProperty('soleLoopbackGoal');
+      await expect(notice).not.toContainText('a-paused', { timeout: 1200 });
+      await expect(notice).not.toContainText('walk-test');
+      await expect(notice).toContainText('核对已保存目标');
+      await button('会话').click();
+      await expect(page.getByRole('heading', { name: 'walk 0 1' })).toHaveCount(0);
+      await button('控制').click();
+    } else await expect(notice).toContainText('walk-test');
     if (revise) {
       await id.fill('walk-test');
       const sent = page.waitForRequest(req => req.url().endsWith('/api/v1/commands') && req.method() === 'POST');
@@ -59,9 +82,42 @@ for (const revise of [false, true]) test(`offline recovery uses the saved goal, 
       } });
       await expect(page.getByText('revision 2 · walk 0 2', { exact: true })).toBeVisible();
     }
-    await button(revise ? '继续' : '恢复会话').click();
-    await expect.poll(async () => (await read('executions')).some((e: { status: string }) => e.status === 'succeeded'),
-      { intervals: [40, 60, 80] }).toBe(true);
+    if (hold) {
+      if (mode === 'uncertain') await page.route('**/api/v1/commands', async route => {
+        if (route.request().postDataJSON().command !== 'pause') return route.continue();
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({ response, json: { ...body, state: 'unknown', code: 'execution-settlement-timeout', result: { paused: true, settled: false, releaseUncertain: false } } });
+      });
+      await button('暂停').click();
+      await expect(page.locator('.app-bar')).toContainText('离线模拟 · 已暂停 · 已断开');
+      await expect(page.getByRole('alert').filter({ hasText: '恢复会话' })).toContainText('不会解除暂停');
+      await expect(page.getByRole('alert').filter({ hasText: '恢复会话' })).toContainText('walk-test');
+      await button('恢复会话').click();
+      await expect.poll(() => read('status')).toMatchObject({ paused: true, session: { clientState: 'ready' } });
+      const held = await read('status');
+      expect(held.context.connectionEpoch).not.toBe(before.context.connectionEpoch);
+      expect(held.body.z).toBeGreaterThan(0);
+      await page.waitForTimeout(300);
+      expect((await read('status')).body.z).toBe(held.body.z);
+      await expect(page.getByText('已连接，仍处于暂停状态。')).toContainText('walk-test');
+      await expect(page.getByText('尚未确认在途操作已停止。')).toHaveCount(mode === 'uncertain' ? 1 : 0);
+      await page.waitForTimeout(1100);
+      expect(await read('executions')).toEqual([old]);
+      await expect(button('停止')).toBeEnabled();
+      if (mode === 'uncertain') {
+        await button('任务').click();
+        await button('控制').click();
+        await expect(page.getByText('尚未确认在途操作已停止。')).toBeVisible();
+        await button('停止').click(); await button('确认停止').click();
+        await expect.poll(() => child.exitCode).toBe(0);
+        expect(commands).toEqual(['goal.set', 'pause', 'recover', 'stop']);
+        return;
+      }
+    }
+    await button(revise || hold ? '继续' : '恢复会话').click();
+    await expect.poll(async () => (await read('executions')).map((e: { status: string }) => e.status),
+      { intervals: [40, 60, 80] }).toContain('succeeded');
     const after = await read('status');
     expect(after.context.connectionEpoch).not.toBe(before.context.connectionEpoch);
     expect(after.body?.source).toBe('simulated');
@@ -73,7 +129,8 @@ for (const revise of [false, true]) test(`offline recovery uses the saved goal, 
     expect(runs[0].executionId).not.toBe(runs[1].executionId);
     await button('停止').click(); await button('确认停止').click();
     await expect.poll(() => child.exitCode).toBe(0);
-    expect(commands).toEqual(revise ? ['goal.set', 'goal.revise', 'resume', 'stop'] : ['goal.set', 'recover', 'stop']);
+    expect(commands).toEqual(hold ? ['goal.set', 'pause', 'recover', 'resume', 'stop'] : revise ? ['goal.set', 'goal.revise', 'resume', 'stop']
+      : mode === 'mixed' ? ['goal.set', 'goal.set', 'recover', 'stop'] : ['goal.set', 'recover', 'stop']);
   } finally {
     lines.close();
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGINT');

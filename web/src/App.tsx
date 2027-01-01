@@ -133,6 +133,8 @@ export default function App() {
   const [commandError, setCommandError] = useState<string>();
   const [httpReadReady, setHttpReadReady] = useState(false);
   const [feedback, setFeedback] = useState<string>();
+  const [pauseUnconfirmed, setPauseUnconfirmed] = useState(false);
+  const pauseAttempt = useRef(0);
   const [busy, setBusy] = useState(false);
   const [turnPending, setTurnPending] = useState(false);
   const [chosenModel, chooseModel] = useState('');
@@ -337,9 +339,16 @@ export default function App() {
       turnGeneration.current++;
       setReply(previous => previous && { ...previous, message: 'Interruption requested. Check runtime status and Tasks before continuing.' });
     }
+    const pauseId = command === 'pause' ? ++pauseAttempt.current : undefined;
+    if (pauseId) setPauseUnconfirmed(true);
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision, fixedOnly.current);
+      if (pauseId && pauseAttempt.current === pauseId && result.status === 200) {
+        const receipt = result.body as { command?: string; state?: string; result?: { paused?: boolean; settled?: boolean; releaseUncertain?: boolean } };
+        if (receipt.command === 'pause' && receipt.state === 'terminal' && receipt.result?.paused === true
+          && receipt.result.settled === true && receipt.result.releaseUncertain === false) setPauseUnconfirmed(false);
+      }
       if (result.status === 401 || result.status === 403) { denyCommission(); rejectQuestion(); clearInventory('denied'); }
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
       if (command === 'message' || command === 'chat') setConversation(previous => [...previous.slice(-40), { role: 'you', text: String(payload.text ?? ''), state }]);
@@ -460,6 +469,11 @@ export default function App() {
   const simulated = capabilities?.profile === 'simulated' || capabilities?.profile === 'simulated-3d';
   const loopback = capabilities?.profile === 'loopback-player' && config?.profile === 'loopback-player'
     && status?.context?.serverProfileId === 'loopback-player' && !target.live;
+  const recoveryGoal = loopback && status?.soleLoopbackGoal === true && status.goal?.status === 'active'
+    && goals.length === 1 && currentGoal?.status === 'active' && currentGoal.goal_id === status.goal.goal_id
+    && currentGoal.revision === status.goal.revision ? currentGoal : undefined;
+  const displayedGoal = loopback ? recoveryGoal : currentGoal;
+  const reviewGoals = tr('请先核对已保存目标，恢复会话后可能继续执行活动目标。', 'Check saved goals first. An active goal may continue after recovery. ');
   const bodyStatus = blocked ? translate(blocked, zh) : loopback ? [tr('离线模拟', 'Offline simulation'),
     status?.paused && tr('已暂停', 'Paused'), clientState === 'disconnected' && tr('已断开', 'Disconnected')].filter(Boolean).join(' · ')
     : simulated ? (activeTab === 'overview' ? translate(headline, zh) : tr('离线模拟', 'Offline simulation'))
@@ -533,7 +547,8 @@ export default function App() {
               <p className="notice" role="status">{tr('离线模拟 · 未连接真实游戏', 'Offline fixture · contract-ready. Real game body unavailable.')}</p>
             </section>}
             {sessionRecoverable && !commissionMode && <p className="notice" role="alert">{loopback
-              ? tr('请先在控制页核对已保存的目标。恢复会话后可能继续执行该目标。', 'Review the saved goal in Conversation before recovery. Recovery may continue it.')
+              ? status?.paused ? tr('请在控制页选择“恢复会话”以重连，不会解除暂停。', 'Recover in Conversation reconnects without lifting the pause.')
+                : reviewGoals
               : tr('请打开控制页恢复会话，恢复前不能执行操作。', 'Session needs recovery. Open Conversation and use Recover; normal writes stay refused until it succeeds.')}</p>}
             {commissionMode ? <PlayerCommission entry={commission} zh={zh} /> : questionMode ? (
               managed.current && !question.paired ? <p className="notice" role="status">{tr('提问需要有效配对。请返回玩家设置页停止会话，重新启动后用新的玩家配对码配对。', 'Questions require pairing. Stop the session on the setup page, start it again and pair with the new player code.')}</p>
@@ -541,7 +556,7 @@ export default function App() {
             ) : <GoalPanel zh={zh} history={history} target={target} model={chosenModel} body={chosenBody} chooseModel={chooseModel} chooseBody={chooseBody}
               text={draft} edit={setDraft} ready={ready} busy={busy || turnPending} submit={() => void submitTurn(draft)}
               response={reply} modelName={provider?.model} bodyIssue={issue}
-              activeGoal={!blocked ? currentGoal?.spec?.text ?? currentGoal?.text : undefined}
+              activeGoal={!blocked ? displayedGoal?.spec?.text ?? displayedGoal?.text : undefined}
               executing={first && { name: skillLabel(first.skill_id, zh), count: running.length }}
               inspectExecution={() => { setSelectedExecution(first?.execution_id ?? ''); setActiveTab('tasks'); }}
               inspect={() => { setSelectedExecution(''); setActiveTab('tasks'); }} />}
@@ -559,7 +574,7 @@ export default function App() {
               <p>{tr('服务报告的技能：', 'Reported skills: ')}{Array.isArray(capabilities?.skills) ? capabilities.skills.join(' · ') || tr('暂无', 'none') : tr('未知', 'unavailable')}</p>
           <ObservationPanel status={status} inventoryTotal={candidate ? inventory.total : inventoryConnected ? status?.inventory : undefined} />
           <div className="grid metrics" style={{ marginTop: 16 }}>
-            <Metric label="Active goal revision" count={activeGoal?.revision} hint="Current goal version" />
+            <Metric label="Active goal revision" count={loopback ? recoveryGoal?.revision : activeGoal?.revision} hint="Current goal version" />
             <Metric label="Executions" count={executionsMetricCount({ status, unavailable: Boolean(readError) })} hint="Recorded skill runs" />
             <Metric label="Non-confirmed effects" count={displayCount(loaded.effects, pendingEffects)} hint="Results awaiting confirmation" />
             <Metric label="Places" count={displayCount(loaded.places, places.length)} hint="Locations in this world" />
@@ -574,8 +589,17 @@ export default function App() {
             <h2>{tr('目标与控制', 'Goal and control')}</h2>
             {loopback && !blocked && clientState === 'disconnected' && <p className="notice" role="alert">
               {tr('离线模拟已断开。', 'Offline simulation disconnected. ')}
-              {currentGoal && <>{tr('恢复会话后可能继续已保存的目标 ', 'Recovery may continue saved goal ')}<bdi>{currentGoal.goal_id}</bdi>{tr('，无需重新保存。', '. No need to save it again. ')}</>}
+              {status?.paused ? tr('“恢复会话”只尝试重连，不会解除暂停。', 'Recover tries to reconnect without lifting the pause. ')
+                : recoveryGoal ? <>{tr('恢复会话后可能继续已保存的目标 ', 'Recovery may continue saved goal ')}<bdi>{recoveryGoal.goal_id}</bdi>{tr('，无需重新保存。', '. No need to save it again. ')}</> : reviewGoals}
               {tr('“继续”也会尝试重连，成功后解除暂停。', 'Resume also tries to reconnect and unpauses on success.')}
+              {status?.paused && (recoveryGoal ? <>{tr('“继续”可能执行已保存的目标 ', ' Resume may run saved goal ')}<bdi>{recoveryGoal.goal_id}</bdi>{tr('。', '.')}</> : tr('继续前请核对已保存目标。', ' Check saved goals before resuming.'))}
+            </p>}
+            {loopback && !blocked && status?.paused && clientState === 'ready' && !sessionRecoverable && <p className="notice" role="status">
+              {tr('已连接，仍处于暂停状态。', 'Connected and still paused. ')}
+              {recoveryGoal ? <>{tr('点击“继续”后可能执行已保存的目标 ', 'Resume may continue saved goal ')}<bdi>{recoveryGoal.goal_id}</bdi>{tr('。', '.')}</> : tr('继续前请核对已保存目标。', 'Check saved goals before resuming.')}
+            </p>}
+            {loopback && !blocked && pauseUnconfirmed && <p className="notice" role="alert">
+              {tr('上次暂停请求：尚未确认在途操作已停止。请先检查任务记录。', 'Last pause request: work in flight was not confirmed stopped. Check Tasks first.')}
             </p>}
             <div className="form">
               <label>{tr('目标编号', 'Goal id')}<input value={goalId} onChange={event => setGoalId(event.target.value)} /></label>

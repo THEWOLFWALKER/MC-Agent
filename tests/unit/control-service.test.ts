@@ -55,6 +55,31 @@ const controlScope = commandScopeFor({ serverProfileId: 'simulated', worldGenera
 const scopedBridge = () => new FakeClientBridge(12, { context: { serverProfileId: 'simulated', accountId: 'control-fixture', worldGenerationId: 'world-1', connectionEpoch: '1', bodyEpoch: '1', dimension: 'overworld' } });
 
 describe('U01 ControlService', () => {
+  it('only identifies a sole active offline route in the full resolved scope, not just one page', async () => {
+    const bridge = scopedBridge();
+    const runtime = createRuntime({ bridge });
+    const save = async (goalId: string, status: string) => {
+      const result = await runtime.control.command({ requestId: `${bridge.context.serverProfileId}-${goalId}-${status}`,
+        command: 'goal.set', payload: { goalId, status, text: 'walk 0 3' } });
+      expect(result.state).toBe('terminal');
+    };
+    try {
+      await runtime.control.command({ requestId: 'pause', command: 'pause', payload: {} });
+      await save('elsewhere', 'active');
+      expect(runtime.control.status()).not.toHaveProperty('soleLoopbackGoal');
+      bridge.context.serverProfileId = 'loopback-player';
+      await save('a', 'paused');
+      expect(runtime.control.status()).not.toHaveProperty('soleLoopbackGoal');
+      await save('a', 'active');
+      expect(runtime.control.status()).toMatchObject({ soleLoopbackGoal: true, goal: { goal_id: 'a', revision: 2 } });
+      await save('b', 'active');
+      expect(runtime.control.goals({ limit: 1 })).toMatchObject([{ goal_id: 'a' }]);
+      expect(runtime.control.status()).not.toHaveProperty('soleLoopbackGoal');
+      await save('b', 'canceled');
+      expect(runtime.control.status()).not.toHaveProperty('soleLoopbackGoal');
+    } finally { await runtime.close(); }
+  });
+
   it('hashes payloads canonically and deduplicates durable requests', async () => {
     const runtime = createRuntime({ bridge: scopedBridge(), provider: new ScriptedModelProvider([{ text: 'ok', stopReason: 'end_turn' }]) });
     try {

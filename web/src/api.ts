@@ -15,6 +15,7 @@ export type SessionInfo = { state?: string; clientState?: string; recoveryAttemp
 export type Status = {
   state?: string; paused?: boolean; stopping?: boolean; closed?: boolean;
   goal?: { goal_id?: string; text?: string; revision?: number; status?: string } | null;
+  soleLoopbackGoal?: boolean;
   executions?: number;
   context?: Record<string, unknown>;
   position?: { x?: number; y?: number } | null;
