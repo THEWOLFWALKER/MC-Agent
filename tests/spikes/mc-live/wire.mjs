@@ -1,22 +1,28 @@
 // Inbound play packets only, never bot.blockAt(), diggingCompleted or a local inventory.
-// Narrow wire constants checked against 26.1 by inspect(). A dedicated, empty test
-// inventory makes the only permitted transition unambiguous: empty -> one dirt.
-export function capture(target) {
+// Only the empty inventory or a single known stack is eligible. An update
+// to a different slot cannot stand in for a one-item increment.
+export function capture(target, { block: material = 'dirt', before = 0 } = {}) {
+  if (!['dirt', 'red_sand'].includes(material) || ![0, 1].includes(before)) throw new Error('bad-material');
+  const itemId = material === 'dirt' ? 28 : 62;
+  const stateId = material === 'dirt' ? 10 : 123;
+  let original;
   let baseline = false, player, actor, invalid = false, air = false, drop, dirt = false, collected = false, slot;
   const same = p => p.x === target.x && p.y === target.y && p.z === target.z;
   function update(index, item) {
     if (actor === undefined) {
-      if (item?.itemCount !== 0) baseline = false;
+      if (before === 1 && index >= 9 && index <= 44 && item?.itemCount === 1 && item.itemId === itemId && (original === undefined || index === original)) original = index;
+      else if (item?.itemCount !== 0 || index === original) baseline = false;
       return;
     }
-    if (item?.itemCount === 0 && index !== slot) return;
-    if (index < 9 || index > 44 || !Number.isInteger(index) || !dirt || item?.itemId !== 28 || item.itemCount !== 1 || (slot !== undefined && slot !== index)) invalid = true;
+    if (item?.itemCount === 0 && index !== slot && index !== original) return;
+    if (index < 9 || index > 44 || !Number.isInteger(index) || !dirt || item?.itemId !== itemId || item.itemCount !== before + 1
+      || (slot !== undefined && slot !== index) || (before === 1 && index !== original)) invalid = true;
     else slot = index;
   }
   function block(location, state) {
     if (!same(location)) return;
     if (state === 0) air = true;
-    else if (air || state !== 10) invalid = true;
+    else if (air || state !== stateId) invalid = true;
   }
   function receive(name, p) {
     if (name === 'login') {
@@ -28,8 +34,9 @@ export function capture(target) {
     if (name === 'set_cursor_item' && p.contents?.itemCount !== 0) invalid = true;
     if (name === 'window_items' && p.windowId === 0) {
       if (p.items.length !== 46 || p.carriedItem?.itemCount !== 0) { invalid = true; return; }
-      if (actor === undefined) baseline = true;
+      if (actor === undefined) { baseline = true; original = undefined; }
       p.items.forEach((item, index) => update(index, item));
+      if (actor === undefined && before === 1 && original === undefined) baseline = false;
     } else if (name === 'set_slot' && p.windowId === 0) update(p.slot, p.item);
     else if (name === 'set_player_inventory') {
       if (!Number.isInteger(p.slotId) || p.slotId < 0 || p.slotId > 40) invalid = true;
@@ -51,7 +58,7 @@ export function capture(target) {
     }
     if (name === 'entity_metadata' && drop !== undefined && p.entityId === drop) {
       for (const m of p.metadata) if (m.key === 8) {
-        if (m.type !== 'item_stack' || m.value?.itemId !== 28 || m.value?.itemCount !== 1) invalid = true;
+        if (m.type !== 'item_stack' || m.value?.itemId !== itemId || m.value?.itemCount !== 1) invalid = true;
         else dirt = true;
       }
     }
