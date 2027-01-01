@@ -44,6 +44,7 @@ export class SimulatedBodyAdapter implements BodyAdapter {
   readonly #producer: ReturnType<typeof registerObservationProducer>;
   #sampleMetadata?: { binding: Binding; revision: string; observedAt: number };
   #sequence = 0n;
+  #lastCommandId?: string;
   private override?: Partial<SimulatedBodyAdapterOptions>;
   /** Observability for tests: every accepted/rejected submission and release is counted. */
   readonly counters = { submitted: 0, accepted: 0, rejected: 0, releases: 0 };
@@ -102,6 +103,7 @@ export class SimulatedBodyAdapter implements BodyAdapter {
       context: this.context,
       dimension: this.context.dimension,
       revision: String(this.#sequence),
+      lastCommandId: this.#lastCommandId,
       worldRevision: snapshot.revision,
       observedAt: this.#sampleMetadata.observedAt - lag,
       pose: { ...observation.pose },
@@ -188,11 +190,12 @@ export class SimulatedBodyAdapter implements BodyAdapter {
     if (observed.cell !== 'blocked') return { accepted: false, collected: 0, items: [], ambiguous: true };
     if (observed.block && observed.block !== block) return { accepted: false, collected: 0, items: [] };
     options?.beforeDispatch?.();
+    this.#lastCommandId = options?.commandId ?? nextId('dig');
     this.world.setAir(pos);
     // The item reaches this body's own sampled inventory (records, not a getter).
     this.body.collect(this.inventoryPerDig);
     this.advance(1); // The next fixture tick samples the applied break and pickup.
-    return { accepted: true, collected: 1, items: [block], commandId: nextId('dig') };
+    return { accepted: true, collected: 1, items: [block], commandId: this.#lastCommandId };
   }
 }
 

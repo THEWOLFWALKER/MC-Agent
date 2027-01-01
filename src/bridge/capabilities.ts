@@ -28,7 +28,7 @@ export interface ClientBridgeCapabilities {
   snapshot(gap?: boolean): WorldSnapshot;
   cell(x: number, y: number): 'free' | 'blocked' | 'unknown';
   walk(x: number, y: number): void;
-  place(x: number, y: number): PlaceReceipt;
+  place(x: number, y: number, commandId?: string): PlaceReceipt;
   setUi(ui: 'gameplay' | 'chat' | 'inventory'): void;
   dispatchChat?(text: string): ChatReceipt;
   /** The receipt can confirm delivery only after matching backend evidence. */
@@ -36,9 +36,9 @@ export interface ClientBridgeCapabilities {
   /** Optional oriented look. Absent means the body cannot orient; skills must fail closed. */
   lookAt?(x: number, y: number): { accepted: boolean; yawDegrees: number };
   /** Optional dig. Absent means mining is unavailable in this profile. */
-  dig?(x: number, y: number): { accepted: boolean; ambiguous?: boolean; commandId: string };
+  dig?(x: number, y: number, commandId?: string): { accepted: boolean; ambiguous?: boolean; commandId: string };
   /** Optional typed mining and adjacent-block discovery for gather_blocks. */
-  digBlock?(x: number, y: number, block: string): { accepted: boolean; commandId: string; block: string };
+  digBlock?(x: number, y: number, block: string, commandId?: string): { accepted: boolean; commandId: string; block: string };
   adjacentBlock?(block: string): { x: number; y: number } | undefined;
   /** Optional entity/drop collection for collect_nearby. */
   collectNearby?(): { accepted: boolean; commandId: string; collected: number; items: string[] };

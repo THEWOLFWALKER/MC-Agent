@@ -345,6 +345,7 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
   options.onBeforeDig?.(spot);
   const stopped = () => options.signal?.aborted || options.isPaused?.() ? 'canceled' : options.watch?.()
     ?? (options.targetRevision && options.targetRevision.current() !== options.targetRevision.expected ? 'target-revision-changed' : undefined);
+  const commandId = nextId('dig');
   let settle: ReturnType<BeginSkillEffect> | undefined;
   let dispatched = false;
   let outcome: GatherBodyResult | undefined;
@@ -360,14 +361,15 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
           || latest.revision !== beforeDig.revision || latest.worldRevision !== beforeDig.worldRevision || latest.observedAt !== beforeDig.observedAt) {
           throw new BodyOperationInterrupted('failed', current.reason ?? denied ?? 'dig-authority-revoked');
         }
-        settle = options.beginEffect?.(spot);
+        if (dispatched) throw new Error('dig-already-dispatched');
+        settle = options.beginEffect?.(spot, { commandId, baseline: beforeDig });
         dispatched = true;
       };
-      return digBlock(spot, block, { ...request, beforeDispatch });
+      return digBlock(spot, block, { ...request, commandId, beforeDispatch });
     });
     if (!dispatched) return result('failed', 'dig-not-dispatched');
     evidence = { commandId: receipt.commandId };
-    if (receipt.ambiguous || (receipt.accepted && !receipt.commandId)) {
+    if (receipt.ambiguous || (receipt.accepted && receipt.commandId !== commandId)) {
       outcome = result('ambiguous', 'dig-receipt-indeterminate');
     } else if (!receipt.accepted) {
       outcome = result('failed', 'dig-rejected');
@@ -385,7 +387,7 @@ export async function gatherBody(body: BodyAdapter, clock: Clock, block: string,
         const verification = verifyGatherSuccessor(beforeDig, after, key, receipt,
           value => revoked ? { ok: false, reason: revoked } : usable(value), binding);
         outcome = result(verification.status, verification.reason, verification.collected, verification.items, verification.observedFree);
-        evidence = { ...evidence, ...verification.evidence };
+        evidence = { ...evidence, ...verification.evidence, collected: receipt.collected, observation: after };
       }
     }
   } catch (error) {
@@ -554,4 +556,45 @@ function failedNavigation(reason: string, status: 'failed' | 'canceled' = 'faile
     target: null,
     evidence: 'simulated-control-loop', temporaryFailures: [], path: [],
   };
+}
+
+type WorldWrite = ({ skill: 'place_block'; block: string } & BlockPos) | ({ skill: 'interact' } & BlockPos) | { skill: 'attack'; entityId: number };
+
+/** The gateway verifies the observed change, not the void dispatch result. */
+export async function worldWriteSkill(ctx: BodySkillContext, action: WorldWrite): Promise<BodySkillResult> {
+  const body = getAttachedBodyAdapter(ctx.bridge);
+  const clock = body?.clock ?? ctx.clock;
+  const method = action.skill === 'place_block' ? 'place' : action.skill;
+  const begin = ctx.beginEffect;
+  if (!body?.peek || !body[method] || !clock || !begin) return { ok: false, outcome: 'failed', reason: `${method}-unavailable` };
+  const look = () => bodyOperation(clock, ctx.signal, 'observation', request => body.observe(request));
+  const commandId = nextId(method);
+  const pos = action.skill === 'attack' ? undefined : { x: action.x, y: action.y, z: action.z };
+  let settle: ReturnType<BeginSkillEffect> | undefined;
+  let active = true;
+  try {
+    const baseline = await look();
+    ctx.report({ stage: 'dispatch', completed: 0, total: 1 });
+    await bodyOperation(clock, ctx.signal, `${method}-dispatch`, request => {
+      const beforeDispatch = () => {
+        if (!active || settle || request.signal?.aborted || clock.now() >= request.deadline! || ctx.watch?.()) throw new Error('dispatch-revoked');
+        settle = begin(pos, { commandId, baseline });
+      };
+      const options = { ...request, commandId, beforeDispatch };
+      switch (action.skill) {
+        case 'place_block': return body.place!(pos!, action.block, options);
+        case 'interact': return body.interact!(pos!, options);
+        case 'attack': return body.attack!(action.entityId, options);
+      }
+    });
+    active = false;
+    if (!settle) return { ok: false, outcome: 'failed', reason: 'not-dispatched' };
+    ctx.report({ stage: 'verify', completed: 1, total: 1 });
+    const observation = await look();
+    settle('confirmed', { commandId, observation });
+    return { ok: true, outcome: 'confirmed', value: { commandId } };
+  } catch (error) {
+    // The router drains unresolved barriers as ambiguous with the original CAS.
+    return { ok: false, outcome: settle ? 'ambiguous' : 'failed', reason: error instanceof Error ? error.message : 'world-write-unavailable' };
+  } finally { active = false; }
 }

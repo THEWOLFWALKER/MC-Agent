@@ -58,7 +58,7 @@ describe('same-frame inventory evidence', () => {
       options?.beforeDispatch?.();
       fixture.world.setAir(pos);
       fixture.adapter.advance(1);
-      return { accepted: true, collected: 1, items: [block], commandId: 'dig-detached' };
+      return { accepted: true, collected: 1, items: [block], commandId: options?.commandId };
     };
     let legacyReads = 0;
     Object.defineProperty(fixture.adapter, 'inventory', { configurable: true, get() { legacyReads += 1; return legacyReads + 4; } });

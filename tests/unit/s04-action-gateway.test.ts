@@ -38,7 +38,7 @@ function track<T extends { close(): void }>(runtime: T): T { open.push(runtime);
 describe('S04 ActionGateway is the single effect write path', () => {
   it('does not create a durable effect for a skill invoked directly, outside the gateway', () => {
     // A direct skill call bypasses the executor/gateway entirely: it must not write an effect row.
-    const store = new SQLiteStore(':memory:');
+    const store = track(new SQLiteStore(':memory:'));
     const bridge = new FakeClientBridge();
     bridge.block(1, 0, 'stone');
     const ctx = {
@@ -49,7 +49,7 @@ describe('S04 ActionGateway is the single effect write path', () => {
     const result = gatherBlocks(ctx as never, 'stone');
     expect((result as { outcome: string }).outcome).toBe('confirmed');
     expect(store.listEffects()).toHaveLength(0);
-    store.close();
+
   });
 
   it('mints exactly one effect per dig for gather_blocks(count>1) with distinct ordinals (FEC-35)', async () => {
@@ -81,11 +81,11 @@ describe('S04 ActionGateway is the single effect write path', () => {
     const runtime = track(createRuntime({ bridge }));
     const original = bridge.digBlock.bind(bridge);
     let digs = 0;
-    vi.spyOn(bridge, 'digBlock').mockImplementation((x, y, material) => {
+    vi.spyOn(bridge, 'digBlock').mockImplementation((x, y, material, commandId) => {
       const effect = runtime.store.listEffects().find(item => item.status === 'may-have-dispatched');
       expect(effect).toMatchObject({ intent: { x, y, block: material, ordinal: digs } });
       if (++digs === 2) throw new Error('dispatch-uncertain');
-      return original(x, y, material);
+      return original(x, y, material, commandId);
     });
     const result = await runtime.router.invoke({ id: 'legacy-two', name: 'start_skill', arguments: JSON.stringify({ skill: 'gather_blocks', block: 'stone', count: 2 }) });
     expect(result.ok).toBe(false);
@@ -284,8 +284,38 @@ describe('S04 ActionGateway is the single effect write path', () => {
 });
 
 describe('S04 ActionGateway settlement semantics', () => {
+  it.each(['dig', 'place', 'attack', 'interact', 'chat'])('refuses accepted-only or empty proof for %s', kind => {
+    const store = track(new SQLiteStore(':memory:'));
+    store.saveExecution({ executionId: 'e', proposalId: 'p', proposalHash: 'h', goalId: 'g', skillId: kind, skillVersion: '1', status: 'running' });
+    const gateway = new ActionGateway(store, () => context);
+    gateway.prepareEffect({ effectId: 'a', executionId: 'e', intent: { kind }, logicalActionId: 'l', actionOrdinal: 0 });
+    gateway.markDispatched('a', { commandId: 'a', revision: '10' });
+    for (const observation of [undefined, {}, { context, freshness: 'current', gap: false, revision: '10' },
+      { context: { ...context, worldGenerationId: 'old' }, freshness: 'current', gap: false, revision: '11' }]) {
+      expect(gateway.settleEffect('a', 'confirmed', { accepted: true, commandId: 'a', observation }).status).toBe('invalid');
+      expect(gateway.status('a')).toBe('may-have-dispatched');
+    }
+    if (kind === 'chat') expect(gateway.settleEffect('a', 'confirmed', { accepted: true, commandId: 'a',
+      deliveryEvidence: { commandId: 'a', source: 'simulated-chat-sink', observationSequence: '2' },
+      observation: { freshness: 'stale' } }).status).toBe('applied');
+  });
+
+  it('does not let a new gateway confirm an orphaned persisted baseline', () => {
+    const store = track(new SQLiteStore(':memory:'));
+    const bridge = new FakeClientBridge();
+    store.saveExecution({ executionId: 'e', proposalId: 'p', proposalHash: 'h', goalId: 'g', skillId: 'place_one', skillVersion: '1', status: 'running' });
+    const gateway = new ActionGateway(store, () => context, { bridge });
+    gateway.prepareEffect({ effectId: 'a', executionId: 'e', intent: { kind: 'place', x: 1, y: 0, block: 'stone' }, logicalActionId: 'l', actionOrdinal: 0 });
+    gateway.markDispatched('a', { commandId: 'cmd' }, { expectedRevision: 0 });
+    const receipt = bridge.place(1, 0, 'cmd');
+    const other = new ActionGateway(store, () => context, { bridge });
+    expect(other.settleEffect('a', 'confirmed', receipt, { expectedRevision: 1 }).status).toBe('invalid');
+    expect(other.status('a')).toBe('may-have-dispatched');
+    expect(gateway.settleEffect('a', 'confirmed', receipt, { expectedRevision: 1 }).status).toBe('applied');
+  });
+
   it('rejects a confirmed receipt when observation evidence has a gap', () => {
-    const store = new SQLiteStore(':memory:');
+    const store = track(new SQLiteStore(':memory:'));
     store.saveExecution({ executionId: 'exec-gap', proposalId: 'p-gap', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: 'running' });
     const gateway = new ActionGateway(store, () => context);
     gateway.prepareEffect({ effectId: 'e-gap', executionId: 'exec-gap', intent: { kind: 'dig' }, logicalActionId: 'action-gap', actionOrdinal: 0 });
@@ -297,20 +327,21 @@ describe('S04 ActionGateway settlement semantics', () => {
 
   it('rejects late receipts after cancellation or timeout without changing the durable status', () => {
     for (const executionStatus of ['canceled', 'failed'] as const) {
-      const store = new SQLiteStore(':memory:');
-      store.saveExecution({ executionId: `exec-${executionStatus}`, proposalId: 'p', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: executionStatus });
+      const store = track(new SQLiteStore(':memory:'));
+      store.saveExecution({ executionId: `exec-${executionStatus}`, proposalId: 'p', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: 'running' });
       const gateway = new ActionGateway(store, () => context);
       gateway.prepareEffect({ effectId: `e-${executionStatus}`, executionId: `exec-${executionStatus}`, intent: { kind: 'dig' }, logicalActionId: `action-${executionStatus}`, actionOrdinal: 0 });
       gateway.markDispatched(`e-${executionStatus}`, { barrier: 'pre-dispatch' });
+      store.updateExecutionStatus(`exec-${executionStatus}`, executionStatus);
       const settled = gateway.settleEffect(`e-${executionStatus}`, 'confirmed', { receipt: 'late' });
       expect(settled).toMatchObject({ status: 'invalid', reason: 'execution-not-live' });
       expect(gateway.status(`e-${executionStatus}`)).toBe('may-have-dispatched');
-      store.close();
+
     }
   });
 
   it('rejects a confirmed receipt from a different body epoch even when the execution is live', () => {
-    const store = new SQLiteStore(':memory:');
+    const store = track(new SQLiteStore(':memory:'));
     store.saveExecution({ executionId: 'exec-epoch', proposalId: 'p', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: 'running' });
     let currentContext = context;
     const gateway = new ActionGateway(store, () => currentContext);
@@ -323,7 +354,7 @@ describe('S04 ActionGateway settlement semantics', () => {
   });
 
   it('never reports a prepared-but-unsettled effect as confirmed', () => {
-    const store = new SQLiteStore(':memory:');
+    const store = track(new SQLiteStore(':memory:'));
     store.saveExecution({ executionId: 'exec-1', proposalId: 'p-1', proposalHash: 'h', goalId: 'g', skillId: 'dig_one', skillVersion: '1.0.0', status: 'running' });
     const gateway = new ActionGateway(store, () => context);
     const managed = gateway.prepareEffect({ effectId: 'e-1', executionId: 'exec-1', intent: { kind: 'dig' }, logicalActionId: 'action-1', actionOrdinal: 0 });
@@ -332,11 +363,11 @@ describe('S04 ActionGateway settlement semantics', () => {
     const settled = gateway.settleEffect('e-1', 'confirmed', { reason: 'no-proof' });
     expect(settled).toMatchObject({ status: 'invalid', reason: 'effect-dispatch-unproven' });
     expect(gateway.status('e-1')).toBe('prepared');
-    store.close();
+
   });
 
   it('settles a whole logical action atomically and keeps unknown out of success', () => {
-    const store = new SQLiteStore(':memory:');
+    const store = track(new SQLiteStore(':memory:'));
     store.saveExecution({ executionId: 'exec-1', proposalId: 'p-1', proposalHash: 'h', goalId: 'g', skillId: 'gather_blocks', skillVersion: '1.0.0', status: 'running' });
     const gateway = new ActionGateway(store, () => context);
     gateway.prepareEffect({ effectId: 'd0', executionId: 'exec-1', intent: { kind: 'dig', ordinal: 0 }, logicalActionId: 'act', actionOrdinal: 0 });
@@ -346,6 +377,6 @@ describe('S04 ActionGateway settlement semantics', () => {
     const results = gateway.settleLogicalAction('act', 'ambiguous', { reason: 'gather-aborted' });
     expect(results.every(item => item.status === 'applied')).toBe(true);
     expect(gateway.effectsFor('act').map(effect => effect.status)).toEqual(['ambiguous', 'ambiguous']);
-    store.close();
+
   });
 });

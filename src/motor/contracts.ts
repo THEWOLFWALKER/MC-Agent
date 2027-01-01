@@ -88,6 +88,10 @@ export type WorldObservation = {
    * generations are never compared as before/after evidence for one effect.
    */
   bindingGeneration?: string;
+  /** Command attributed by the observing producer, never inferred from acceptance. */
+  lastCommandId?: string;
+  window?: { open: false; revision: string } | { open: true; pos: BlockPos; revision: string };
+  entity?: { entityId: number; hitSequence: string; revision: string };
 };
 
 /** Resolve the inventory evidence of one observation, or report why none is usable. */
@@ -116,7 +120,7 @@ export function observationSupport(observation: Pick<WorldObservation, 'supporte
  * races the promise so a non-cooperative adapter cannot stall the control loop.
  */
 export type ObserveOptions = { signal?: AbortSignal; deadline?: number };
-export type DigOptions = ObserveOptions & { beforeDispatch?: () => void };
+export type DigOptions = ObserveOptions & { commandId?: string; beforeDispatch?: () => void };
 
 export type MotionDirection = { x: number; y: number; z: number };
 /**
@@ -194,6 +198,10 @@ export interface BodyPort {
  * consumers can be type-checked without a write capability.
  */
 export interface BodyWritePort extends InputSink {
+  /** Resolving only indicates dispatch. Invoke beforeDispatch immediately before input. */
+  place?(pos: BlockPos, block: string, options: DigOptions): Promise<void>;
+  interact?(pos: BlockPos, options: DigOptions): Promise<void>;
+  attack?(entityId: number, options: DigOptions): Promise<void>;
   digBlock?(pos: BlockPos, block: string, options?: DigOptions): Promise<GatherResult>;
   collectNearby?(): Promise<{ accepted: boolean; collected: number; items: string[] }>;
 }

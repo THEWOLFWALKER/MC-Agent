@@ -8,7 +8,7 @@ import type { ModelMessage, ModelProvider, ToolCall } from '../providers/scripte
 import type { ClientBridgeCapabilities } from '../bridge/capabilities.js';
 import type { SQLiteStore } from '../persistence/store.js';
 import { Executor, leaseContextEpoch, type InputArbiter, type Progress } from '../execution/runtime.js';
-import { skillRequiresInput, type AdmissionDecision, type ExecutionAdmission } from '../execution/admission.js';
+import { missingSkillCapability, skillRequiresInput, type AdmissionDecision, type ExecutionAdmission } from '../execution/admission.js';
 import { ActionGateway, type ManagedEffect } from '../execution/action-gateway.js';
 import type { EffectOutcome } from '../execution/effect-coordinator.js';
 import { evaluatePreconditions } from '../skills/preconditions.js';
@@ -60,7 +60,7 @@ export const defaultTools: ToolDefinition[] = [
   { name: 'query_local_world', description: 'Read known local cells (3D world cells when a BodyAdapter is attached, otherwise the legacy planar cells)', parameters: empty },
   { name: 'capture_view', description: 'Capture synthetic test frame', parameters: empty },
   { name: 'find_skills', description: 'Find available skills', parameters: { type: 'object', properties: { query: { type: 'string' } }, additionalProperties: false } },
-  { name: 'start_skill', description: 'Start a supported skill. navigate_to requires world x/y/z. place_one/look_at/dig_one remain legacy planar tools.', parameters: { type: 'object', properties: { skill: { type: 'string' }, x: { type: 'integer' }, y: { type: 'integer' }, z: { type: 'integer' }, text: { type: 'string' }, ms: { type: 'integer' }, radius: { type: 'integer' }, block: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 16 }, placeId: { type: 'string' }, proposalId: { type: 'string' } }, required: ['skill'], additionalProperties: false } },
+  { name: 'start_skill', description: 'Start a supported skill. navigate_to requires world x/y/z. place_one/look_at/dig_one remain legacy planar tools.', parameters: { type: 'object', properties: { skill: { type: 'string' }, x: { type: 'integer' }, y: { type: 'integer' }, z: { type: 'integer' }, entityId: { type: 'integer' }, text: { type: 'string' }, ms: { type: 'integer' }, radius: { type: 'integer' }, block: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 16 }, placeId: { type: 'string' }, proposalId: { type: 'string' } }, required: ['skill'], additionalProperties: false } },
   { name: 'get_execution', description: 'Read execution status', parameters: { type: 'object', properties: { executionId: { type: 'string' } }, required: ['executionId'], additionalProperties: false } },
   { name: 'cancel_execution', description: 'Cancel execution', parameters: { type: 'object', properties: { executionId: { type: 'string' } }, required: ['executionId'], additionalProperties: false } },
   { name: 'read_events', description: 'Read diagnostic events from a cursor', parameters: { type: 'object', properties: { cursor: { type: 'string' }, filter: { type: 'string' }, limit: { type: 'integer' } }, additionalProperties: false } },
@@ -76,6 +76,9 @@ const argsByTool: Record<string, z.ZodTypeAny> = {
   find_skills: z.object({ query: z.string().optional() }),
   start_skill: z.union([
     z.object({ skill: z.literal('navigate_to'), x: z.number().int().finite(), y: z.number().int().finite(), z: z.number().int().finite(), proposalId: z.string().optional() }).strict(),
+    z.object({ skill: z.literal('place_block'), x: z.number().int().safe(), y: z.number().int().safe(), z: z.number().int().safe(), block: z.string().trim().min(1).max(128), proposalId: z.string().optional() }).strict(),
+    z.object({ skill: z.literal('interact'), x: z.number().int().safe(), y: z.number().int().safe(), z: z.number().int().safe(), proposalId: z.string().optional() }).strict(),
+    z.object({ skill: z.literal('attack'), entityId: z.number().int().nonnegative().safe(), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('place_one'), x: z.number().int().finite(), y: z.number().int().finite(), proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('send_chat'), text: plainChat, proposalId: z.string().optional() }).strict(),
     z.object({ skill: z.literal('wait_for_condition'), ms: z.number().int().nonnegative().finite(), proposalId: z.string().optional() }).strict(),
@@ -131,7 +134,7 @@ export class ToolRouter {
       this.executor = executor ?? new Executor(bridge, store);
       this.memory = memory ?? new MemoryService(store);
       // One gateway per router: no skill (including chat/UI control) writes effects any other way.
-      this.gateway = new ActionGateway(store, () => this.bridge.context, { ...(events ? { events } : {}) });
+      this.gateway = new ActionGateway(store, () => this.bridge.context, { bridge: this.bridge, ...(events ? { events } : {}) });
     }
     this.knowledge = extras.knowledge;
     this.lifecycle = extras.lifecycle;
@@ -150,6 +153,7 @@ export class ToolRouter {
     const all = skillManifests.map(manifest => manifest.id as string);
     const body = getAttachedBodyAdapter(this.bridge);
     return all.filter(id => {
+      if (missingSkillCapability(this.bridge, id)) return false;
       const gate = this.admission?.check({ skillId: id });
       if (gate && !gate.ok && (gate.code === 'input-disabled' || gate.code === 'capability-unavailable')) return false;
       // A 3D adapter is the body for movement/exploration/gather skills. Only the
@@ -393,7 +397,8 @@ export class ToolRouter {
           if (skill === 'explore_area' && !getAttachedBodyAdapter(this.bridge)) {
             return { callId: call.id, name: call.name, ok: false, error: 'skill-unavailable' };
           }
-          const executeArgs = skill === 'navigate_to' ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
+          const executeArgs = skill === 'place_block' || skill === 'interact' || skill === 'attack' ? args
+            : skill === 'navigate_to' ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) }
             : skill === 'place_one' || skill === 'look_at' || skill === 'dig_one' ? { x: Number(args.x), y: Number(args.y) }
             : skill === 'send_chat' ? String(args.text)
             : skill === 'wait_for_condition' ? Number(args.ms)
@@ -403,7 +408,7 @@ export class ToolRouter {
           // The effect row references the execution, so it is written by the executor hook once the
           // execution exists. Prepared intent is persisted before dispatch; only a confirmed outcome settles it.
           // collect_nearby mutates inventory and therefore needs the same durable barrier as dig/chat/place.
-          const sideEffect = skill === 'place_one' || skill === 'send_chat' || skill === 'dig_one' || skill === 'gather_blocks' || skill === 'collect_nearby';
+          const sideEffect = findSkill(skill)?.writes === true;
           const run = await this.runWriteSkill(skill, args, executeArgs, sideEffect, admissionContext);
           if (!run.ok) {
             this.events?.publish(`tool.${call.name}`, { callId: call.id, result: run.result }, false);
@@ -556,11 +561,13 @@ export class ToolRouter {
     const perDig = skill === 'gather_blocks';
     const effects: ManagedEffect[] = [];
     const intentFor = (ordinal: number, target?: { x: number; y: number; z?: number }) => ({
-      kind: skill === 'place_one' ? 'place' : skill === 'send_chat' ? 'chat' : skill === 'collect_nearby' ? 'collect' : 'dig',
+      kind: skill === 'place_one' || skill === 'place_block' ? 'place' : skill === 'interact' || skill === 'attack' ? skill : skill === 'send_chat' ? 'chat' : skill === 'collect_nearby' ? 'collect' : 'dig',
       x: typeof executeArgs === 'object' && executeArgs !== null ? (executeArgs as { x?: number }).x : undefined,
       y: typeof executeArgs === 'object' && executeArgs !== null ? (executeArgs as { y?: number }).y : undefined,
       text: skill === 'send_chat' ? String(executeArgs) : undefined,
-      block: skill === 'gather_blocks' ? String(args.block) : undefined,
+      block: skill === 'gather_blocks' || skill === 'place_block' ? String(args.block) : skill === 'place_one' ? 'stone' : undefined,
+      ...(skill === 'place_block' || skill === 'interact' ? { z: args.z } : {}),
+      ...(skill === 'attack' ? { entityId: args.entityId } : {}),
       ...(perDig ? { ordinal, ...(target ? { x: target.x, y: target.y, z: target.z } : {}) } : {}),
     });
     // A single bound effect id is reused for non-gather writes; gather mints one per dig.
@@ -596,24 +603,24 @@ export class ToolRouter {
       if (unverified.length) return { ok: false, outcome: 'failed', reason: `precondition:${unverified.join(',')}` };
       let digOrdinal = 0;
       let settleSingle: ReturnType<BeginSkillEffect> | undefined;
-      const beginEffect = (abortSignal: AbortSignal): BeginSkillEffect => position => {
+      const beginEffect = (abortSignal: AbortSignal): BeginSkillEffect => (position, dispatch) => {
         const refusal = watchLease(abortSignal);
         if (refusal) throw new Error(refusal);
         const effect = perDig ? prepareEffectOnce(lease.owner, digOrdinal++, position) : effects[0]!;
         if (effect.status !== 'prepared') throw new Error('effect-already-dispatched');
         const evidence = { barrier: 'pre-dispatch', goalId: admissionContext.goalId, goalRevision: admissionContext.goalRevision };
-        const written = gateway.markDispatched(effect.effectId, evidence, { expectedRevision: effect.revision });
+        const written = gateway.markDispatched(effect.effectId, { ...evidence, ...dispatch }, { expectedRevision: effect.revision });
         if (written.status !== 'applied') throw new Error(written.reason);
         admissionContext.markMutation?.();
         const revision = written.effect.revision;
         const settle: ReturnType<BeginSkillEffect> = (outcome, verification) => {
-          const current = leaseContextEpoch(this.currentContext()) === admittedEpoch;
+          const current = outcome !== 'confirmed' || !watchLease(abortSignal);
           const observedOutcome = current ? outcome : 'ambiguous';
           const settled = gateway.settleEffect(effect.effectId, observedOutcome, { ...evidence, ...verification, outcome: observedOutcome }, { expectedRevision: revision });
           if (settled.status !== 'applied') throw new Error(settled.reason);
           if (!current) throw new Error('action-context-changed');
         };
-        if (!perDig) settleSingle = settle;
+        if (!perDig && !dispatch?.baseline) settleSingle = settle;
         return settle;
       };
       // Scoped place resolution is authoritative for return_to_place; the resolver checks
@@ -640,7 +647,7 @@ export class ToolRouter {
           const delivery = skill === 'send_chat' && result.outcome === 'confirmed' ? chatDeliveryEvidence(result.value as ChatReceipt | undefined) : undefined;
           settleSingle(result.outcome, {
             ...(typeof receipt?.commandId === 'string' ? { commandId: receipt.commandId } : {}),
-            ...(delivery ? { deliveryEvidence: delivery } : {}),
+            ...(delivery ? { accepted: true, deliveryEvidence: delivery } : {}),
             ...(result.reason ? { reason: result.reason } : {}),
           });
         }

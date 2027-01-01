@@ -41,6 +41,9 @@ export function registerObservationProducer(body: BodyPort, clock: Clock, source
     sample(binding: Binding, frame: Omit<WorldObservation, 'bindingGeneration'>): WorldObservation {
       const value = Object.freeze({ ...frame, bindingGeneration: binding.id,
         context: Object.freeze({ ...frame.context }), pose: Object.freeze({ ...frame.pose }), velocity: Object.freeze({ ...frame.velocity }),
+        entity: frame.entity && Object.freeze({ ...frame.entity }),
+        window: frame.window && Object.freeze(frame.window.open
+          ? { ...frame.window, pos: Object.freeze({ ...frame.window.pos }) } : { ...frame.window }),
         inventoryEvidence: frame.inventoryEvidence && Object.freeze({ ...frame.inventoryEvidence }), cells: immutableCells(frame.cells),
       });
       if (producer.generation === binding && binding.context === bodyContextKey(body.context)) samples.set(value, { producer, binding });

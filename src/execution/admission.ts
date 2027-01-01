@@ -59,6 +59,11 @@ export function missingSkillCapability(body: ClientBridgeCapabilities, skillId: 
   // legacy bridge methods must not gate those skills: a real production bridge
   // does not implement the planar walk/digBlock/findPlace surface.
   const adapter = getAttachedBodyAdapter(body);
+  if (skillId === 'place_block' || skillId === 'interact' || skillId === 'attack') {
+    const method = skillId === 'place_block' ? 'place' : skillId;
+    return adapter?.capabilities.threeDimensional && adapter.peek && typeof adapter[method] === 'function'
+      ? undefined : `${method}-unavailable`;
+  }
   if (adapter) {
     const movement = adapter.capabilities.threeDimensional && adapter.capabilities.walk ? undefined : 'movement-unavailable';
     switch (skillId) {

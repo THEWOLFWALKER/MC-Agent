@@ -12,8 +12,11 @@ const ctxFor = (bridge: FakeClientBridge, extra: Record<string, unknown> = {}) =
 const tick = () => new Promise(resolve => setTimeout(resolve, 2));
 
 describe('P18 skill lifecycle', () => {
-  it('registers lifecycle, evidence and write semantics for all eleven skills', () => {
-    expect(skillManifests).toHaveLength(11);
+  it('registers lifecycle, evidence and write semantics for all registered skills', () => {
+    expect(skillManifests).toHaveLength(14);
+    for (const id of ['place_block', 'interact', 'attack']) {
+      expect(findSkill(id)).toMatchObject({ writes: true, coordinateSpace: 'world-3d' });
+    }
     for (const manifest of skillManifests) {
       expect(manifest.progress).toContain('prepare');
       expect(manifest.progress).toContain('verify');

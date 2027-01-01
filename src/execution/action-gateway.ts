@@ -1,6 +1,9 @@
 import type { BodyContext } from '../contracts/index.js';
 import { bodyContextKey } from '../contracts/context.js';
-import type { ClientBridgeCapabilities } from '../bridge/capabilities.js';
+import { currentBodyObservation, getAttachedBodyAdapter, observationInventory, planarInventory, type WorldObservation } from '../motor/contracts.js';
+import { observationSequence } from '../motor/observation-authority.js';
+import { FakeClientBridge } from '../bridge/fake/index.js';
+import { chatDeliveryEvidence, type ChatReceipt, type ClientBridgeCapabilities } from '../bridge/capabilities.js';
 import type { SQLiteStore } from '../persistence/store.js';
 import type { EventHub } from '../diagnostics/events.js';
 import { EffectCoordinator, statusForOutcome, type EffectOutcome, type EffectWriteResult } from './effect-coordinator.js';
@@ -34,6 +37,7 @@ export type ManagedEffect = {
 };
 
 export type ActionGatewayOptions = {
+  bridge?: ClientBridgeCapabilities;
   events?: EventHub;
   /** Actor recorded in the append-only effect transition log. */
   actor?: string;
@@ -46,7 +50,7 @@ export class ActionGateway {
   constructor(
     private readonly store: SQLiteStore,
     private readonly context: () => BodyContext,
-    options: ActionGatewayOptions = {},
+    private readonly options: ActionGatewayOptions = {},
   ) {
     this.coordinator = new EffectCoordinator(store, {
       ...(options.events ? { events: options.events } : {}),
@@ -96,8 +100,25 @@ export class ActionGateway {
 
   /** Cross the dispatch barrier for one effect. */
   markDispatched(effectId: string, evidence: unknown, options: { expectedRevision?: number } = {}): EffectWriteResult {
+    const effect = this.store.getEffect(effectId);
+    const dispatch = evidence as { commandId?: string; baseline?: WorldObservation } | undefined;
+    if (effect && isWorldWrite(effect.intent) && this.options.bridge) {
+      const managed = this.effects.get(effectId);
+      if (effect.status !== 'prepared' || managed?.status !== 'prepared' || managed.revision !== effect.revision) {
+        return { status: 'invalid', reason: 'effect-dispatch-unowned', effect };
+      }
+      const bridge = this.options.bridge;
+      const body = getAttachedBodyAdapter(bridge);
+      const baseline = sample(bridge, effect.intent, dispatch?.baseline);
+      const latest = body ? sample(bridge, effect.intent, body.peek?.()) : baseline;
+      if (!dispatch?.commandId || !baseline || !validStart(effect.intent, baseline)
+        || JSON.stringify(latest) !== JSON.stringify(baseline) || bodyContextKey(effect.context) !== bodyContextKey(this.context())) {
+        return { status: 'invalid', reason: 'effect-baseline-untrusted', effect };
+      }
+      evidence = { ...dispatch, baseline };
+    }
     const result = this.coordinator.markDispatched(effectId, evidence, options);
-    this.sync(effectId);
+    if (result.status === 'applied') this.sync(effectId);
     return result;
   }
 
@@ -107,24 +128,36 @@ export class ActionGateway {
    * is `ambiguous`. Never reports success for an unknown outcome.
    */
   settleEffect(effectId: string, outcome: EffectOutcome, evidence: unknown, options: { expectedRevision?: number } = {}): EffectWriteResult {
-    // A late receipt must not confirm a canceled execution or a different body.
-    if (outcome === 'confirmed') {
-      const effect = this.store.getEffect(effectId);
-      if (effect) {
-        const execution = this.store.getExecutionById(effect.executionId);
-        if (!execution || !['running', 'verifying'].includes(execution.status)) return { status: 'invalid', reason: 'execution-not-live', effect };
-        if (!effect.context || bodyContextKey(effect.context) !== bodyContextKey(this.context())) return { status: 'invalid', reason: 'effect-context-stale', effect };
-        const observation = evidence && typeof evidence === 'object' ? (evidence as Record<string, unknown>).observation : undefined;
-        if (observation && typeof observation === 'object') {
-          const record = observation as Record<string, unknown>;
-          if (record.gap === true || record.freshness === 'unknown' || record.freshness === 'stale') {
-            return { status: 'invalid', reason: 'effect-observation-untrusted', effect };
-          }
-        }
+    const effect = this.store.getEffect(effectId);
+    if (effect && options.expectedRevision !== undefined && effect.revision !== options.expectedRevision) {
+      return { status: 'conflict', reason: `effect-revision-conflict:${effect.revision}`, effect };
+    }
+    if (effect && outcome === 'confirmed' && effect.status !== 'prepared') {
+      const execution = this.store.getExecutionById(effect.executionId);
+      if (!execution || !['running', 'verifying'].includes(execution.status)) return { status: 'invalid', reason: 'execution-not-live', effect };
+      if (!effect.context || bodyContextKey(effect.context) !== bodyContextKey(this.context())) return { status: 'invalid', reason: 'effect-context-stale', effect };
+      if (effect.intent?.kind === 'chat' && !chatDeliveryEvidence(evidence as ChatReceipt)) {
+        return { status: 'invalid', reason: 'chat-delivery-unconfirmed', effect };
       }
     }
+    if (effect && isWorldWrite(effect.intent) && effect.status !== 'prepared') {
+      const { observation, ...proof } = (evidence ?? {}) as { observation?: WorldObservation; commandId?: string; collected?: number };
+      // Cleanup must not touch a disconnected bridge or require a fresh sample.
+      const after = outcome === 'confirmed' && this.options.bridge ? sample(this.options.bridge, effect.intent, observation) : undefined;
+      const before = effect.evidence?.baseline as Sample | undefined;
+      // Durable evidence is for audit. It cannot recreate in-process authority after restart.
+      const managed = this.effects.get(effectId);
+      if (outcome === 'confirmed' && (effect.status !== 'may-have-dispatched' || options.expectedRevision === undefined
+        || managed?.status !== 'may-have-dispatched' || managed.revision !== effect.revision
+        || !before || !after || !proof.commandId || proof.commandId !== effect.evidence.commandId
+        || (!after.planar && after.lastCommandId !== proof.commandId)
+        || !verified(effect.intent, before, after, proof.collected))) {
+        return { status: 'invalid', reason: 'effect-observation-untrusted', effect };
+      }
+      evidence = { ...proof, commandId: effect.evidence?.commandId, baseline: before, observation: after };
+    }
     const result = this.coordinator.settle(effectId, outcome, evidence, options);
-    this.sync(effectId);
+    if (result.status === 'applied') this.sync(effectId);
     return result;
   }
 
@@ -177,4 +210,70 @@ export class ActionGateway {
  */
 export function gatewayReportedSuccess(effects: ManagedEffect[], confirmed: boolean): boolean {
   return confirmed && effects.length > 0 && effects.every(effect => effect.status === 'confirmed');
+}
+
+type WorldIntent = { kind: 'place' | 'dig' | 'interact' | 'attack'; x?: number; y?: number; z?: number; block?: string; entityId?: number };
+function isWorldWrite(intent: unknown): intent is WorldIntent {
+  return ['place', 'dig', 'interact', 'attack'].includes((intent as WorldIntent)?.kind);
+}
+function advances(a?: string, b?: string): boolean {
+  const left = observationSequence(a), right = observationSequence(b);
+  return left !== undefined && right !== undefined && right > left;
+}
+function matches(intent: WorldIntent, pos?: { x: number; y: number; z: number }) {
+  return !!pos && pos.x === intent.x && pos.y === intent.y && pos.z === intent.z;
+}
+
+/** Persist only the target projection, not an entire cell map or a transferable grant. */
+type Sample = NonNullable<ReturnType<typeof sample>>;
+function sample(bridge: ClientBridgeCapabilities, intent: WorldIntent, frame?: WorldObservation) {
+  const body = getAttachedBodyAdapter(bridge);
+  if (!body) {
+    if (!(bridge instanceof FakeClientBridge) || intent.z !== undefined || intent.x === undefined || intent.y === undefined) return;
+    const snapshot = bridge.snapshot();
+    const field = snapshot.fields.cells;
+    const inventory = planarInventory(snapshot, bridge.context);
+    if (inventory === undefined || field?.available !== true || field.freshness !== 'current' || field.source !== 'simulated') return;
+    return { planar: true as const, context: snapshot.context, revision: snapshot.revision, inventory,
+      cell: snapshot.cells[`${intent.x},${intent.y}`], block: bridge.blockType(intent.x, intent.y) };
+  }
+  if (!frame || frame.gap !== false || !currentBodyObservation(frame, body, bridge.context)) return;
+  const target = frame.cells.get(`${intent.x},${intent.y},${intent.z}`);
+  if (intent.kind !== 'attack' && !matches(intent, target?.pos)) return;
+  const inventory = observationInventory(frame);
+  return { planar: false as const, context: frame.context, revision: frame.revision, observedAt: frame.observedAt,
+    bindingGeneration: frame.bindingGeneration, lastCommandId: frame.lastCommandId, worldRevision: frame.worldRevision,
+    inventory: inventory.status === 'complete' ? inventory.count : undefined,
+    cell: target?.cell, block: target?.block, cellRevision: target?.revision,
+    window: intent.kind === 'interact' ? frame.window : undefined, entity: intent.kind === 'attack' ? frame.entity : undefined };
+}
+function validStart(intent: WorldIntent, before: Sample) {
+  if (observationSequence(before.revision) === undefined) return false;
+  switch (intent.kind) {
+    case 'attack': return !before.planar && before.entity?.entityId === intent.entityId
+      && observationSequence(before.entity?.hitSequence) !== undefined && observationSequence(before.entity?.revision) !== undefined;
+    case 'interact': return !before.planar && before.cell === 'blocked' && before.window?.open === false && observationSequence(before.window.revision) !== undefined;
+    case 'place': case 'dig':
+      if (!before.planar && (observationSequence(before.cellRevision) === undefined || observationSequence(before.worldRevision) === undefined)) return false;
+      return intent.kind === 'place' ? before.cell === 'free' && !!intent.block
+        : before.cell === 'blocked' && (!intent.block || before.block === intent.block);
+  }
+}
+function verified(intent: WorldIntent, before: Sample, after: Sample, collected?: number) {
+  if (!validStart(intent, before) || before.planar !== after.planar || !advances(before.revision, after.revision)
+    || bodyContextKey(before.context) !== bodyContextKey(after.context)) return false;
+  if (!before.planar && !after.planar) {
+    if (before.bindingGeneration !== after.bindingGeneration || after.observedAt <= before.observedAt) return false;
+    if (intent.kind === 'attack') return after.entity?.entityId === intent.entityId
+      && advances(before.entity?.revision, after.entity?.revision) && advances(before.entity?.hitSequence, after.entity?.hitSequence);
+    if (intent.kind === 'interact') return after.window?.open === true && matches(intent, after.window.pos)
+      && advances(before.window?.revision, after.window.revision);
+    if (!advances(before.worldRevision, after.worldRevision) || !advances(before.cellRevision, after.cellRevision)) return false;
+  }
+  if (intent.kind === 'place') return after.cell === 'blocked' && after.block === intent.block;
+  if (intent.kind !== 'dig' || after.cell !== 'free') return false;
+  if (before.planar && !intent.block) return true; // dig_one makes no pickup claim.
+  const count = before.planar ? 1 : collected;
+  return count !== undefined && Number.isSafeInteger(count) && count > 0 && before.inventory !== undefined
+    && after.inventory !== undefined && after.inventory - before.inventory >= count;
 }

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const SkillIdSchema = z.enum(['navigate_to','observe_ui','send_chat','place_one','wait_for_condition','look_at','explore_area','dig_one','collect_nearby','gather_blocks','return_to_place']);
+export const SkillIdSchema = z.enum(['navigate_to','observe_ui','send_chat','place_one','wait_for_condition','look_at','explore_area','dig_one','collect_nearby','gather_blocks','return_to_place','place_block','interact','attack']);
 export type SkillId = z.infer<typeof SkillIdSchema>;
 export const SkillLifecycleStateSchema = z.enum(['queued','running','stopping','verifying','suspended','succeeded','failed','canceled']);
 export type SkillLifecycleState = z.infer<typeof SkillLifecycleStateSchema>;
@@ -24,6 +24,13 @@ export const SkillManifestSchema = z.object({
 export type SkillManifest = z.infer<typeof SkillManifestSchema>;
 
 export const skillManifests: readonly SkillManifest[] = [
+  ...(['place_block', 'interact', 'attack'] as const).map((id): SkillManifest => ({
+    id, version: '1.0.0', resources: ['hands', 'view', ...(id === 'interact' ? ['ui'] : [])], cancellable: true,
+    parameters: { type: 'object', required: id === 'attack' ? ['entityId'] : id === 'interact' ? ['x','y','z'] : ['x','y','z','block'] },
+    prerequisites: [], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','ambiguous','failed','canceled'],
+    cancellation: 'cooperative', writes: true, suspendable: true, coordinateSpace: 'world-3d',
+    evidence: [id === 'attack' ? 'entity-hit' : id === 'interact' ? 'target-window-open' : 'target-block-placed'],
+  })),
   { id: 'navigate_to', version: '2.0.0', resources: ['movement','view'], cancellable: true, parameters: { type: 'object', required: ['x','y','z'] }, prerequisites: ['current-position'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','failed','canceled'], cancellation: 'cooperative', writes: false, suspendable: true, evidence: ['target-reached'], coordinateSpace: 'world-3d' },
   { id: 'observe_ui', version: '1.0.0', resources: ['ui'], cancellable: true, parameters: { type: 'object' }, prerequisites: ['ui-observation'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','failed','canceled'], cancellation: 'cooperative', writes: false, suspendable: true, evidence: ['snapshot'], coordinateSpace: 'legacy-2d' },
   { id: 'send_chat', version: '1.0.0', resources: ['ui','textEntry'], cancellable: true, parameters: { type: 'object', required: ['text'] }, prerequisites: ['chat-ui'], progress: ['prepare','dispatch','verify'], terminalOutcomes: ['confirmed','ambiguous','failed','canceled'], cancellation: 'cooperative', writes: true, suspendable: true, evidence: ['matched-chat-delivery-observation'], coordinateSpace: 'legacy-2d' },

@@ -1,11 +1,14 @@
+import { nextId } from '../contracts/index.js';
 import { chatDeliveryEvidence, type ClientBridgeCapabilities } from '../bridge/capabilities.js';
 import type { Lease, Progress } from '../execution/runtime.js';
 import { getAttachedBodyAdapter } from '../motor/contracts.js';
-import { navigate, navigateToSkill, returnToPlaceSkill, exploreAreaSkill, gatherBlocksSkill } from './navigation.js';
+import { worldWriteSkill, navigate, navigateToSkill, returnToPlaceSkill, exploreAreaSkill, gatherBlocksSkill } from './navigation.js';
 import type { MotorFactory } from '../motor/controller.js';
 
 export type PlaceResolution = { ok: true; target: { x: number; y: number; z?: number } } | { ok: false; reason: string };
-export type BeginSkillEffect = (target?: { x: number; y: number; z?: number }) =>
+export type BeginSkillEffect = (target?: { x: number; y: number; z?: number }, dispatch?: {
+  commandId: string; baseline?: import('../motor/contracts.js').WorldObservation;
+}) =>
   (outcome: SkillResult['outcome'], evidence?: Record<string, unknown>) => void;
 export type SkillContext = {
   bridge: ClientBridgeCapabilities;
@@ -127,9 +130,10 @@ export function placeOne(ctx: SkillContext, target: { x: number; y: number }): S
   if (ctx.bridge.inventory < 1) return { ok: false, outcome: 'failed', reason: 'empty-inventory' };
   if (ctx.bridge.cell(target.x, target.y) !== 'free') return { ok: false, outcome: 'failed', reason: 'target-not-free' };
   ctx.report({ stage: 'dispatch', completed: 0, total: 1 });
-  ctx.beginEffect?.();
+  const commandId = nextId('place');
+  ctx.beginEffect?.(target, { commandId });
   try {
-    const receipt = ctx.bridge.place(target.x, target.y);
+    const receipt = ctx.bridge.place(target.x, target.y, commandId);
     ctx.report({ stage: 'verify', completed: 1, total: 1 });
     // The bridge receipt only proves acceptance/injection; the world effect is verified by the
     // target cell changing, otherwise the outcome stays ambiguous.
@@ -210,9 +214,10 @@ export function digOne(ctx: SkillContext, target: { x: number; y: number }): Ski
   if (ctx.bridge.cell(target.x, target.y) !== 'blocked') return { ok: false, outcome: 'failed', reason: 'target-not-observed-blocked' };
   if (!ctx.bridge.dig) return { ok: false, outcome: 'failed', reason: 'dig-capability-unavailable' };
   ctx.report({ stage: 'dispatch', completed: 0, total: 1 });
-  ctx.beginEffect?.();
+  const commandId = nextId('dig');
+  ctx.beginEffect?.(target, { commandId });
   try {
-    const result = ctx.bridge.dig(target.x, target.y);
+    const result = ctx.bridge.dig(target.x, target.y, commandId);
     ctx.report({ stage: 'verify', completed: 1, total: 1 });
     if (!acceptedReceipt(result)) return { ok: false, outcome: 'ambiguous', value: result, reason: 'dig-delivery-unconfirmed' };
     // Only an observed free cell proves the dig; unknown is not cleared.
@@ -294,12 +299,13 @@ function gatherBlocksLegacy(ctx: SkillContext, block: string, count: number): Sk
     }
     if (ctx.bridge.cell(target.x, target.y) !== 'blocked') break;
     const before = ctx.bridge.inventory;
-    const settle = ctx.beginEffect?.(target);
+    const commandId = nextId('dig');
+    const settle = ctx.beginEffect?.(target, { commandId });
     let evidence: Record<string, unknown>;
     let outcome: SkillResult['outcome'];
     let reason: string | undefined;
     try {
-      const result = ctx.bridge.digBlock(target.x, target.y, block);
+      const result = ctx.bridge.digBlock(target.x, target.y, block, commandId);
       const observedFree = ctx.bridge.cell(target.x, target.y) === 'free';
       const inventoryDelta = ctx.bridge.inventory - before;
       evidence = { commandId: result?.commandId, observedFree, inventoryDelta };
@@ -358,4 +364,4 @@ function finishReturn(
   return navigateTo(ctx, { x: resolved.target.x, y: resolved.target.y }, budget);
 }
 
-export const skillImplementations = { navigate_to: navigateTo, observe_ui: observeUi, send_chat: sendChatThroughBody, place_one: placeOne, wait_for_condition: waitForCondition, look_at: lookAt, explore_area: exploreArea, dig_one: digOne, collect_nearby: collectNearby, gather_blocks: gatherBlocks, return_to_place: returnToPlace } as const;
+export const skillImplementations = { place_block: worldWriteSkill, interact: worldWriteSkill, attack: worldWriteSkill, navigate_to: navigateTo, observe_ui: observeUi, send_chat: sendChatThroughBody, place_one: placeOne, wait_for_condition: waitForCondition, look_at: lookAt, explore_area: exploreArea, dig_one: digOne, collect_nearby: collectNearby, gather_blocks: gatherBlocks, return_to_place: returnToPlace } as const;
