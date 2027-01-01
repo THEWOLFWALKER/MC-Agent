@@ -8,7 +8,7 @@ import { PlayerCommission, useCommission } from './PlayerCommission';
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
 import {
-  api, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
+  api, hasPairToken, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
   type Provider, type Snapshot, type Status, type StreamState,
 } from './api';
@@ -169,6 +169,7 @@ export default function App() {
   const dedicated = inventoryMode || commissionMode || questionMode;
   const commission = useCommission(activeTab === 'overview' && commissionMode, inventoryConnected && !busy,
     inventory.view?.state === 'denied' || pairingRequired, status, capabilities, provider, config);
+  const historyOnly = commissionMode && commission.historyOnly;
   const { check: checkCommission, revoke: revokeCommission, deny: denyCommission } = commission;
   const question = useQuestion(activeTab === 'overview' && questionMode, inventoryConnected && !busy,
     status, capabilities, provider, config, inventory.view?.state === 'denied');
@@ -276,7 +277,7 @@ export default function App() {
 
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
     if (inventoryOnly.current || (managed.current && (command === 'stop' || command === 'quit'))) return;
-    if (commissionMode && !['pause', 'resume', 'stop'].includes(command)) return;
+    if (commissionMode && (historyOnly || !hasPairToken() || !['pause', 'resume', 'stop'].includes(command))) return;
     if (command === 'pause' || command === 'stop') {
       revokeQuestion();
       revokeCommission();
@@ -299,7 +300,7 @@ export default function App() {
       if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, revokeCommission, denyCommission]);
+  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -377,15 +378,16 @@ export default function App() {
     inventory={inventory} status={status} ready={inventoryConnected} conflict={!!config && !allowed}
     refresh={refresh} refreshing={refreshing} />;
   const commissionBlock = commissionMode ? tr('单次委托模式', 'One-time commission mode') : undefined;
+  const historyBlock = historyOnly ? tr('本页仅可查询委托记录', 'Read-only commission history in this tab') : undefined;
   const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : commissionBlock ?? (turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock);
   const gameInput = status?.gameInput;
   const actionReasons = {
     goal: busy ? 'A command is in flight' : writeBlock ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required' : undefined),
     revise: busy ? 'A command is in flight' : writeBlock ?? (!activeGoal ? 'No active goal to revise' : undefined),
-    pause: busy ? 'A command is in flight' : blocked ?? (status?.paused ? 'Runtime is already paused' : undefined),
-    resume: busy ? 'A command is in flight' : blocked ?? (!status?.paused && !sessionRecoverable ? 'Runtime is not paused and has no recoverable failure' : undefined),
+    pause: busy ? 'A command is in flight' : historyBlock ?? blocked ?? (status?.paused ? 'Runtime is already paused' : undefined),
+    resume: busy ? 'A command is in flight' : historyBlock ?? blocked ?? (!status?.paused && !sessionRecoverable ? 'Runtime is not paused and has no recoverable failure' : undefined),
     recover: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!sessionRecoverable ? `No recoverable failure (session: ${value(sessionState)})` : undefined),
-    stop: managed.current ? undefined : busy ? 'A command is in flight' : blocked,
+    stop: managed.current ? undefined : busy ? 'A command is in flight' : historyBlock ?? blocked,
     save: busy ? 'A command is in flight' : commissionBlock ?? blocked,
     cancel: busy ? 'A command is in flight' : commissionBlock ?? blocked ?? (!selected ? 'Select an execution first' : terminalStatuses.includes(selected.status) ? `Selected execution is already ${selected.status}` : undefined),
     message: busy ? 'A command is in flight' : writeBlock ?? (!message.trim() ? 'Message text is required' : undefined),

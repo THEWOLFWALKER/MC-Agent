@@ -11,7 +11,8 @@ it.runIf(process.platform === 'linux' && process.env.PLAYER_COMMISSION_BROWSER =
   const { chromium } = await import('@playwright/test');
   const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
   try {
-    const page = await browser.newPage({ locale: 'zh-CN', serviceWorkers: 'block' });
+    const context = await browser.newContext({ locale: 'zh-CN', serviceWorkers: 'block' });
+    const page = await context.newPage();
     page.setDefaultTimeout(6000);
     const send = vi.fn(async () => Response.json({ model: 'deepseek-v4.1-flash-1214', choices: [{ finish_reason: 'tool_calls', message: {
       role: 'assistant', tool_calls: [{ id: 'intent', type: 'function', function: { name: 'propose_dirt_gain', arguments: '{}' } }],
@@ -57,11 +58,29 @@ it.runIf(process.platform === 'linux' && process.env.PLAYER_COMMISSION_BROWSER =
       const history = panel.getByText(/协议记录显示泥土 9 → 10.*未经过独立服侧核验/);
       await history.waitFor();
       await page.reload();
-      await history.waitFor();
+      await panel.getByText(/保存的历史记录.*无法核实原连接代次.*未经过独立服侧核验/).waitFor();
+      expect(await history.count()).toBe(0);
+      await page.close();
+      const reopened = await context.newPage();
+      try {
+        reopened.setDefaultTimeout(6000);
+        await reopened.route('**/*', route => {
+          const request = route.request(), url = new URL(request.url());
+          if (url.origin !== origin) return route.abort();
+          if (request.method() === 'POST') posts.push(url.pathname);
+          return route.continue();
+        });
+        await reopened.goto(origin);
+        const record = reopened.getByRole('region', { name: '单次委托' });
+        await record.getByText(/本页仅可查询历史记录/).waitFor();
+        await record.getByText(/保存的历史记录.*无法核实原连接代次/).waitFor();
+        expect(await record.getByRole('button').count()).toBe(0);
+        expect(await record.getByRole('textbox').count()).toBe(0);
+      } finally { await reopened.close(); }
       expect(send).toHaveBeenCalledTimes(1);
       expect(posts).toEqual(['/api/v1/pair','/api/v1/player-commission/propose','/api/v1/player-commission/approve']);
       expect(f.wire.mock.calls.map(([name,p]) => [name,p.status])).toEqual([['block_dig',0],['block_dig',2]]);
       expect(f.runtime!.store.listEffects()).toHaveLength(1);
-    } finally { clearInterval(ticking); await page.close(); await server.close(); }
+    } finally { clearInterval(ticking); await context.close(); await server.close(); }
   } finally { await browser.close(); }
 }, 30000);

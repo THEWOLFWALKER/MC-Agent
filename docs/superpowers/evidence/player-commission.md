@@ -22,3 +22,11 @@
 
 - `PLAYER_COMMISSION_BROWSER=1 PLAYER_READONLY_BROWSER=1 npm run test:offline -- commission- player-readonly synthetic-provider control-service mc-live-candidate candidate-crafting candidate-model-session --minWorkers=1 --maxWorkers=2 --reporter=dot`：20 文件 369 通过，候选既有 1 项跳过。包括真实回环 HTTP 和内置网页两条浏览器测试，不含外网调用。
 - 默认 Playwright 缓存无对应浏览器，初次启动失败，未执行断言。改用本机 Chrome for Testing 138.0.7204.183，沿用仓库配置、单 worker、无重试，并关闭后台联网及非回环解析；`player-commission` 24 条、`player-readonly` 16 条通过。这里业务 HTTP 为合成路由，检查两次许可、断流、隐藏、失联、过期、错误阶段、结果丢失与刷新、中文和英文布局，不代替真实联机。
+
+## 关掉玩家页之后怎样查记录 · 2027-01-02 UTC+8
+
+原服务仍运行、浏览器仍在同一会话、配对未失效时，从设置页再次打开玩家页。没有原标签写权限的新标签仅查询，不补发委托或恢复授权；不能点击提交、批准、取消、暂停、继续或停止。`ready` 只表示没有已保存的委托，不赋予操作权。不要为了重试换库。要关停托管服务请回设置页，或在原终端中断。新浏览器、无会话或会话被拒绝时不能这样读取。若原页正在操作，关页可能触发尽力取消；查记录不排除服务端处理预览过期。
+
+即使在原标签刷新，已失去本页请求、连接与预览的关联也只展示保存的历史，不再以旧数字推断当前库存、站位或本次成功。详见[授权边界](../plans/2027-01-02-player-history.md)。
+
+`29d69bd` 隔离归档加此切片，Node 22.23.4、类型检查和网页构建通过。原程序在关闭原页后未发历史 GET；修正后另检出无权限新标签顶栏仍可触发命令，现已禁用并在提交前复核。开启 `PLAYER_COMMISSION_BROWSER=1`，配置本机测试安装和 Chrome，单 worker 运行 `npm run test:offline -- commission- player-history-browser player-setup-real-child --maxWorkers=1 --minWorkers=1`，13 文件 175 项通过。真实回环 HTTP、Cookie、浏览器、SQLite，托管和独立页均验证了关页新开、隔离会话及过期拒绝；两路各六次无页面校验值的记录 GET，唯一 POST 是原页配对。部分待定及拒绝响应在实际会话校验后替换；另一路合成委托从启动到刷新、新开标签仍只有一次配对、一次提议、一次批准。模型、游戏、历史效果均为替身，不是实测游戏结果。

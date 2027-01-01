@@ -218,9 +218,10 @@ type CommissionPost = { requestId: string; source: Record<string, unknown> } & (
 
 export const api = {
   commission: async (signal?: AbortSignal, post?: CommissionPost): Promise<unknown> => {
-    if (!csrfToken || !hasPairToken() || signal?.aborted) throw new ApiError('pair-required', 401, undefined);
+    if (signal?.aborted) throw new ApiError('pair-required', 401, undefined);
     const init: RequestInit = { signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
     if (post) {
+      if (!csrfToken || !hasPairToken()) throw new ApiError('pair-required', 401, undefined);
       if (!inventoryScope(post.source) || !uuid(post.requestId)) throw Error('invalid-context');
       const context = Object.fromEntries(inventoryFields.map(field => [field, post.source[field]]));
       const permission = post.path === 'propose' ? { question: post.question, allowDisclosure: true }
