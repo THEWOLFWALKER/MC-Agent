@@ -9,8 +9,8 @@ import { createHash } from 'node:crypto';
 
 export const pins=Object.freeze(['MCowBQYDK2VwAyEAr8LyjpWNPbdBtL+Mji/bymgd1ed50iMTk2UfWwhNrUY=',
   'MCowBQYDK2VwAyEAIRWs0KteFei3/pDKNiFStjffzawM/yzELxNAJiDcgE0=',
-  'MCowBQYDK2VwAyEAUndI+09t/vGpawnj6ZmptfCN8DpY0OVdOzjJKbrUzR4=',
-  'MCowBQYDK2VwAyEAZRhZqMnGF5MpEcZcPwFpl1dtzRxkY6FOq2FhiFnHG70=',
+  'MCowBQYDK2VwAyEAkPQ+qTQsfcyCtnaCjNtiBwPTiKD6WC+1Cy5IPMNNeuM=',
+  'MCowBQYDK2VwAyEAEGV7p8f4QvzTw9C4t5kuuXID2UEfDqqpZ3KMlGXQ+Gg=',
   'MCowBQYDK2VwAyEAFzJvk+L0lPmE6V0eqOvG99LwDTdMtyIe+e9KGUZCVsE=',
   'MCowBQYDK2VwAyEAAFuoIyZVG2jiLpFoc5SkBmwOg36jLiXUj138gJNPbos=']);
 

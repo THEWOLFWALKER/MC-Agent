@@ -53,18 +53,25 @@ export function selectFace(p, read, held) {
 
 // The body only walks one cardinal edge. The reach may turn at the stand;
 // this never authorizes a diagonal walk or an initially adjacent dig.
-export function selectApproach(p, read, held) {
+export function emptyBush(b){
+  return b?.name==='dead_bush' && b.type===132 && b.stateId===2250 && b.boundingBox==='empty'
+    && Array.isArray(b.shapes) && b.shapes.length===0;
+}
+export function selectApproach(p, read, held, verifyRear) {
   const x=Math.floor(p.x), y=p.y, z=Math.floor(p.z);
   const origin=[x,y,z];
-  const safe=(a,b)=>solid(read(a,y-1,b)) && read(a,y,b)==='air' && read(a,y+1,b)==='air'
+  const safe=(a,b,fx,fz)=>solid(read(a,y-1,b)) && read(a,y,b)==='air' && read(a,y+1,b)==='air'
     && axes.every(([dx,dz])=>[0,1].every(dy=>{
       const name=read(a+dx,y+dy,b+dz);
-      return name==='air' || solid(name);
+      // A rear cell projects to [-1.5,-.5] along the signed edge. The
+      // horizontal walk and the distinct reach project forward, never here.
+      return name==='air' || solid(name) || (name==='dead_bush' && a===x && b===z && dy===0 && dx===-fx && dz===-fz
+        && verifyRear?.(a+dx,y,b+dz)===true);
     }));
-  if(!origin.every(Number.isSafeInteger) || Math.hypot(p.x-x-.5,p.z-z-.5)>.18 || !safe(x,z))return;
+  if(!origin.every(Number.isSafeInteger) || Math.hypot(p.x-x-.5,p.z-z-.5)>.18)return;
   for(const [dx,dz] of axes){
     const stand=[x+dx,y,z+dz];
-    if(!safe(stand[0],stand[2]))continue;
+    if(!safe(x,z,dx,dz) || !safe(stand[0],stand[2]))continue;
     const face=selectFace({x:stand[0]+.5,y,z:stand[2]+.5},read,held);
     if(face && Math.abs(face.target[0]-x)+Math.abs(face.target[2]-z)===2)return {origin,stand,...face};
   }

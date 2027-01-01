@@ -6,7 +6,7 @@ import { inspect, settings } from './candidate.mjs';
 import { labBundle, pins } from './lab-bundle.mjs';
 import { createPublicKey } from 'node:crypto';
 import { monitor } from './resources.mjs';
-import { reserveJoin, selectApproach, joinReadiness, corridorPose, allowedMotion } from './face.mjs';
+import { reserveJoin, selectApproach, joinReadiness, corridorPose, allowedMotion, emptyBush } from './face.mjs';
 import { capture, settled } from './wire.mjs';
 
 const check=(ok,reason)=>{if(!ok)throw Error(reason);};
@@ -94,7 +94,15 @@ export async function agentField({root,port,log,reserve,query,permission,databas
     const inventory=bot.inventory.items();
     check(inventory.length<=1 && (!inventory.length || inventory[0].slot===36),'inventory-scope');
     const before=inventory[0]?.count??0;
-    const selection=selectApproach(origin,terrain,inventory[0]?.name);
+    let rear;
+    const verifyRear=paper===2?(x,y,z)=>{
+      const b=bot.blockAt(new Vec3(x,y,z),false);
+      if(!emptyBush(b))return false;
+      if(!rear)log({stage:'rear',xyz:[x,y,z],name:b.name,type:b.type,state:b.stateId,bounds:b.boundingBox,shapes:b.shapes});
+      rear??=[x,y,z];
+      return rear.every((n,i)=>n===[x,y,z][i]);
+    }:undefined;
+    const selection=selectApproach(origin,terrain,inventory[0]?.name,verifyRear);
     if(!selection)log({stage:'no-neighbour',origin,ground:terrain(Math.floor(origin.x),origin.y-1,Math.floor(origin.z)),before});
     check(selection,'no-neighbour');
     const {target,block,stand}=selection;
@@ -118,12 +126,13 @@ export async function agentField({root,port,log,reserve,query,permission,databas
         && bot.entity.onGround && corridorPose(position(),route) && (walking || (landed?position().distanceTo(center)<=.2:position().distanceTo(origin)<.025))
         && (clear() || walking && !bot.targetDigBlock && ['back','left','right','sprint','sneak','jump'].every(k=>!bot.getControlState(k))),'changed-session');
       check(!Object.values(bot.entities).some(e=>e.id!==bot.entity.id && e.position.distanceTo(position())<8),'interference');
+      if(rear)check(verifyRear(...rear),'rear-changed');
       const now=bot.inventory.items();
       const count=before+Number(after);
       check(count ? now.length===1 && now[0].name===block && now[0].slot===36 && now[0].count===count : !now.length,'wrong-inventory');
       if(after)check(terrain(...target)==='air' && stopped && wire.summary().complete,'no-confirmation');
       else {
-        const current=selectApproach(origin,terrain,now[0]?.name);
+        const current=selectApproach(origin,terrain,now[0]?.name,verifyRear);
         check(current?.block===block && point.equals(new Vec3(...current.target)) && current.stand.every((n,i)=>n===stand[i])
           && bot.canDigBlock(bot.blockAt(point)),'target-changed');
       }
