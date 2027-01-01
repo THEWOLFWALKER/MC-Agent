@@ -1,5 +1,20 @@
 # Agent 采集实验：受签名约束的相邻目标，Java 26.1
 
+## 结论：一次真实原地采集，前两次未派发
+
+2027-01-01 11:49:37–11:49:40，`edacdc98e422eaf9ca24a5f3f73b29668d04c25a`，原版生存、Normal、自然白天、实体 194。实验接入自行从当前站位选择同高相邻的红沙 `[3,71,-4]`。`start_skill` 请求只有 `gather_blocks, red_sand, count=1`，**不传坐标**。目标坐标在此是结果，不是启动参数。三个构建各自独立保留加入预约，只有本次进入动作预约，未重放任何已派发动作。
+
+| 证据 | 核验结果 |
+| --- | --- |
+| [客户端、签名、账本原始记录](../../../tests/spikes/mc-live/agent-20270101.ndjson) | SHA-256 `f3fecb732827908705beb1254d9044b916db328cc1bb7d56f04a98bd7cd73c46`。入场各门为真，难度包字段为 `string:normal`；动作前后各 11、10 个稳定物理 tick。 |
+| [独立服务端日志，脱敏节选](../../../tests/spikes/mc-live/agent-20270101.server.txt) | SHA-256 `47b6b47ce773968ff46a1cc49327723ecd24e75cdd53b880d8a96120839aa202`。5 组签名各与服务器位置、落地、朝向、运动、背包、维度及 tick 对齐。51457、51459、51460 均为背包首格红沙 ×2；51499、51505 均为 ×3，原地不变。方块名取自独立观察器签名，非仅从服务器日志中的时间行推导。 |
+| 入站协议 | 新实体 210 落点位于目标格、物品 62 ×1、目标状态 0、实体 194 拾取 210 ×1、槽 36 的物品 62 变为 3。历史 `wire.summary().dirt` 键在这里指匹配材料的掉落实体，不是声称掉落泥土。 |
+| 调用、结算与关停 | `execution_sbz8wrzv`、`effect_djac0l68`、`dig_mu24ncae`。先有同目标 `may-have-dispatched`，再有瞄准和唯一挖掘意图，后继确认后工具 ok、生命周期 succeeded、执行 succeeded/confirmed、效果 confirmed。无撤权或断连，正常退出，专用转发关闭。 |
+
+**证据等级边界：** 原样账本仍有 `evidenceLevel: synthetic-contract`（[存储层默认值](../../../src/persistence/store.ts#L505)）；未篡改，也未将它升格为已校准的真实适配器。现场结论依赖签名、协议和独立日志交叉核验，不靠此标签、工具返回值或离线用例。签名是独立实验观察器对服务端只读查询的证明，不是 Minecraft 自身签名；不证明未观察的外部因果关系。模型、远距离导航、持久化恢复、插件服与默认生产注册仍不在范围内。
+
+[离线重核](../../../tests/spikes/mc-live/agent-archive.test.mjs) 使用归档数据及公开验签钥，不连接服务器。`npm run test:offline -- --dir "$PWD/tests" mc-live/agent-archive.test.mjs` 核验五份签名并逐批交叉比对；篡改签名明文、缺后继、错背包日志、替换拾取人均拒绝。
+
 ## 2027-01-01 首次实测：已入服，未就绪，未采集
 
 `f66f13904f61d5a4d029df4ffda9823d6e03a998`，Node 22.23.4，单次加入授权。主控仅为自然进入白天延长空服暂停阈值，未用调时命令。独立[服务器日志](../../../tests/spikes/mc-live/agent-20270101-join.server.txt)（SHA-256 `f74aaf3b16a120b1f5a429c745fcfddf523cfd0f366f9662e79b26b49a8da6b6`）显示 11:24:43 日照 427、Normal、advance_time=true、0 玩家；11:25:33 专用身份实体 99 登录，11:25:41 断开并退服。不是连接失败。
