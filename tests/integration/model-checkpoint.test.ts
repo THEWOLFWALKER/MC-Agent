@@ -22,7 +22,7 @@ class Body extends FakeClientBridge {
       ? {...sample, inventory:987654321, fields:{...sample.fields, inventory:{...sample.fields.inventory, available:false, freshness:'unknown'}}}
       : sample;
   }
-  place(x,y) { appendFileSync(sink, x+','+y+'\\n',{flush:true}); const result=super.place(x,y); if (mode==='half-pair') process.exit(73); return mode==='ambiguous' ? {...result, ambiguous:true} : result; }
+  place(x,y,commandId) { appendFileSync(sink, x+','+y+'\\n',{flush:true}); const result=super.place(x,y,commandId); if (mode==='half-pair') process.exit(73); return mode==='ambiguous' ? {...result, ambiguous:true} : result; }
   releaseOwnedInputs() { appendFileSync(sink, 'released\\n',{flush:true}); return {released:true}; }
   async shutdown() {}
 }

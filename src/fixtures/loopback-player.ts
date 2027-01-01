@@ -204,7 +204,7 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
       return cell?.cell === 'blocked' && cell.block === block ? { ...ore } : undefined;
     },
     async digBlock(target, block, options) {
-      const commandId = randomUUID();
+      const commandId = options?.commandId ?? randomUUID();
       const refused = { accepted: false, collected: 0, items: [], commandId };
       const sample = peek();
       if (!active || !orePresent || block !== 'stone' || target.x !== ore.x || target.y !== ore.y || target.z !== ore.z
@@ -261,6 +261,13 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
     async submit(plan: MotionPlan, onDispatch?: () => void) {
       pulse?.abort();
       const response = await motionSink.submit(plan, onDispatch);
+      if (response.accepted && plan.intent.kind === 'stop' && active && !motionSink.owner) {
+        // The sink has released the keys. Publish the fixture's resulting pose through
+        // the wire observer; the stop receipt itself is not a new position sample.
+        const previous = peek().observedAt;
+        await transfer(client!, upstream!, position(pose, 'motion'));
+        await waitFor(() => !active || peek().observedAt > previous);
+      }
       if (!response.accepted || !response.dispatchedUntil) return response;
       const lease = response.dispatchedUntil;
       const result = (accepted: boolean, reason?: string) => ({ ...response, accepted, reason });
