@@ -319,30 +319,58 @@ export function validatePlayerReadonly(config: ReadonlyModelOptions): void {
   catch (error) { throw new Error(redactReadonlyFailure(error)); }
 }
 
+type CommissionFailure = 'preflight' | 'transport-unconfirmed' | 'response-invalid' | 'revoked';
+const commissionFailures = new WeakMap<object, CommissionFailure>();
+
+/** Only local wrapper identity carries a checkpoint. Never inspect a thrown value. */
+export function commissionFailure(error: unknown): CommissionFailure | undefined {
+  return typeof error === 'object' && error !== null ? commissionFailures.get(error) : undefined;
+}
+
 /** The caller must durably spend the commission before entry. No tool execution or follow-up. */
 export async function proposeDirtGain(config: ReadonlyModelOptions, question: string, authorized: () => boolean,
   signal: AbortSignal): Promise<'proposed' | 'declined'> {
+  let stage: CommissionFailure | undefined = 'preflight';
+  const checkpoint = (): CommissionFailure | undefined => {
+    if (stage === 'transport-unconfirmed' || stage === 'response-invalid') {
+      try { if (signal.aborted) return 'revoked'; } catch { return undefined; }
+    }
+    return stage;
+  };
   try {
-    if (arguments.length !== 4 || !(signal instanceof AbortSignal) || signal.aborted) throw new Error('invalid-request');
+    if (arguments.length !== 4 || !(signal instanceof AbortSignal)) throw new Error('invalid-request');
+    if (signal.aborted) { stage = 'revoked'; throw new Error('invalid-request'); }
     const deadline = performance.now() + MAX_TIMEOUT_MS;
     const { baseUrl, model } = READONLY_PROVIDER;
     const body = commissionBody(question, model, MAX_OUTPUT_TOKENS);
     if (Buffer.byteLength(JSON.stringify(body)) > 32768) throw new Error('invalid-request');
-    const transport = new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES });
+    // Only a complete bounded body reaches this callback (before UTF-8/JSON decoding).
+    const transport = new FetchTransport({ allowModelNetwork: true, maxResponseBytes: MAX_RESPONSE_BYTES,
+      onResponseBytes: () => { stage = 'response-invalid'; } });
     const runner = new ProviderRequestRunner({ timeoutMs: MAX_TIMEOUT_MS, maxRetriesPerRequest: 0 });
     const check = () => {
-      if (signal.aborted || authorized() !== true || signal.aborted || performance.now() >= deadline) throw new Error('revoked');
+      stage = undefined; // A throwing guard is not proof of either revocation or bad model output.
+      if (signal.aborted || authorized() !== true || signal.aborted || performance.now() >= deadline) {
+        stage = 'revoked';
+        throw new Error('revoked');
+      }
     };
     const raw = await runner.run(async active => {
       const key = playerCredential(config);
       check(); // credential and TLS validation may have consumed the remaining authorization
+      stage = 'transport-unconfirmed';
       return transport.post(`${baseUrl}/chat/completions`, body, { authorization: `Bearer ${key}` }, active);
     }, signal);
     syntheticEnvelope.parse(raw); // fixed model, usage consistency, exactly one assistant and no provider error
     const result = commissionDecision(raw);
     check();
     return result;
-  } catch { throw new Error('commission-provider-failed'); }
+  } catch {
+    const error = new Error('commission-provider-failed');
+    const reason = checkpoint();
+    if (reason) commissionFailures.set(error, reason);
+    throw error;
+  }
 }
 
 /** One non-replayable question. The owner of the live sample must reauthorize every POST. */

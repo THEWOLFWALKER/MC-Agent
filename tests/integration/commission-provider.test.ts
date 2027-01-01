@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { proposeDirtGain, type ReadonlyModelOptions } from '../../src/providers/model-readonly.js';
+import { commissionFailure, proposeDirtGain, type ReadonlyModelOptions } from '../../src/providers/model-readonly.js';
+import { ProviderError } from '../../src/providers/shared.js';
 
 const model = 'deepseek-v4.1-flash-1214';
 const text = '  再采集一块泥土。\n';
@@ -17,6 +18,13 @@ describe.skipIf(process.platform !== 'linux')('one text-only commission decision
   const send = vi.fn<typeof fetch>();
   let dir: string, config: ReadonlyModelOptions, controller: AbortController;
   const run = (question = text, current = () => true) => proposeDirtGain(config, question, current, controller.signal);
+  async function failure(pending: Promise<unknown>) {
+    const error: unknown = await pending.catch(e => e);
+    expect(error).toEqual(new Error('commission-provider-failed'));
+    expect(JSON.stringify(error)).toBe('{}');
+    expect(error).not.toHaveProperty('cause');
+    return error;
+  }
   beforeEach(() => {
     vi.stubGlobal('fetch', send.mockReset().mockRejectedValue(new Error('unexpected fixture request')));
     for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'NODE_USE_ENV_PROXY']) vi.stubEnv(key, undefined);
@@ -30,6 +38,45 @@ describe.skipIf(process.platform !== 'linux')('one text-only commission decision
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('recognizes only its own wrappers by identity without inspecting untrusted errors', async () => {
+    const trap = vi.fn(() => { throw Error('private'); });
+    const hostile = new Proxy({}, { get: trap, getPrototypeOf: trap });
+    const local = await failure(run(' '));
+    const denied = await failure(run(text, () => false));
+    expect(commissionFailure(denied)).toBe('revoked');
+    expect(commissionFailure(local)).toBe('preflight');
+    for (const other of [null, undefined, 'revoked', hostile, new Error('commission-provider-failed'), Object.create(local as object)]) {
+      expect(commissionFailure(other)).toBeUndefined();
+    }
+    expect(trap).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('does not infer receipt from HTTP-like errors or an incomplete body', async () => {
+    const impostor = new ProviderError('provider-invalid-response', 503);
+    send.mockRejectedValueOnce(impostor).mockResolvedValueOnce(new Response('private', { status: 503 }))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ start(c) { c.error(impostor); } })))
+      .mockResolvedValueOnce(new Response('x'.repeat(65537)));
+    for (let i = 0; i < 4; i++) expect(commissionFailure(await failure(run()))).toBe('transport-unconfirmed');
+    expect(commissionFailure(impostor)).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+  it('leaves a throwing authority check unclassified before and after transport', async () => {
+    const fail = () => { throw new ProviderError('provider-invalid-response', 503); };
+    expect(commissionFailure(await failure(run(text, fail)))).toBeUndefined();
+    send.mockResolvedValueOnce(Response.json(proposal));
+    const guard = vi.fn<() => boolean>(fail).mockReturnValueOnce(true);
+    expect(commissionFailure(await failure(run(text, guard)))).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('distinguishes complete invalid JSON, invalid envelope and strict choice rejection from lost authority', async () => {
+    send.mockResolvedValueOnce(new Response('private')).mockResolvedValueOnce(Response.json({ ...proposal, model: 'other' }))
+      .mockResolvedValueOnce(Response.json(withMessage({ reasoning_content: 'private' })));
+    for (let i = 0; i < 3; i++) expect(commissionFailure(await failure(run()))).toBe('response-invalid');
+    let live = true;
+    send.mockImplementationOnce(async () => { live = false; return Response.json(proposal); });
+    expect(commissionFailure(await failure(run(text, () => live)))).toBe('revoked');
+    expect(send).toHaveBeenCalledTimes(4);
+  });
   it('makes one unforced POST containing only fixed instructions, the verbatim question and one empty tool', async () => {
     send.mockResolvedValueOnce(Response.json(proposal));
     await expect(run()).resolves.toBe('proposed');
@@ -104,7 +151,7 @@ describe.skipIf(process.platform !== 'linux')('one text-only commission decision
     const pending = run();
     expect(send).toHaveBeenCalledTimes(1);
     controller.abort('private');
-    await expect(pending).rejects.toThrow(invalid);
+    expect(commissionFailure(await failure(pending))).toBe('revoked');
     expect(send.mock.calls[0]![1]!.signal!.aborted).toBe(true);
   });
   it('aborts a non-cooperative request at 30 seconds with no retry', async () => {

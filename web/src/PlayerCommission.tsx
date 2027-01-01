@@ -1,5 +1,5 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, commissionPreview, commissionRecord, currentPlayer, hasPairToken, inventoryProfile, inventoryScope,
+import { api, ApiError, commissionPreview, commissionReceipt, commissionRecord, currentPlayer, hasPairToken, inventoryProfile, inventoryScope,
   playerModel, type Capabilities, type CommissionPlan, type CommissionPreview, type CommissionRecord, type Config,
   type Provider, type Status } from './api';
 
@@ -76,7 +76,8 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
     clear(); show({ state: 'checking' });
     try {
       const expected = sent.current?.scope === scope ? sent.current : undefined;
-      const record = commissionRecord(await api.commission(controller.signal), expected?.requestId);
+      const phase = expected && (expected.plan ? 'approval' : 'proposal');
+      const record = commissionRecord(await api.commission(controller.signal), expected?.requestId, phase);
       if (controller.signal.aborted) return;
       const mismatch = expected && record && (expected.plan
         ? record.state === 'declined' || record.state === 'no-target' || (record.plan && expected.plan !== fingerprint(record.plan))
@@ -137,7 +138,7 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
         deadline.current = performance.now() + preview.expiresAt - now;
         show(preview); return;
       }
-      const record = commissionRecord(response, requestId);
+      const record = commissionReceipt(response, requestId);
       if (!review) {
         if (record?.state !== 'declined' && record?.state !== 'no-target') return revoke();
         show(record);
@@ -156,7 +157,8 @@ export function useCommission(visible: boolean, connected: boolean, denied: bool
   };
   const linked = !!scope && sent.current?.scope === scope && 'requestId' in view && view.requestId === sent.current.requestId
     && (view.state !== 'observed' || (!!view.plan && fingerprint(view.plan) === sent.current.plan));
-  return { view, question, consent, scope, live, interrupted, submit, revoke, check, lookup, rejected, historyOnly, linked,
+  const approvalUnconfirmed = view.state === 'unknown' && !!scope && sent.current?.scope === scope && !!sent.current.plan;
+  return { view, question, consent, scope, live, interrupted, submit, revoke, check, lookup, rejected, historyOnly, linked, approvalUnconfirmed,
     deny: useCallback(() => { invalidate(); reject(true); }, [invalidate]),
     pairedAgain: () => { invalidate(); reject(false); warn(false); },
     change: (value: string) => { if (current.current) revoke(); else { clear(); edit(value); } },
@@ -174,6 +176,15 @@ export function PlayerCommission({ entry, zh }: { entry: ReturnType<typeof useCo
   const review = state === 'preview' && plan;
   const moving = review && coords(review.from) !== coords(review.stand);
   const title = tr('单次委托', 'One-time commission');
+  const checkpoint = state === 'unknown' && view.state === 'unknown' && view.checkpoint;
+  const hint = checkpoint && {
+    preflight: tr('准备委托时未能完成本地检查。', 'The local check could not be completed while preparing the request.'),
+    'transport-unconfirmed': tr('判断意图时，网络请求的结果无法确认。', 'The network result of the intent check is unconfirmed.'),
+    'response-invalid': tr('判断意图时收到的回复未通过校验。', 'The reply to the intent check did not pass validation.'),
+    revoked: tr('撤销授权时，无法确认取消是否送达或操作是否发生。', 'During revocation, cancellation delivery and whether any action occurred could not be confirmed.'),
+    inspection: tr('检查附近方块时未得到可核实的结果。', 'Inspection of nearby blocks produced no verifiable result.'),
+    'action-unconfirmed': tr('批准后的操作结果无法确认。', 'The outcome after approval is unconfirmed.'),
+  }[checkpoint];
   const label = {
     checking: tr('正在查询委托记录…', 'Checking the commission record…'),
     ready: historyOnly ? tr('暂无委托记录。', 'No saved commission record.') : tr('目标：背包里再多 1 块泥土。模型只判断意图，游戏操作需另行确认。', 'Goal: gain 1 more dirt. The model only checks intent. Game actions require separate approval.'),
@@ -195,6 +206,9 @@ export function PlayerCommission({ entry, zh }: { entry: ReturnType<typeof useCo
     {scope && historyOnly && <p className="notice">{tr('本页仅可查询历史记录，没有操作权限。查询不会重发委托或恢复授权。', 'Read-only history. This tab has no action permission. Checking the record will not resend the request or restore permission.')}</p>}
     {scope && !linked && ['pending', 'declined', 'no-target', 'unknown'].includes(state) && 'requestId' in view && <p className="muted">{tr('保存的历史记录，无法核实原连接代次。','Saved history. The original connection is unconfirmed.')}</p>}
     <p role="status">{label}</p>
+    {(hint || entry.approvalUnconfirmed) && <p className="notice">{hint}{entry.approvalUnconfirmed || checkpoint === 'action-unconfirmed' || checkpoint === 'revoked'
+      ? tr('请人工核实现场，不能只凭当前背包判断成功。', ' Check the site manually. Current inventory alone cannot prove success.')
+      : tr('请保留此页，仅查询记录。', ' Keep this page open and only check the record.')}</p>}
     {entry.interrupted && <p className="notice">{tr('取消是否送达未确认。服务可能继续到中断或超时，已发送的内容和操作无法撤回。', 'Cancellation delivery unconfirmed. Work may continue until interrupted or expired. You cannot undo data or actions already sent.')}</p>}
     {!historyOnly && (state === 'ready' || review || state === 'proposing') && <div className="compose-area composer">
       <textarea aria-label={tr('委托内容', 'Request')} rows={2} autoComplete="off" spellCheck={false} value={question}

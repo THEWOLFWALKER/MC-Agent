@@ -8,7 +8,7 @@ import { currentBodyObservation, observationSupport } from '../motor/contracts.j
 import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import type { RuntimeAssembly } from '../execution/factory.js';
 import { commissionLedger, type CommissionPlan } from '../persistence/player-commission.js';
-import { proposeDirtGain, type ReadonlyModelOptions } from '../providers/model-readonly.js';
+import { commissionFailure, proposeDirtGain, type ReadonlyModelOptions } from '../providers/model-readonly.js';
 import { commissionIsolated } from './commission-admission.js';
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i).toLowerCase();
@@ -96,6 +96,10 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
   let active: Attempt | undefined;
   let closed = false;
   const canceledByPair = new WeakMap<Session, Set<string>>(); // A cancel may overtake a proposal sent by the same tab.
+  type Checkpoint = NonNullable<ReturnType<typeof commissionFailure>> | 'inspection' | 'action-unconfirmed';
+  // One short-lived hint for the current service only. Never recover authority
+  // from it or persist exceptions, model data or credentials in the ledger.
+  let hint: { id: string; checkpoint: Checkpoint } | undefined;
   function end(a: Attempt, uncertain: boolean) {
     if (active !== a) return;
     active = undefined;
@@ -104,7 +108,10 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     a.controller.abort();
     try { port.revoke(); } finally {
       if (uncertain) {
-        try { ledger.finish(a.id, 'unknown'); } catch { /* an orphaned spend is permanently non-retryable */ }
+        try {
+          ledger.finish(a.id, 'unknown');
+          hint = { id: a.id, checkpoint: a.phase === 'action' ? 'action-unconfirmed' : 'revoked' };
+        } catch { /* an orphaned spend is permanently non-retryable */ }
       }
     }
   }
@@ -124,12 +131,13 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     && a.generation === control.abortSignal && running() && ledger.owns()
     && now() < Math.min(a.expires, a.session.expiresAt) && performance.now() < a.cutoff;
   const ready = () => runtime.observationAvailable() && minecraftReady(bridge);
-  function status() {
+  function status(readOnly = false) {
     if (active && !valid(active)) active.revoke();
     const { state, plan, requestId } = ledger.read();
     const transient = state === 'spent' || state === 'prepared' || state === 'model';
     return { state: transient ? (active && active.id === requestId ? 'pending' : 'unknown') : state,
-      ...(requestId ? { requestId } : {}), ...(plan ? { plan } : {}) };
+      ...(requestId ? { requestId } : {}), ...(plan ? { plan } : {}),
+      ...(readOnly && state === 'unknown' && hint && hint.id === requestId ? { checkpoint: hint.checkpoint } : {}) };
   }
   app.addHook('preClose', async () => { closed = true; active?.revoke(); });
   const common = { bodyLimit: 16 * 1024,
@@ -139,7 +147,7 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     const session = access(req, false);
     if (!session || now() >= session.expiresAt || req.url.includes('?')) return fail(reply, 403);
     if (!isolated()) return fail(reply, 503);
-    return status();
+    return status(true);
   });
   for (const op of ['propose','approve','cancel'] as const) app.post(`${root}/${op}`, common, async (req, reply) => {
     const session = access(req, true);
@@ -178,12 +186,18 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
     const current = () => !req.raw.aborted && !reply.raw.destroyed && access(req, true) === session && valid(a);
     req.raw.once('aborted', a.revoke);
     reply.raw.once('close', a.revoke);
+    let stage: 'model' | 'inspection' | undefined;
     try {
       if (!current()) throw Error();
       if (op === 'propose' && 'question' in input.data && typeof input.data.question === 'string') {
+        stage = 'model';
         const decision = await proposeDirtGain(config, input.data.question, current, a.controller.signal);
-        if (!current() || !ready()) throw Error();
+        stage = undefined;
+        if (!current()) throw Error();
+        stage = 'inspection';
+        if (!ready()) throw Error();
         const plan = decision === 'proposed' ? port.preview() : undefined;
+        stage = undefined;
         if (!current()) throw Error();
         if (!plan) {
           ledger.finish(id, decision === 'declined' ? 'declined' : 'no-target');
@@ -214,8 +228,21 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
         end(a, false);
       }
       return status();
-    } catch {
-      a.revoke();
+    } catch (error) {
+      const first = active === a;
+      a.revoke(); // Revocation and durable failure always precede optional diagnostics.
+      if (first && hint?.id === id && stage) {
+        hint = undefined;
+        if (stage === 'inspection') hint = { id, checkpoint: 'inspection' };
+        else {
+          try {
+            const reason = commissionFailure(error);
+            if (reason === 'preflight' || reason === 'transport-unconfirmed' || reason === 'response-invalid' || reason === 'revoked') {
+              hint = { id, checkpoint: reason };
+            }
+          } catch { /* An unclassified error stays unknown. */ }
+        }
+      }
       return fail(reply, 503);
     } finally {
       req.raw.off('aborted', a.revoke);

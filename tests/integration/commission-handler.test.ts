@@ -6,8 +6,8 @@ import type { RuntimeAssembly } from '../../src/execution/factory.js';
 import { registerPlayerCommission } from '../../src/server/player-commission.js';
 
 // Offline fault injection only. These rows can test correlation, not prove gameplay.
-const mocks = vi.hoisted(() => ({ decide: vi.fn(), ledger: vi.fn() }));
-vi.mock('../../src/providers/model-readonly.js', () => ({ proposeDirtGain: mocks.decide }));
+const mocks = vi.hoisted(() => ({ decide: vi.fn(), ledger: vi.fn(), reason: vi.fn() }));
+vi.mock('../../src/providers/model-readonly.js', () => ({ proposeDirtGain: mocks.decide, commissionFailure: mocks.reason }));
 vi.mock('../../src/persistence/player-commission.js', () => ({ commissionLedger: mocks.ledger }));
 vi.mock('../../src/server/commission-admission.js', () => ({ commissionIsolated: () => true }));
 vi.mock('../../src/adapters/minecraft/candidate.js', () => ({ minecraftReady: () => true, minecraftInventory:()=>[{item:'dirt',count:10},{item:'stone',count:80}], minecraftBinding:()=>({id:'generation'}) }));
@@ -51,9 +51,42 @@ function fixture() {
   const propose=()=>post('propose',{question:'  再收一块泥土  ',allowDisclosure:true});
   const approve=(previewId:string)=>post('approve',{previewId,allowAction:true});
   const read=async()=> (await app.inject({method:'GET',url})).json();
-  return {available,latest,pair:()=>session={...session},advance:(ms:number)=>now+=ms,requestId,propose,approve,post,read,row,ledger,port,generation,invoke,getEffect,effect,effects,invocation,response};
+  return {available,latest,pair:()=>session={...session},rotate:()=>Reflect.set(runtime.control,'abortSignal',new AbortController().signal),advance:(ms:number)=>now+=ms,requestId,propose,approve,post,read,row,ledger,port,generation,invoke,getEffect,effect,effects,invocation,response};
 }
 
+it.each(['pair','rotate'] as const)('does not label lost %s authority as inspection of nearby blocks',async change=>{
+  const f=fixture();const preview=vi.spyOn(f.port,'preview');
+  mocks.decide.mockImplementation(async()=>{f[change]();return 'proposed'});await f.propose();
+  expect((await f.read()).checkpoint).toBe('revoked');expect(preview).not.toHaveBeenCalled();
+});
+
+it.each(['preflight','transport-unconfirmed','response-invalid','revoked'])('shows only a bounded %s checkpoint for this failed proposal on GET',async checkpoint=>{
+  const f=fixture();mocks.reason.mockReturnValue(checkpoint);mocks.decide.mockRejectedValue(Error('PRIVATE'));
+  const response=await f.propose();expect(response.statusCode).toBe(503);
+  expect(response.body).not.toMatch(/PRIVATE|checkpoint/);
+  expect(await f.read()).toEqual({state:'unknown',requestId:f.requestId,checkpoint});
+  expect(f.row).not.toHaveProperty('checkpoint');await f.propose();expect(mocks.decide).toHaveBeenCalledTimes(1);
+  f.row.requestId=randomUUID();expect(await f.read()).not.toHaveProperty('checkpoint');
+});
+it('omits untrusted reasons and never relies on classification for revocation',async()=>{
+  for(const value of ['PRIVATE',()=>{throw Error('PRIVATE');}]){
+    const f=fixture();mocks.decide.mockRejectedValue(Error('PRIVATE'));
+    if(typeof value==='string')mocks.reason.mockReturnValue(value);else mocks.reason.mockImplementation(value);
+    await f.propose();expect(f.port.revoke).toHaveBeenCalledOnce();expect(await f.read()).toEqual({state:'unknown',requestId:f.requestId});
+  }
+});
+it('separates local inspection from an approval whose result is unknown',async()=>{
+  const a=fixture();a.port.preview=()=>{throw Error('PRIVATE')};await a.propose();
+  expect(await a.read()).toEqual({state:'unknown',requestId:a.requestId,checkpoint:'inspection'});
+  const b=fixture();const {previewId}= (await b.propose()).json();b.port.run.mockRejectedValueOnce(Error('PRIVATE'));
+  await b.approve(previewId);expect(await b.read()).toEqual({state:'unknown',requestId:b.requestId,plan:b.row.plan,checkpoint:'action-unconfirmed'});
+  expect(b.invoke).not.toHaveBeenCalled();await b.approve(previewId);expect(b.port.run).toHaveBeenCalledOnce();
+});
+it('retains revocation over late provider errors and suppresses orphan hints',async()=>{
+  const f=fixture();mocks.reason.mockReturnValue('response-invalid');
+  mocks.decide.mockImplementation(async()=>{f.generation.abort();throw Error('PRIVATE')});await f.propose();
+  expect((await f.read()).checkpoint).toBe('revoked');f.row.state='model';expect(await f.read()).not.toHaveProperty('checkpoint');
+});
 it('spends each authority before the next capability and only reports this exact durable gain',async()=>{
   const f=fixture();const preview=(await f.propose()).json();expect(preview.state).toBe('preview');
   expect(mocks.decide.mock.calls[0][1]).toBe('  再收一块泥土  ');

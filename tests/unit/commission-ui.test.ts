@@ -5,6 +5,55 @@ const requestId = '0a6945ab-caad-4293-b8c9-57416a11864a';
 const plan = { from: { x: 0, y: 1, z: 2 }, stand: { x: 1, y: 1, z: 2 }, target: { x: 2, y: 1, z: 2 }, block: 'grass_block', dirtBefore: 8 };
 const preview = { state: 'preview', plan, requestId, previewId: '801f865c-a614-4ec3-954f-e7de5108e496', expiresAt: 160000 };
 
+const proposalChecks = ['preflight', 'transport-unconfirmed', 'response-invalid', 'inspection'];
+const unknown = { state: 'unknown', requestId };
+test('bound GET diagnostics must match the phase actually submitted by this tab', () => {
+  for (const checkpoint of [...proposalChecks, 'revoked']) {
+    const record = { ...unknown, checkpoint };
+    expect(client.commissionRecord(record, requestId, 'proposal')).toEqual(record);
+    expect(client.commissionRecord(record, requestId, 'approval')).toBeUndefined();
+  }
+  const action = { ...unknown, checkpoint: 'action-unconfirmed', plan };
+  expect(client.commissionRecord(action, requestId, 'proposal')).toBeUndefined();
+  expect(client.commissionRecord(action, requestId, 'approval')).toEqual(action);
+  const revoked = { ...unknown, checkpoint: 'revoked', plan };
+  expect(client.commissionRecord(revoked, requestId, 'proposal')).toEqual(revoked);
+  expect(client.commissionRecord(unknown, requestId, 'approval')).toEqual(unknown);
+});
+test('only GET unknown accepts a bounded checkpoint and the right plan shape', () => {
+  for (const checkpoint of [...proposalChecks, 'revoked', 'action-unconfirmed']) {
+    for (const withPlan of [false, true]) {
+      const raw = { ...unknown, checkpoint, ...(withPlan && { plan }) };
+      const allowed = checkpoint === 'revoked' || withPlan === (checkpoint === 'action-unconfirmed');
+      expect(client.commissionRecord(raw, requestId)).toEqual(allowed ? raw : undefined);
+      expect(client.commissionRecord(raw, preview.previewId)).toBeUndefined();
+      expect(client.commissionReceipt(raw, requestId)).toBeUndefined();
+      expect(client.commissionPreview({ ...preview, checkpoint }, requestId, 100000)).toBeUndefined();
+    }
+  }
+  for (const old of [unknown, { ...unknown, plan }]) {
+    expect(client.commissionRecord(old)).toEqual(old);
+    expect(client.commissionReceipt(old, requestId)).toEqual(old);
+  }
+});
+
+test('rejects arbitrary diagnostics, extra keys, non-unknown states and malformed plans', () => {
+  for (const checkpoint of ['http-nonok', 'SECRET', 'constructor', {}, null, undefined, ['revoked']]) {
+    expect(client.commissionRecord({ ...unknown, checkpoint })).toBeUndefined();
+  }
+  for (const fields of [{ detail: 'SECRET' }, { plan: { ...plan, raw: 'SECRET' } }, { plan: null },
+    ...['ready','pending','observed','no-target','declined','unavailable'].map(state => ({ state }))]) {
+    expect(client.commissionRecord({ ...unknown, checkpoint:'revoked', ...fields })).toBeUndefined();
+  }
+});
+
+test('a historical diagnostic is never a review or approval response', () => {
+  const raw = { ...unknown, checkpoint: 'action-unconfirmed', plan };
+  expect(client.commissionRecord(raw)).toEqual(raw);
+  expect(client.commissionPreview(raw, requestId, 100000)).toBeUndefined();
+  expect(client.commissionReceipt({ ...raw, state: 'observed' }, requestId)).toBeUndefined();
+});
+
 test('only a valid fresh propose response grants a review for its exact request', () => {
   expect(client.commissionPreview).toBeTypeOf('function');
   expect(client.commissionPreview(preview, requestId, 100000)).toEqual(preview);

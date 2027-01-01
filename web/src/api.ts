@@ -177,7 +177,8 @@ export function playerAnswer(value: unknown): PlayerAnswer | undefined {
 type Cell = { x: number; y: number; z: number };
 export type CommissionPlan = { block: 'dirt' | 'grass_block'; target: Cell; from: Cell; stand: Cell; dirtBefore: number };
 export type CommissionPreview = { state: 'preview'; requestId: string; previewId: string; expiresAt: number; plan: CommissionPlan };
-export type CommissionRecord = { state: 'ready' | 'pending' | 'declined' | 'no-target' | 'unknown' | 'observed' | 'unavailable'; requestId?: string; plan?: CommissionPlan };
+const checkpoints = ['preflight', 'transport-unconfirmed', 'response-invalid', 'revoked', 'inspection', 'action-unconfirmed'] as const;
+export type CommissionRecord = { state: 'ready' | 'pending' | 'declined' | 'no-target' | 'unknown' | 'observed' | 'unavailable'; requestId?: string; plan?: CommissionPlan; checkpoint?: typeof checkpoints[number] };
 
 const uuid = (id: unknown) => typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id);
 const exact = (value: unknown, keys: string[]) => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -204,7 +205,21 @@ export function commissionPreview(raw: unknown, requestId: string, now: number):
     && p.expiresAt > now && p.expiresAt <= now + 60000 && commissionPlan(p.plan)) return p;
 }
 
-export function commissionRecord(raw: unknown, expected?: string): CommissionRecord | undefined {
+export function commissionRecord(raw: unknown, expected?: string, phase?: 'proposal' | 'approval'): CommissionRecord | undefined {
+  const r = raw as CommissionRecord;
+  if (r?.state !== 'unknown' || !Object.hasOwn(r, 'checkpoint')) return commissionReceipt(raw, expected);
+  if (!uuid(r.requestId) || (expected && expected !== r.requestId) || !r.checkpoint || !checkpoints.includes(r.checkpoint)) return;
+  // Revocation may retain a preview plan even when no approval was submitted.
+  if (phase === 'proposal' && r.checkpoint === 'action-unconfirmed') return;
+  if (phase === 'approval' && r.checkpoint !== 'action-unconfirmed' && !(r.checkpoint === 'revoked' && r.plan)) return;
+  if (Object.hasOwn(r, 'plan')) {
+    if (r.checkpoint !== 'action-unconfirmed' && r.checkpoint !== 'revoked') return;
+    if (exact(r, ['state', 'requestId', 'plan', 'checkpoint']) && r.plan && commissionPlan(r.plan)) return r;
+  } else if (r.checkpoint !== 'action-unconfirmed' && exact(r, ['state', 'requestId', 'checkpoint'])) return r;
+}
+
+// A POST response cannot convey GET-only diagnostic information.
+export function commissionReceipt(raw: unknown, expected?: string): CommissionRecord | undefined {
   const r = raw as CommissionRecord;
   if (!expected && (r?.state === 'ready' || r?.state === 'unavailable') && exact(r, ['state'])) return r;
   if (!uuid(r?.requestId) || (expected && expected !== r.requestId)) return;
