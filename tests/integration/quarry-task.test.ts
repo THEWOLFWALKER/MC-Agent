@@ -19,20 +19,16 @@ const call = (id: string, name: string, args: object) => ({ choices: [{ message:
 const finish = (content: string) => ({ choices: [{ message: { content }, finish_reason: 'stop' }] });
 type ToolFeedback = { ok?: boolean; error?: string; result?: { outcome?: string; payload?: { x: number; y: number; z: number }; verificationStatus?: string } };
 
-// The simulated adapter couples breaking and pickup in one method. Override only
-// that fixture port so the real skill gets a successful break and no collected item.
+// Keep the simulator's command-bound receipt and successor tick, but report
+// no pickup in both the receipt and the sampled inventory.
 class NoPickupAdapter extends SimulatedBodyAdapter {
-  constructor(body: SimulatedBody, private readonly fixtureWorld: SparseVoxelWorld, clock: ManualClock) {
-    super(body, fixtureWorld, clock, { tickMs: 20, observationRadius: 16 });
+  constructor(body: SimulatedBody, world: SparseVoxelWorld, clock: ManualClock) {
+    super(body, world, clock, { tickMs: 20, observationRadius: 16, inventoryPerDig: 0 });
   }
 
-  override async digBlock(...[pos, block, options]: Parameters<SimulatedBodyAdapter['digBlock']>) {
-    const cell = this.fixtureWorld.get(pos);
-    if (cell.cell !== 'blocked' || cell.block !== block) throw new Error('fixture expected a matching blocked dig target');
-    options?.beforeDispatch?.();
-    this.fixtureWorld.setAir(pos);
-    this.advance(1); // A real successor tick, with no inventory gain.
-    return { accepted: true, collected: 0, items: [], commandId: 'fixture-dig-without-pickup' };
+  override async digBlock(...args: Parameters<SimulatedBodyAdapter['digBlock']>) {
+    const receipt = await super.digBlock(...args);
+    return { ...receipt, collected: 0, items: [] };
   }
 }
 
