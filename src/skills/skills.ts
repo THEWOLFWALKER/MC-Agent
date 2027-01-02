@@ -1,5 +1,6 @@
 import { craftInventorySkill } from './inventory-craft.js';
 import { nextId } from '../contracts/index.js';
+import { bodyContextKey } from '../contracts/context.js';
 import { chatDeliveryEvidence, type ClientBridgeCapabilities } from '../bridge/capabilities.js';
 import type { Lease, Progress } from '../execution/runtime.js';
 import { getAttachedBodyAdapter } from '../motor/contracts.js';
@@ -83,6 +84,23 @@ export function observeUi(ctx: SkillContext): SkillResult {
   if (canceled(ctx)) return { ok: false, outcome: 'canceled' };
   ctx.report({ stage: 'dispatch', completed: 0, total: 1 });
   const snapshot = ctx.bridge.snapshot();
+  // Only the local simulator observes UI mode. The candidate's required
+  // snapshot.ui value is a placeholder, not evidence of a visible screen.
+  const ui = snapshot.fields?.ui;
+  const adapter = getAttachedBodyAdapter(ctx.bridge);
+  // FakeClientBridge timestamps fields in sequence units, not wall time.
+  const sequence = Number(snapshot.revision);
+  if ((adapter && (adapter.source !== 'simulated' && adapter.source !== 'legacy-simulated'
+      || bodyContextKey(adapter.context) !== bodyContextKey(ctx.bridge.context)))
+    || snapshot.source !== 'simulated' || snapshot.freshness !== 'current' || snapshot.gap
+    || bodyContextKey(snapshot.context) !== bodyContextKey(ctx.bridge.context)
+    || ui?.available !== true || ui.freshness !== 'current' || ui.source !== 'simulated'
+    || !Number.isSafeInteger(sequence) || sequence < 0 || String(sequence) !== snapshot.revision
+    || !Number.isFinite(ui.observedAt) || ui.observedAt < 0 || ui.observedAt > sequence
+    || ui.expiresAt === undefined || !Number.isFinite(ui.expiresAt) || sequence >= ui.expiresAt
+    || !['gameplay', 'chat', 'inventory'].includes(snapshot.ui)) {
+    return { ok: false, outcome: 'failed', reason: 'ui-observation-unavailable' };
+  }
   ctx.report({ stage: 'verify', completed: 1, total: 1 });
   return { ok: true, outcome: 'confirmed', value: snapshot };
 }
