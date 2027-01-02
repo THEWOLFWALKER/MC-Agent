@@ -746,7 +746,10 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
     ...clientOffline,
   };
   const commission = commissionConfig ? await createCommissionRuntime(db, requireCandidateSettings(profileConfig), options.initPlayerCommission === true, fixed ? 'fixed' : undefined) : undefined;
-  const runtime = commission ? commission.runtime : options.loopbackPlayer ? createLoopbackPlayer(db, { disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect }).runtime
+  const runtime = commission ? commission.runtime : options.loopbackPlayer ? createLoopbackPlayer(db, {
+    disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect,
+    pairedReturn: pairing === true && cliBearer === undefined && options.allowedOrigin === undefined,
+  }).runtime
     : profile === minecraftProfile ? await createMinecraftRuntime(runtimeOptions, () => connectMinecraft(requireCandidateSettings(profileConfig), undefined, bag ? true : undefined))
     : createRuntime(runtimeOptions);
   let server: ReturnType<typeof createControlServer> | undefined;

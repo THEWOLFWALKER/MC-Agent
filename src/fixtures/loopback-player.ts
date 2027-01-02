@@ -98,7 +98,7 @@ async function compareTransfer(from: Socket, to: Socket, wire: Buffer, signal?: 
 }
 
 /** Local regression device. Neither peer runs Minecraft; all input goes to FakeHelperTransport. */
-export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: number; autoReconnect?: boolean } = {}) {
+export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: number; autoReconnect?: boolean; pairedReturn?: boolean } = {}) {
   const bridge = new FakeClientBridge(12, { context: { serverProfileId: 'loopback-player', accountId: 'fixture' } });
   const clock = new SystemClock();
   const candidate = registerTargetLifecycleCandidate(new AdapterRegistry());
@@ -174,6 +174,7 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
   });
 
   const transport = new FakeHelperTransport(request => {
+    if (request.command === 'heartbeat') return { requestId: request.requestId, ok: active && !closing, result: { alive: active && !closing } };
     if (request.command === 'bindWindow') return { requestId: request.requestId, ok: true, result: { bound: true, pid: 1, hwnd: 'fixture' } };
     if (request.command === 'getWindowState') return { requestId: request.requestId, ok: true, result: { exists: active, focused: active, visible: active, pid: 1, hwnd: 'fixture' } };
     if (request.command === 'moveRelative') pose.yaw += Number(request.dx);
@@ -190,7 +191,22 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
     const binding = producer.bind(projection);
     return producer.sample(binding, { ...projection.peek(), source: 'simulated' });
   };
-  const motionSink = createWindowsMotionSink({ driver: helper, clock, peek, authority: () => service.status().control,
+  // The fake helper has the real driver's watchdog. Confirm the link inside the
+  // serialized pre-dispatch check, not before queue admission or on stop/release.
+  const motionDriver = {
+    async getWindowState() {
+      const { connectionEpoch, bodyEpoch } = bridge.context;
+      const current = () => active && !closing && helper.state().epoch === connectionEpoch
+        && bridge.context.connectionEpoch === connectionEpoch && bridge.context.bodyEpoch === bodyEpoch;
+      if (!current()) throw new Error('fixture-link-closed');
+      const confirmation = await helper.heartbeat() as { alive?: boolean } | undefined;
+      if (confirmation?.alive !== true || !current()) throw new Error('fixture-link-closed');
+      return helper.getWindowState();
+    },
+    setHeldInputs: helper.setHeldInputs.bind(helper), moveRelative: helper.moveRelative.bind(helper),
+    releaseOwnedInputs: helper.releaseOwnedInputs.bind(helper),
+  };
+  const motionSink = createWindowsMotionSink({ driver: motionDriver, clock, peek, authority: () => service.status().control,
     calibration: { forward: '87', backward: '83', left: '65', right: '68', mouseCountsPerDegree: 1, maxTurnCounts: 180 } });
   const body: BodyAdapter = {
     get context() { return bridge.context; },
@@ -444,12 +460,29 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
     };
   }
 
+  let mark: { placeId: string; connection: string; body: string; spent: boolean } | undefined;
   const provider: ModelProvider = {
     async complete(messages) {
       if (messages.at(-1)?.role === 'tool') return { stopReason: 'end_turn' };
       const message = messages.at(-1)?.content;
       const scheduled = typeof message === 'string' && message.startsWith('Scheduler wake:');
       const command = scheduled ? runtime.store.listGoalsScoped(runtime.runtimeScopeKey(), 'active')[0]?.spec?.text : message;
+      if (!scheduled && options.pairedReturn && db === ':memory:' && !options.autoReconnect && active && !closing
+        && (command === 'mark here' || command === 'return here') && runtime.store.countGoals(runtime.runtimeScopeKey()) === 0) {
+        const { connectionEpoch: connection, bodyEpoch: body } = bridge.context;
+        if (command === 'mark here' && !mark) {
+          mark = { placeId: randomUUID(), connection, body, spent: false };
+          return { stopReason: 'tool_calls', toolCalls: [{ id: randomUUID(), name: 'remember_place',
+            arguments: JSON.stringify({ placeId: mark.placeId, payload: {} }) }] };
+        }
+        if (command === 'return here' && mark && !mark.spent && connection === mark.connection && body === mark.body) {
+          const [saved] = runtime.control.places();
+          if (!saved || saved.placeId !== mark.placeId || saved.status !== 'known' || !saved.fresh) return { stopReason: 'end_turn' };
+          mark.spent = true;
+          return { stopReason: 'tool_calls', toolCalls: [{ id: randomUUID(), name: 'start_skill',
+            arguments: JSON.stringify({ skill: 'return_to_place', placeId: mark.placeId }) }] };
+        }
+      }
       if (!scheduled && command === 'gather stone') {
         // Give this one scripted call a join key, never inferred from execution order.
         const id = randomUUID();
