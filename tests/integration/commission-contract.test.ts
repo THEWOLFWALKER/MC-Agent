@@ -20,14 +20,17 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
-async function fixture() {
+// Preserve a recognizable privacy marker without appending a second intent.
+const singleRequest = '  pLeAsE GaThEr OnE MoRe DiRt BlOcK.  ';
+const privateQuestion = '  commission-private-question  ';
+async function fixture(question = singleRequest) {
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(Error('network-forbidden')));
   const { runtime, write } = await open();
   const context = { ...runtime.bridge.context };
   const ledger = commissionLedger(runtime.store, runtime.ownership!, context);
   ledger.initialize();
   const requestId = randomUUID();
-  const proposal = { requestId, context, question: '  commission-private-question  ', allowDisclosure: true };
+  const proposal = { requestId, context, question, allowDisclosure: true };
   let now = Date.now();
   const session = { expiresAt: now + 180_000 };
   const other = { ...session };
@@ -59,6 +62,7 @@ async function fixture() {
       const response = await post('propose', proposal);
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({ state: 'preview', requestId, plan, previewId: expect.any(String) });
+      expect(response.body).not.toMatch(/please gather one more dirt block/i);
       return { context, requestId, previewId: response.json().previewId as string, allowAction: true };
     };
     return { get, post, preview };
@@ -258,8 +262,22 @@ it.each(['cancel', 'elapsed', 'lost-response'])('keeps a spent action spent on %
   expect((await f.get('second')).json().state).toBe('unknown');
 });
 
+it('declines the private placeholder even when the model proposes, without leaking it or refunding the ticket', async () => {
+  const f = await fixture(privateQuestion);
+  const response = await f.post('propose', f.proposal);
+  expect(response.json()).toEqual({ state: 'declined', requestId: f.requestId });
+  await replay({ ...f, proposal: { ...f.proposal, question: singleRequest } },
+    { context: f.context, allowAction: true, previewId: randomUUID() });
+  const history = await f.get('second');
+  expect(history.json().state).toBe('declined');
+  expect(committed(f).state).toBe('declined');
+  expect(response.body + history.body + JSON.stringify(committed(f))).not.toContain(privateQuestion.trim());
+  expect(f.model).toHaveBeenCalledOnce(); expect(f.model.mock.calls[0][1]).toBe(privateQuestion);
+  expect(f.entered).not.toHaveBeenCalled(); expect(f.invoke).not.toHaveBeenCalled(); expect(f.write).not.toHaveBeenCalled();
+});
+
 it('never reopens a lost model window and never discloses the error or question through history', async () => {
-  const f = await fixture();
+  const f = await fixture(privateQuestion);
   f.model.mockRejectedValueOnce(Error(`private-model-error:${f.proposal.question}`));
   const response = await f.post('propose', f.proposal);
   expect(response.json().state).toBe('unknown');

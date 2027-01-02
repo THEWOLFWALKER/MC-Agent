@@ -254,14 +254,14 @@ export function PlayerCommission({ entry, zh }: { entry: ReturnType<typeof useCo
   }[checkpoint];
   const label = {
     checking: tr('正在查询委托记录…', 'Checking the commission record…'),
-    ready: historyOnly ? tr('暂无委托记录。', 'No saved commission record.') : fixed ? tr('目标：背包里再多 1 块泥土。', 'Goal: gain 1 more dirt.') : tr('目标：背包里再多 1 块泥土。模型只判断意图，游戏操作需另行确认。', 'Goal: gain 1 more dirt. The model only checks intent. Game actions require separate approval.'),
+    ready: historyOnly ? tr('暂无委托记录。', 'No saved commission record.') : fixed ? tr('目标：背包里再多 1 块泥土。', 'Goal: gain 1 more dirt.') : tr('请只写一个要求：再采集 1 块泥土。模型和本地检查都通过后才能预览，游戏操作需另行确认。', 'Make just one request: collect 1 more dirt block. Both the model and local checks must agree before preview. Game actions require separate approval.'),
     proposing: fixed ? tr('正在检查附近方块，尚未授权采集…', 'Checking nearby blocks. Digging is not authorized…') : tr('正在判断意图并检查附近方块…', 'Checking intent and nearby blocks…'),
     preview: tr('请核对本次操作', 'Review this action'),
     acting: tr('正在尝试采集，结果未确认。', 'Attempting collection. Outcome unconfirmed.'),
     pending: tr('委托尚未结束。只能查询，不能再次授权。', 'Commission pending. Check the record without issuing another request.'),
     unavailable: tr('委托不可用，请检查配对、模式与连接。', 'Commission unavailable. Check pairing, mode and connection.'),
     unknown: tr('结果未确认。请查询委托记录，不要重复发送。', 'Outcome unconfirmed. Check the record instead of sending again.'),
-    declined: tr('模型未接受委托，未执行游戏操作。本次机会已用完。', 'Model declined. No game action. This attempt is spent.'),
+    declined: tr('未能确认你的要求只是再采集 1 块泥土。未执行游戏操作，本次机会已用完。', 'We could not confirm a request to collect just 1 more dirt block. No game action was taken. This attempt is spent.'),
     'no-target': tr('没有安全的目标，未执行游戏操作。本次机会已用完。', 'No safe target. No game action. This attempt is spent.'),
     observed: linked ? tr(`协议记录显示泥土 ${plan && plan.dirtBefore} → ${plan && plan.dirtBefore + 1}，已回到原位。未经过独立服侧核验。`,
       `Protocol record: dirt ${plan && plan.dirtBefore} → ${plan && plan.dirtBefore + 1}, back at the start. Not independently verified on the server.`)

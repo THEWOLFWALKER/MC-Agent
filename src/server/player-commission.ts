@@ -10,6 +10,7 @@ import type { RuntimeAssembly } from '../execution/factory.js';
 import { commissionLedger, type CommissionPlan } from '../persistence/player-commission.js';
 import { commissionFailure, proposeDirtGain } from '../providers/model-readonly.js';
 import { commissionIsolated, consumeFixedPermit, type CommissionOption } from './commission-admission.js';
+import { singleDirtRequest } from './commission-intent.js';
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i).toLowerCase();
 const string = z.string().min(1);
@@ -239,6 +240,12 @@ export function registerPlayerCommission(app: FastifyInstance, runtime: RuntimeA
         if (!current()) throw Error();
         stage = 'inspection';
         if (!track(ready)) throw Error();
+        // This can only narrow a proposal. A mismatch spends the same ticket
+        // as a model refusal, without inspecting a target or issuing a plan.
+        if (!fixed && decision === 'proposed' && !('question' in input.data && typeof input.data.question === 'string'
+          && singleDirtRequest(input.data.question))) {
+          decision = 'declined';
+        }
         const plan = decision === 'proposed' ? port.preview() : undefined;
         stage = undefined;
         if (!current()) throw Error();
