@@ -45,6 +45,7 @@ export type Capabilities = {
   limitations?: string[];
 };
 export type Config = { provider?: Provider; profile?: string; pairing?: boolean; cliAccess?: string;
+  workspaceHint?: true;
   playerInventory?: true;
   firstBag?: true;
   playerLandmark?: true;
@@ -82,6 +83,24 @@ let pairGeneration = 0;
 export function commissionPair() {
   const round = pairGeneration;
   return () => hasPairToken() && round === pairGeneration;
+}
+
+export async function consultNote(signal: AbortSignal) {
+  const current = commissionPair();
+  if (!current() || !csrfToken || signal.aborted || fixedGrant || landmarkGrant) return;
+  const requestId = `workspace-consult:${crypto.randomUUID()}`;
+  const response = await fetch('/api/v1/commands', {
+    method: 'POST', signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+    body: JSON.stringify({ requestId, command: 'workspace.consult', payload: {} }),
+  });
+  if (response.status !== 200) return;
+  const body = await response.json();
+  if (!current() || signal.aborted || !exact(body, ['requestId', 'command', 'state', 'payloadHash', 'result'])
+    || body.requestId !== requestId || body.command !== 'workspace.consult' || body.state !== 'terminal'
+    || !exact(body.result, ['activity'])) return;
+  const activity: unknown = body.result.activity;
+  if (activity === 'explore' || activity === 'gather' || activity === 'unspecified') return activity;
 }
 export function forgetLandmark() { pairGeneration++; landmarkGrant = undefined; }
 export function hasLandmarkGrant() { return !!landmarkGrant && hasPairToken(); }

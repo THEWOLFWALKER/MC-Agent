@@ -18,6 +18,7 @@ import { registerPlayerCommission } from './player-commission.js';
 import { registerPlayerLandmark } from './player-landmark.js';
 
 export type ControlServerOptions = {
+  workspaceHint?: true;
   /** Only the owning setup process may initiate a clean shutdown. */
   setupManaged?: true;
   playerInventory?: true;
@@ -365,6 +366,8 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     const { profile, serverProfileId, runtimeProfile } = control.capabilities();
     return redact({ provider: control.provider(), profile, serverProfileId, runtimeProfile, pairing: Boolean(pairing),
       cliAccess: options.cliBearer ? 'configured' : 'not-configured',
+      ...(options.workspaceHint && pairing && !options.cliBearer && !options.allowedOrigin && options.webRoot === './dist/web'
+        && sessionOf(request) && isLoopback(request) && hostOk(request) && control.canShowWorkspaceHint() && { workspaceHint: true }),
       ...(inventory ? { playerInventory: true } : {}),
       ...(bag && { firstBag: true }),
       ...(landmark !== undefined ? { playerLandmark: true } : {}),

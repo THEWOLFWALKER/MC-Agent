@@ -449,6 +449,14 @@ export class ControlService {
     this.workspaceNote = { text, scopeKey, fence: this.controlFence() };
   }
 
+  // A visibility hint only. The POST independently checks live paired authorization.
+  canShowWorkspaceHint(): boolean {
+    const note = this.workspaceNote;
+    return !!note && !this.closed && !this.stopping && !this.pausing && !this.paused
+      && this.stableScopeRead()?.scopeKey === note.scopeKey && this.controlFence() === note.fence
+      && this.runtime.observationAvailable();
+  }
+
   private async workspaceCommand(request: CommandRequest, authorized: (() => boolean) | undefined): Promise<CommandResult> {
     const payloadHash = canonicalPayloadHash({ command: request.command, payload: {} });
     const envelope = (state: CommandResult['state'], code?: string, result?: unknown): CommandResult => ({

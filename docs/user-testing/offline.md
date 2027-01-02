@@ -83,6 +83,18 @@ npm run cli -- attach --url http://127.0.0.1:3000
 
 只在「任务」按执行编号核对模拟效果，不以服务回执证明其他玩家看到。若未确认，本页会停用游戏聊天；不要用刷新或其他入口重发。这个保护只区分控制页的两个手动入口，不限制模型本身获准调用的工具。
 
+### 手动查阅本次便签的类别
+
+只用已构建且可信的本地安装。在项目根目录另起内存回环，给它一行不含秘密的测试便签：
+
+```sh
+printf 'activity: explore\n' | node dist/cli/main.js serve --loopback-player --port 0 \
+  --workspace-note-stdin --note-server-profile loopback-player --note-account fixture \
+  --note-world world-1 --note-dimension overworld
+```
+
+配对后点「控制」→「查阅本次便签」。本地脚本只识别整行 `activity: explore`（探索）或 `activity: gather`（采集），两者都在或都没有为未指定。只显示类别，不转发原文、不填入草稿、不执行活动。切页会撤去结果；回到控制页，可再次手动查阅。超时只停止本页等待。关页不会停止服务，请在控制页停止并确认。
+
 ## 4. 显式模型续接（受限，非回环演示）
 
 这项能力需要文件数据库、稳定账号/世界范围、活动目标和配置好的 canonical provider。不要为演示开启模型网络；离线验证用注入 transport。正常 `message`、`recover` 和 scheduler wake 不会隐式续接。

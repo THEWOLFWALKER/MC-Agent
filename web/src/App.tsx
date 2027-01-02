@@ -2,6 +2,7 @@ import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
 import { GameChat } from './GameChat';
+import { WorkspaceHint } from './WorkspaceHint';
 import { fixtureScope, miningCall, miningResult, miningRun, rememberCall } from './fixtureMining';
 import { afterGoalWrite, bindDraft, goalSaveRevision, type GoalDraft } from './goal-save';
 import { InventoryView, useInventory } from './InventoryView';
@@ -686,6 +687,9 @@ export default function App() {
               </div>
               {!busy && !deliveryUnknown && stream === 'open' && !gap && !writeBlock && !status?.paused && !sessionRecoverable && !confirmStop && !pauseUnconfirmed && status?.context &&
                 <GameChat key={`${chatEpoch}:${chatScope}`} zh={zh} send={text => run('chat', { text })} />}
+              {loopback && localScope && config?.workspaceHint === true && config.pairing === true && config.cliAccess === 'not-configured'
+                && !busy && !writeBlock && !status?.paused && !sessionRecoverable && !confirmStop && !pauseUnconfirmed && stream === 'open' && !gap &&
+                <WorkspaceHint key={`${chatEpoch}:${localScope}`} zh={zh} />}
               <div className="actions">
                 <button disabled={Boolean(actionReasons.pause)} title={actionReasons.pause ? translate(actionReasons.pause, zh) : (zh ? undefined : 'Pause')} onClick={() => void run('pause', {})}>{tr('暂停', 'Pause')}</button>
                 <button disabled={Boolean(actionReasons.resume)} title={actionReasons.resume ? translate(actionReasons.resume, zh) : (zh ? undefined : 'Resume')} onClick={() => void run('resume', {})}>{tr('继续', 'Resume')}</button>

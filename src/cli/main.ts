@@ -764,6 +764,8 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
       throw new Error('model-provider-not-configured');
     }
     server = createControlServer(runtime, { host, pairing, pairingCode: codes.pairingCode, cliBearer, webRoot: options.webRoot, allowedOrigin: options.allowedOrigin, playerReadonly,
+      ...(note && db === ':memory:' && cliBearer === undefined && options.webRoot === './dist/web' && options.allowedOrigin === undefined
+        && !options.fixtureAutoReconnect && disconnectOnWalk === undefined && !configPath && { workspaceHint: true as const }),
       ...(setup ? { setupManaged: true as const } : {}),
       ...(setup?.inventory ? { playerInventory: true as const } : {}),
       ...(bag && { firstBag: true as const }),
