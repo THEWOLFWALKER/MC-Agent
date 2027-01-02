@@ -407,7 +407,7 @@ export async function runAttach(url: string, io: CliIo = {}, options: AttachOpti
     if (!verb || verb === 'help') {
       printJson(output, { commands: [
         'help', 'status', 'doctor', 'pair <code>',
-        'goal show [id]', 'goal set <id> <text>', 'goal revise <id> <revision> <change>',
+        'goal show [id]', 'goal create <id> <text>', 'goal set <id> <text>', 'goal revise <id> <revision> <change>',
         'workspace consult', 'workspace cancel <consultId>',
         'message <text>', 'checkpoint-message <goalId> <revision> <text>', 'resume-message <goalId> <revision> <requestId> <payloadHash> <text>',
         'chat <text>', 'arm', 'disarm', 'pause', 'resume', 'recover', 'stop', 'save',
@@ -415,7 +415,7 @@ export async function runAttach(url: string, io: CliIo = {}, options: AttachOpti
         'places', 'provider', 'capabilities', 'config',
         'subscribe [cursor]', 'disconnect', 'reconnect', 'stream',
         'quit (detach CLI; does not stop the Runtime)', 'shutdown (send quit to the Runtime)',
-      ], note: 'All writes go through the serving ControlService. Use shutdown to stop the Runtime.' });
+      ], note: 'goal create never replaces an existing goal. goal set can update it. All writes go through the serving ControlService. Use shutdown to stop the Runtime.' });
       return {};
     }
     if (verb === 'quit' || verb === 'exit') { printJson(output, { quit: true, runtimeStopped: false, note: 'CLI detached; the Runtime is still running. Use shutdown to stop it.' }); return { exit: true }; }
@@ -455,6 +455,12 @@ export async function runAttach(url: string, io: CliIo = {}, options: AttachOpti
     if (verb === 'goal' && subverb === 'show') {
       const body = (await request('GET', '/api/v1/goals')).body as unknown;
       printJson(output, rest[0] && Array.isArray(body) ? (body as Array<{ goal_id?: string }>).filter(goal => goal.goal_id === rest[0]) : body);
+      return {};
+    }
+    if (verb === 'goal' && subverb === 'create') {
+      const text = rest.slice(1).join(' ');
+      if (!rest[0] || !text.trim()) throw new Error('usage: goal create <id> <text>');
+      printJson(output, (await postCommand('goal.set', { goalId: rest[0], text, createOnly: true }, 0)).body);
       return {};
     }
     if (verb === 'goal' && subverb === 'set') {
