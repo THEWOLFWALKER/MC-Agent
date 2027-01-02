@@ -58,6 +58,9 @@ function built() {
 }
 
 export async function firstBag(args: string[]) {
+  if (args.length === 1 && args[0] === '--check-build') {
+    try { built(); return 'build-checked'; } catch { return 'build'; }
+  }
   let opt;
   try { opt = parseBag(args); } catch { return 'arguments'; }
   try { built(); } catch { return 'build'; }
