@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GoalPanel } from './onboarding/GoalPanel';
 import { GameChat } from './GameChat';
 import { fixtureScope, miningCall, miningResult, miningRun, rememberCall } from './fixtureMining';
-import { afterCreate, bindDraft, goalSaveRevision, type GoalDraft } from './goal-save';
+import { afterGoalWrite, bindDraft, goalSaveRevision, type GoalDraft } from './goal-save';
 import { InventoryView, useInventory } from './InventoryView';
 import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
 import { useLandmark } from './PlayerLandmark';
@@ -370,9 +370,9 @@ export default function App() {
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision, fixedOnly.current);
-      if (command === 'goal.set' && payload.createOnly === true) {
+      if (command === 'goal.set' || command === 'goal.revise') {
         // A late receipt must not unlock a different draft, even after A → B → A.
-        setGoalDraft(current => current === goalDraft ? afterCreate(current, result) : current);
+        setGoalDraft(current => current === goalDraft ? afterGoalWrite(current, command, result) : current);
       }
       if (pauseId && pauseAttempt.current === pauseId && result.status === 200) {
         const receipt = result.body as { command?: string; state?: string; result?: { paused?: boolean; settled?: boolean; releaseUncertain?: boolean } };
@@ -496,10 +496,12 @@ export default function App() {
   const currentGoal = activeGoal && (activeGoal.status === 'active' || activeGoal.status === 'paused') ? activeGoal : undefined;
   const listed = goals.some(goal => goal.goal_id === goalId);
   const createOnly = goalDraft.createOnly ?? !listed;
-  const intentChanged = goalDraft.conflict || (createOnly ? listed : !listed);
-  const revisionTarget = !intentChanged && currentGoal && goalId.trim() && currentGoal.goal_id === goalId ? currentGoal : undefined;
+  const availableRevision = goalSaveRevision(goals, currentGoal, goalId);
+  const intentChanged = goalDraft.conflict || (createOnly ? listed : !listed)
+    || (goalDraft.createOnly === false && listed && !goals.some(goal => goal.goal_id === goalId && goal.revision === goalDraft.revision));
+  const revisionTarget = !intentChanged && availableRevision !== undefined && currentGoal && goalId.trim() && currentGoal.goal_id === goalId ? currentGoal : undefined;
   const revisionMismatch = tr('目标编号须与当前目标完全一致。', 'Goal id must match the current goal exactly.');
-  const saveRevision = intentChanged ? undefined : goalSaveRevision(goals, currentGoal, goalId);
+  const saveRevision = intentChanged ? undefined : availableRevision;
   const saveConflict = intentChanged
     ? tr('目标记录已变化，不能覆盖。请核对已保存目标，再重新输入编号。', 'The goal record changed. Check saved goals and re-enter the ID before editing.')
     : saveRevision === undefined && !listed

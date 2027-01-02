@@ -13,18 +13,39 @@ export function goalSaveRevision(goals: readonly Goal[], current: Goal | undefin
   return current.revision;
 }
 
-export type GoalDraft = { id: string; createOnly?: boolean; conflict?: boolean };
+export type GoalDraft = { id: string; createOnly?: boolean; revision?: number; conflict?: boolean };
 
 // Bound on ID input (or the first edit of the default ID), never on refresh.
 export function bindDraft(goals: readonly Goal[], id: string): GoalDraft {
-  return { id, createOnly: !goals.some(goal => goal.goal_id === id) };
+  const rows = goals.filter(goal => goal.goal_id === id);
+  if (!rows.length) return { id, createOnly: true };
+  const { revision } = rows[0];
+  if (rows.length !== 1 || !Number.isSafeInteger(revision) || revision < 0) return { id, createOnly: false, conflict: true };
+  return { id, createOnly: false, revision };
 }
 
-export function afterCreate(draft: GoalDraft, reply: { requestId: string; status: number; body: Record<string, unknown> }): GoalDraft {
+type GoalReply = { requestId: string; status: number; body: Record<string, unknown> };
+
+// Neither a list refresh nor a terminal response for a different command may
+// move a draft's base. The service returns a flat goal row for both commands.
+function advanceDraft(draft: GoalDraft, command: 'goal.set' | 'goal.revise', reply: GoalReply, base: number): GoalDraft {
   const { body, status, requestId } = reply;
-  if (!draft.createOnly || !requestId || body?.requestId !== requestId || body.command !== 'goal.set') return draft;
+  if (draft.conflict || !requestId || body?.requestId !== requestId || body.command !== command) return draft;
   if (body.state === 'conflict') return { ...draft, conflict: true };
   const goal = body.result as Partial<Goal> | undefined;
-  return status === 200 && body.state === 'terminal' && goal?.goal_id === draft.id && goal.revision === 1
-    ? { id: draft.id, createOnly: false } : draft;
+  const revision = base + 1;
+  return status === 200 && body.state === 'terminal' && goal?.goal_id === draft.id
+    && Number.isSafeInteger(revision) && goal.revision === revision ? { id: draft.id, createOnly: false, revision } : draft;
+}
+
+export function afterGoalWrite(draft: GoalDraft, command: 'goal.set' | 'goal.revise', reply: GoalReply): GoalDraft {
+  if (draft.createOnly) return command === 'goal.set' ? advanceDraft(draft, command, reply, 0) : draft;
+  return draft.revision === undefined ? draft : advanceDraft(draft, command, reply, draft.revision);
+}
+
+// Preserve the original create-only helper's return shape for existing callers.
+export function afterCreate(draft: GoalDraft, reply: GoalReply): GoalDraft {
+  if (!draft.createOnly) return draft;
+  const next = afterGoalWrite(draft, 'goal.set', reply);
+  return next.createOnly ? next : { id: next.id, createOnly: false };
 }
