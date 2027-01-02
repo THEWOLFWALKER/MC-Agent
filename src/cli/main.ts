@@ -608,7 +608,13 @@ export function buildServeStartupDocument(fields: ServeStartupFields, options: {
   return JSON.stringify(redacted);
 }
 
-export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; inventoryOnly?:true; landmark?: true; fixed?: true; binding?: {profile:string;run:string;code:string}; ready: (doc: string) => void }) {
+export async function runServe(options: { playerCommission?: boolean; initPlayerCommission?: boolean; pairCodeFile?: string; tokenFile?: string; playerReadonly?: boolean; apiKeyFile?: string; db?: string; host?: string; port?: string; profile?: string; pairing?: boolean; pairingCode?: string; cliBearer?: string; webRoot?: string; allowedOrigin?: string; config?: string; provider?: string; model?: string; baseUrl?: string; apiKey?: string; loopbackPlayer?: boolean; fixtureDetour?: boolean; fixtureDisconnectOnWalk?: string; fixtureAutoReconnect?: boolean; workspaceNoteStdin?: boolean; noteServerProfile?: string; noteAccount?: string; noteWorld?: string; noteDimension?: string }, setup?: { inventory: boolean; inventoryOnly?:true; landmark?: true; fixed?: true; binding?: {profile:string;run:string;code:string}; ready: (doc: string) => void }) {
+  if (options.fixtureDetour && (setup || options.loopbackPlayer !== true || (options.db ?? ':memory:') !== ':memory:'
+    || (options.profile ?? 'simulated') !== 'simulated' || (options.host ?? '127.0.0.1') !== '127.0.0.1'
+    || (options.pairing ?? true) !== true || process.env.MINECRAFT_AGENT_CLI_TOKEN !== undefined
+    || Object.entries(options).some(([key, value]) => value !== undefined && ![
+      'fixtureDetour', 'loopbackPlayer', 'db', 'profile', 'host', 'port', 'pairing', 'pairCodeFile', 'pairingCode', 'webRoot',
+    ].includes(key)))) throw new Error('invalid-fixture-detour');
   const invalid = () => new Error('player-commission-configuration-invalid');
   const fixed = setup?.fixed === true;
   const bag = setup?.inventoryOnly === true;
@@ -747,7 +753,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
   };
   const commission = commissionConfig ? await createCommissionRuntime(db, requireCandidateSettings(profileConfig), options.initPlayerCommission === true, fixed ? 'fixed' : undefined) : undefined;
   const runtime = commission ? commission.runtime : options.loopbackPlayer ? createLoopbackPlayer(db, {
-    disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect,
+    disconnectOnWalk, autoReconnect: options.fixtureAutoReconnect, detour: options.fixtureDetour,
     pairedReturn: pairing === true && cliBearer === undefined && options.allowedOrigin === undefined,
   }).runtime
     : profile === minecraftProfile ? await createMinecraftRuntime(runtimeOptions, () => connectMinecraft(requireCandidateSettings(profileConfig), undefined, bag ? true : undefined))
@@ -1208,6 +1214,22 @@ export function main(argv = process.argv) {
     process.exitCode = 2;
     return Promise.resolve();
   }
+  // Keep this opt-in fixture unambiguous even when Commander would consume a flag as a value.
+  if (args.some(arg => /^--fixture-detour(?:=|$)/.test(arg))) {
+    const seen = new Set<string>();
+    const fail = () => Promise.reject(new Error('invalid-fixture-detour'));
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!;
+      const flag = arg.split('=', 1)[0]!;
+      if (seen.has(flag)) return fail();
+      seen.add(flag);
+      if (arg === 'serve' || arg === '--loopback-player' || arg === '--fixture-detour') continue;
+      if (!['--db','--profile','--host','--port','--pair-code-file','--web-root'].includes(flag)) return fail();
+      const value = arg === flag ? args[++i] : arg.slice(flag.length + 1);
+      if (!value?.trim() || value.startsWith('-')) return fail();
+    }
+    if (!seen.has('serve') || !seen.has('--loopback-player')) return fail();
+  }
   // Commander normally accepts repeats and consumes a following flag as a required value.
   // Neither is safe when it can silently turn a commission into another serve mode.
   if (args.some(arg => /^--(?:init-)?player-commission(?:=|$)/.test(arg))) {
@@ -1243,6 +1265,7 @@ export function main(argv = process.argv) {
     .action(async options => (await import('../launcher/player-setup.js')).runPlayerSetup(options));
   program.command('serve').option('--db <path>').option('--config <path>', 'strict serve profile config').option('--host <host>', 'bind host', '127.0.0.1').option('--port <port>', 'bind port', '3000')
     .option('--loopback-player', 'run an offline player fixture with synthetic protocol peers and a fake input sink')
+    .option('--fixture-detour', 'block (0,2) after the first southward step; paired in-memory loopback only')
     .option('--workspace-note-stdin', 'one bounded UTF-8 local reference note from stdin; paired offline loopback only')
     .option('--note-server-profile <id>', 'authorize note for exactly this server profile')
     .option('--note-account <id>', 'authorize note for exactly this account')
