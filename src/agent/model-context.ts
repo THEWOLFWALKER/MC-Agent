@@ -43,17 +43,27 @@ export function createModelContextProvider(
     try {
       sample = observationAvailable() ? readSample() : undefined;
       if (worldSample && leaseContextEpoch(worldSample.context) !== leaseContextEpoch(bridge.context)) { worldSample = undefined; sample = undefined; }
+      let age: string | undefined;
       if (worldSample) {
         const body = getAttachedBodyAdapter(bridge);
         const stamp = body ? observationBinding(worldSample, body, bridge.context) : undefined;
         const sequence = observationSequence(worldSample.revision);
-        const age = observationAgeIssue(worldSample, observationTime(worldSample));
+        age = observationAgeIssue(worldSample, observationTime(worldSample));
         worldTrusted = Boolean(stamp && sequence !== undefined && !age && worldSample.freshness === 'current' && !worldSample.gap
           && worldSample.threeDimensional && worldSample.coordinateMapping === 'world-xyz');
       }
       if (sample && leaseContextEpoch(sample.context) === leaseContextEpoch(bridge.context)) {
-        const metadata = { source: sample.source, revision: sample.revision, freshness: sample.freshness, gap: sample.gap };
-        observation = sample.freshness === 'current' && !sample.gap
+        // A projection can still say current after the shared observation budget expires.
+        // Do not attach that old pose next to a summary that already rejects it.
+        const freshness = sample.freshness !== 'current' || !age ? sample.freshness
+          : age === 'observation-stale' ? 'stale' : 'unknown';
+        // Status-only projection: a copy carries no producer proof and must never
+        // replace the original in the trusted holdings or comparison path.
+        if (worldSample && !worldTrusted && freshness !== worldSample.freshness) {
+          worldSample = { ...worldSample, freshness };
+        }
+        const metadata = { source: sample.source, revision: sample.revision, freshness, gap: sample.gap };
+        observation = freshness === 'current' && !sample.gap
           ? { ...metadata, position: 'pose' in sample ? sample.pose : sample.position }
           : metadata;
       }

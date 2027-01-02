@@ -484,7 +484,10 @@ export class McChangeTracker {
 
     if (!current) observationState = 'unknown';
     if (statusItems.some(item => item.kind === 'binding-epoch-changed')) observationState = 'observed-changes';
-    if (part.pending.some(pending => pending.item.kind === 'obstacle-inserted'
+    // Queued changes describe a previous good frame. Never report or acknowledge
+    // them as current during an outage, invalid observation, or expired sample.
+    const deliverable = current && baseline !== 'untrusted' ? part.pending : [];
+    if (deliverable.some(pending => pending.item.kind === 'obstacle-inserted'
       || pending.item.kind === 'cell-observed-free' || pending.item.kind === 'cell-pending-observation'
       || pending.item.kind === 'inventory-not-increased' || pending.item.kind === 'inventory-increased'
       || pending.item.kind === 'binding-epoch-changed')) {
@@ -492,7 +495,7 @@ export class McChangeTracker {
     }
 
     // Pending events first; repeatable status after. Only truly packed pending items are marked delivered.
-    const candidates = [...part.pending.map(pending => ({ key: pending.key, item: pending.item, pending: true })),
+    const candidates = [...deliverable.map(pending => ({ key: pending.key, item: pending.item, pending: true })),
       ...statusItems.map(item => ({ key: '', item, pending: false }))];
     let selected = candidates.slice(0, maxItems);
     const baseGoal = input.goalId !== undefined ? alias('goal_', input.goalId) : null;
