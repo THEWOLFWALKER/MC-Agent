@@ -57,7 +57,7 @@ export type ControlServerOptions = {
   onSseConnection?: (state: 'open' | 'closed') => void;
 };
 
-type PairingState = { codeHash: string; expiresAt: number; used: boolean; sessions: Map<string, { expiresAt: number; csrfHash: string; landmarkHash?: string; fixedHash?: string }> };
+type PairingState = { codeHash: string; expiresAt: number; used: boolean; sessions: Map<string, { expiresAt: number; csrfHash: string; landmarkHash?: string; fixedHash?: string; bagReceipt?: symbol }> };
 
 const SESSION_COOKIE = 'furevercraft_session';
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
@@ -331,8 +331,17 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
     if (bag && runtime) {
       const paired = sessionOf(request), csrf = request.headers['x-csrf-token'];
       if (!paired || typeof csrf !== 'string' || !safeEqualHashes(hash(csrf),paired.csrfHash)) return redact(control.status('inventory', runtime));
-      const read = control.firstBagStatus(runtime,pairedHealthy);
+      let delivered: symbol | undefined, expired = false;
+      const read = control.firstBagStatus(runtime,pairedHealthy, (id, ended) => {
+        if (ended) expired = paired.bagReceipt === id;
+        else delivered = id;
+      });
       if (sessionOf(request) !== paired) return reply.code(403).send({ error:{code:'pairing-session-required'} });
+      // A reader probe or another session's completed response is not ours.
+      if (delivered) reply.raw.once('finish', () => {
+        if (reply.raw.statusCode === 200 && sessionOf(request) === paired) paired.bagReceipt = delivered;
+      });
+      if (expired) reply.header('X-Bag-Read', 'expired');
       return redact(read);
     }
     if (managed && inventory && runtime) return redact(control.status('inventory', runtime));

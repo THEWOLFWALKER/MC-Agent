@@ -56,7 +56,10 @@ function loadCandidate(root: string) {
 
 type Session = { port: number; currentRevision(): string; body: ClientBridgeCapabilities; adapter: BodyAdapter; binding: Binding; ready(): boolean; moving(): boolean; budget(block?: string): number };
 const sessions = new WeakMap<object, Session>();
-type FirstBagReader = (() => BagRead | undefined) & { readonly terminal: () => boolean };
+type FirstBagReader = (() => BagRead | undefined) & {
+  readonly terminal: () => boolean;
+  readonly injuryReceipt: (expired: boolean) => symbol | undefined;
+};
 const readers = new WeakMap<Session, FirstBagReader>();
 export function firstBagReader(body: object, adapter: object): FirstBagReader | undefined {
   const s = sessions.get(body);
@@ -503,7 +506,10 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
         } catch { return projection.revoke(); }
       };
       // A temporary unknown observation is not proof of terminal loss.
-      readers.set(session, Object.freeze(Object.assign(read, {terminal: () => invalid || ended})));
+      readers.set(session, Object.freeze(Object.assign(read, {
+        terminal: () => invalid || ended,
+        injuryReceipt: (expired: boolean) => projection.injuryReceipt(expired),
+      })));
     }
     if (mode) {
       commission=new Commission({

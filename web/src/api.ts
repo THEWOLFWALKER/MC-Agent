@@ -216,6 +216,8 @@ function uncertainBagKey(status:Status): string | undefined {
   return `${scope}:unknown`;
 }
 
+// Only a manually requested, paired response can yield this local notice.
+export const expiredBag = Symbol('expired-bag');
 export const equipmentSlots = ['head','chest','legs','feet','offhand'] as const;
 export type InventorySnapshot = {
   items: InventoryItem[];
@@ -493,14 +495,20 @@ export const api = {
     if (response.status !== 200) throw new ApiError('question-refused', response.status, undefined);
     return playerAnswer(await response.json());
   },
-  inventory: async (signal: AbortSignal, uncertain = false) => {
+  inventory: async (signal: AbortSignal, uncertain = false, expectedKey?: string) => {
     const valid = uncertain ? commissionPair() : undefined;
     if (valid && !valid()) throw new ApiError('pair-required',401,undefined);
-    const result = await fetch('/api/v1/status?view=inventory', {
+    const response = await fetch('/api/v1/status?view=inventory', {
       credentials: 'same-origin', cache: 'no-store', signal,
       ...(uncertain ? { mode:'same-origin' as const, redirect:'error' as const, headers:{'x-csrf-token':csrfToken!} } : {}),
-    }).then(r => json<unknown>(r));
+    });
+    const result = await json<unknown>(response);
+    const expired = uncertain && response.status === 200 && expectedKey
+      && response.headers.get('X-Bag-Read') === 'expired';
     if (valid && !valid()) throw new ApiError('pair-required',401,undefined);
+    if (expired && result && typeof result === 'object' && !Object.hasOwn(result,'bagRead')
+      && uncertainBagKey(result as Status) === expectedKey && 'inventoryView' in result
+      && exact(result.inventoryView,['state']) && (result.inventoryView as {state:unknown}).state === 'unknown') return expiredBag;
     return result;
   },
   status: (signal?: AbortSignal) => fetch('/api/v1/status', { credentials: 'same-origin', signal }).then(r => json<Status>(r)),

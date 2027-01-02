@@ -87,6 +87,20 @@ test('only the uncertain manual read uses the current CSRF token and forbids red
   await client.api.inventory(signal);
   await client.api.status(signal);
   for (const [,options] of fetch.mock.calls.slice(-2)) expect(new Headers(options?.headers).has('x-csrf-token')).toBe(false);
+  const unknown = { ...hurt, inventoryView: { state: 'unknown' } };
+  const header = { 'X-Bag-Read': 'expired' };
+  const hint = async (body: unknown, expectedKey = key(hurt), headers = header) => {
+    fetch.mockResolvedValueOnce(Response.json(body, { headers }));
+    return client.api.inventory(signal, true, expectedKey);
+  };
+  expect(await hint(unknown)).toBe(client.expiredBag);
+  expect(await hint(unknown, key(normal))).toEqual(unknown);
+  expect(await hint(unknown, key(hurt), {'X-Bag-Read':'other'})).toEqual(unknown);
+  expect(await hint(reply(hurt))).not.toBe(client.expiredBag);
+  expect(await hint({ ...unknown, inventoryView: {state:'unknown',items:[]} })).not.toBe(client.expiredBag);
+  expect(await hint({ ...unknown, bagRead: {} })).not.toBe(client.expiredBag);
+  fetch.mockResolvedValueOnce(Response.json(unknown,{ headers:header }));
+  expect(await client.api.inventory(signal,false,key(hurt))).toEqual(unknown);
   storage.clear();
   await expect(client.api.inventory(signal,true)).rejects.toThrow();
   await client.api.inventory(signal,false);

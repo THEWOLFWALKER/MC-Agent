@@ -198,7 +198,7 @@ export class ControlService {
     } catch { return false; }
   }
 
-  firstBagStatus(owner: RuntimeAssembly, pairedHealthy: boolean) {
+  firstBagStatus(owner: RuntimeAssembly, pairedHealthy: boolean, receipt?: (id: symbol, expired: boolean) => void) {
     const status = this.status('inventory',owner);
     // Keep ordinary inventory entirely independent of the narrow exception.
     if (!pairedHealthy || status.inventoryView?.state !== 'unknown' || status.state !== 'running'
@@ -206,13 +206,19 @@ export class ControlService {
       || minecraftReady(owner.bridge)) return status;
     const reader = this.bagReader(owner);
     const proof = reader?.();
-    if (!reader || proof?.kind !== 'injured') return status;
+    if (!reader || proof?.kind !== 'injured') {
+      const id = reader?.injuryReceipt(true);
+      if (!proof && id && reader === this.bagReader(owner)) receipt?.(id, true);
+      return status;
+    }
     const {kind,revision,slots} = proof;
     const total = slots.reduce((sum,item)=>sum+item.count,0);
     const inventoryView = projectInventoryView(revision,total,slots,true);
     if (inventoryView.state !== 'complete' || reader !== this.bagReader(owner)) return status;
     const end = reader();
     if (end?.kind !== kind || end.stamp !== proof.stamp || end.revision !== revision || end.remainingMs < 1) return status;
+    const id = reader.injuryReceipt(false);
+    if (id) receipt?.(id, false);
     return { ...status, inventoryView, bagRead:{kind,revision,total,remainingMs:end.remainingMs} };
   }
 

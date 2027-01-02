@@ -1,5 +1,5 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, equipmentSlots, firstBagKey, hasPairToken, inventorySnapshot, inventoryKey, inventoryProfile, inventoryScope, proposalWindow, type InventoryItem, type InventorySnapshot, type Status } from './api';
+import { api, ApiError, commissionPair, equipmentSlots, expiredBag, firstBagKey, hasPairToken, inventorySnapshot, inventoryKey, inventoryProfile, inventoryScope, proposalWindow, type InventoryItem, type InventorySnapshot, type Status } from './api';
 import { Icon } from './onboarding/ui';
 import { boards, boardStock } from '../../src/skills/board-stock';
 
@@ -9,7 +9,7 @@ export function bagLeaseLeft(limit:number,wall:number,mono:number,now=Date.now()
   if (elapsed.some(n=>!Number.isFinite(n) || n < 0)) return 0;
   return Math.max(0,Math.floor(limit - Math.max(...elapsed)));
 }
-type Failure = 'unknown' | 'lost' | 'denied' | 'expired';
+type Failure = 'unknown' | 'lost' | 'denied' | 'expired' | 'read-expired';
 type View = { state: 'loading' | Failure } | ({ state: 'complete'; queried: number } & InventorySnapshot);
 type Request = { key: string; dedicated: boolean; managed: boolean; loading: boolean; controller: AbortController; timeout: number; expired?: () => boolean; boardLease?: Lease };
 
@@ -167,12 +167,21 @@ export function useInventory(visible: boolean, connected: boolean, status?: Stat
     active.current = request;
     setView({ state: 'loading' });
     try {
-      const result = await api.inventory(request.controller.signal,uncertain);
+      const result = await api.inventory(request.controller.signal,uncertain,key);
       if (active.current !== request) return;
       const snapshot = inventorySnapshot(result, key, compare, managed, firstBag ? status?.observation?.revision : undefined);
       if (active.current !== request) return;
       const left = bagLeaseLeft(snapshot?.injuryLease ?? lifetime,queried,start);
       if (document.hidden || !left) invalidate('expired');
+      else if (result === expiredBag) {
+        // Keep only the existing request guard, not any inventory data. This
+        // retires the notice on a new body, a new pair or the original timeout.
+        history.clear();
+        request.loading = false;
+        const samePair = commissionPair();
+        request.expired = () => !samePair();
+        setView({state:'read-expired'});
+      }
       else if (!snapshot) invalidate('unknown');
       else {
         request.loading = false;
@@ -234,6 +243,7 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
     lost: tr('连接中断，恢复后请刷新背包。', 'Connection lost. Refresh inventory after reconnecting.'),
     denied: tr('无权查看背包，请检查浏览器配对。', 'Access denied. Check browser pairing.'),
     expired: tr('快照已过期，请刷新背包。', 'Snapshot expired. Refresh inventory.'),
+    'read-expired': tr('上次只读背包快照已过期，无法确认当前物品。', 'The last read-only inventory snapshot expired. Current items are unknown.'),
   };
   return <section className="inventory" aria-label={tr('背包', 'Inventory')}>
     <div className="actions">
@@ -249,7 +259,10 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
       <p className="muted">{tr('热栏、主背包、装备和副手，不含容器。', 'Hotbar, main inventory, armor and offhand. Excludes containers.')}</p>
       <p role="status">{view.state === 'complete'
         ? <>{tr('上次核验快照 · 查询时间 ', 'Last verified snapshot · Queried at ')}<time dateTime={new Date(view.queried).toISOString()}>{new Date(view.queried).toLocaleTimeString(zh ? 'zh-CN' : 'en')}</time>{!view.items.length && tr(' · 背包为空', ' · Inventory is empty')}</>
-        : inventory.uncertain && view.state !== 'loading' ? tr('未能确认有效清单，请回设置页停止玩家。','No verified inventory. Return to setup and select Stop.') : messages[view.state]}</p>
+        : inventory.uncertain && view.state !== 'loading' ? <>
+          {view.state === 'read-expired' && messages[view.state] + ' '}
+          {tr('未能确认有效清单，请回设置页停止玩家。','No verified inventory. Return to setup and select Stop.')}
+        </> : messages[view.state]}</p>
       {canCount && <button className="text-action" aria-expanded={!!stock}
         onClick={()=>setCounted(!stock && inventory.canCountBoards() ? view : undefined)}>
         {tr('算一张工作台还差多少木板','Check planks for one crafting table')}</button>}
