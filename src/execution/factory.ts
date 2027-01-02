@@ -523,7 +523,7 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
     if (options.profile === 'simulated' || options.profile === undefined) { /* capability is admitted explicitly by serve */ }
     const goalManager = new GoalManager(store, session.events, () => bridge.context);
     // The scheduler's wake hook really advances one decision turn through the same AgentLoop.
-    const scheduler = new TaskScheduler(session.events, async (reason, _generation, signal) => {
+    const scheduler = new TaskScheduler(session.events, async (reason, generation, signal) => {
       if (commission || control.pausedValue || control.stoppingValue || !observationAvailable()) return;
       // Use the actual active goal (and its revision) so user goals can progress; without one
       // there is nothing to drive and the wake is a no-op.
@@ -533,7 +533,18 @@ function assembleRuntime(options: RuntimeFactoryOptions, claimed?: RuntimeOwners
       if (scope.status !== 'resolved') return;
       const checkpointKey = { scopeKey: canonicalScopeKey(scope.scope), goalId: active.goal_id, goalRevision: active.revision };
       if (store.hasTurnCheckpoint(checkpointKey)) return;
-      await loop.run([{ role: 'user', content: `Scheduler wake: ${reason}. Continue the active goal or report the next blocked step.` }], undefined, AbortSignal.any([signal, control.abortSignal]), { goalId: active.goal_id, goalRevision: active.revision, store, owner: session.ownerId, checkpointKey });
+      const owner = session.ownerId;
+      const planCurrent = (): boolean => {
+        if (signal.aborted || scheduler.generation !== generation || control.pausedValue || control.stoppingValue
+          || owner !== session.ownerId || !observationAvailable() || store.hasTurnCheckpoint(checkpointKey)) return false;
+        const now = resolveStableScope(bridge.context);
+        if (now.status !== 'resolved' || canonicalScopeKey(now.scope) !== checkpointKey.scopeKey) return false;
+        const selected = store.currentGoalForScope({ scope: now.scope, scopeKey: checkpointKey.scopeKey });
+        return selected?.status === 'active' && selected.goal_id === active.goal_id && selected.revision === active.revision;
+      };
+      await loop.run([{ role: 'user', content: `Scheduler wake: ${reason}. Continue the active goal or report the next blocked step.` }],
+        undefined, AbortSignal.any([signal, control.abortSignal]),
+        { goalId: active.goal_id, goalRevision: active.revision, store, owner, checkpointKey, planCurrent });
     }, 25);
     // Wire the scheduler to the event stream so goal/execution/effect/session events coalesce
     // into a single wake instead of a per-tick model call.

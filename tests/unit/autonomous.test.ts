@@ -20,6 +20,7 @@ describe('A01-A05 autonomous modules', () => {
   it('cannot dispatch an old scheduled model response after human control changes its generation', async () => {
     const bridge = new FakeClientBridge(12, { context: { accountId: 'generation-fixture' } });
     const send = vi.spyOn(bridge, 'dispatchChat');
+    const place = vi.spyOn(bridge, 'place');
     let invoked!: () => void;
     const started = new Promise<void>(resolve => { invoked = resolve; });
     let finish!: (value: ModelResponse) => void;
@@ -31,14 +32,15 @@ describe('A01-A05 autonomous modules', () => {
       cancel: () => undefined,
     } });
     try {
-      const goal = await runtime.control.command({ requestId: 'scheduled-goal', command: 'goal.set', payload: { goalId: 'scheduled-goal', text: 'say hello' } });
+      const goal = await runtime.control.command({ requestId: 'scheduled-goal', command: 'goal.set', payload: { goalId: 'scheduled-goal', text: 'place one stone' } });
       expect(goal.state).toBe('terminal');
       runtime.scheduler.wake('fixture-wake');
       await started;
       runtime.scheduler.humanControl('operator-steering');
-      finish({ stopReason: 'tool_calls', toolCalls: [{ id: 'old', name: 'send_chat', arguments: '{"text":"stale"}' }] });
+      finish({ stopReason: 'tool_calls', toolCalls: [{ id: 'old', name: 'start_skill', arguments: '{"skill":"place_one","x":1,"y":0}' }] });
       await runtime.loop.whenIdle();
       expect(send).not.toHaveBeenCalled();
+      expect(place).not.toHaveBeenCalled();
       expect(runtime.store.listEffects()).toHaveLength(0);
     } finally { await runtime.close(); }
   });
@@ -140,8 +142,9 @@ describe('A01-A05 autonomous modules', () => {
   it.each(['running', 'paused', 'past deadline'])('a newer pause wins while resume reconnects: %s', async mode => {
     const bridge = new FakeClientBridge(12, { context: { accountId: 'pause-fixture' } });
     const send = vi.spyOn(bridge, 'dispatchChat');
+    const place = vi.spyOn(bridge, 'place');
     const complete = vi.fn(async (): Promise<ModelResponse> => ({ stopReason: 'end_turn' }));
-    complete.mockResolvedValueOnce({ stopReason: 'tool_calls', toolCalls: [{ id: 'synthetic', name: 'send_chat', arguments: '{"text":"fixture"}' }] });
+    complete.mockResolvedValueOnce({ stopReason: 'tool_calls', toolCalls: [{ id: 'synthetic', name: 'start_skill', arguments: '{"skill":"place_one","x":1,"y":0}' }] });
     let begin!: () => void, release!: () => void;
     const started = new Promise<void>(resolve => { begin = resolve; });
     const blocked = new Promise<void>(resolve => { release = resolve; });
@@ -156,7 +159,7 @@ describe('A01-A05 autonomous modules', () => {
       runtime.sessionSupervisor.invalidate();
       const resume = command('old', 'resume');
       await started;
-      const goal = await runtime.control.command({ requestId: 'fixture-goal', command: 'goal.set', payload: { goalId: 'fixture', text: 'say hello' } });
+      const goal = await runtime.control.command({ requestId: 'fixture-goal', command: 'goal.set', payload: { goalId: 'fixture', text: 'place one stone' } });
       expect(goal.state).toBe('terminal');
       const pause = command('new', 'pause');
       expect(runtime.control.pausedValue).toBe(true);
@@ -167,6 +170,7 @@ describe('A01-A05 autonomous modules', () => {
       await runtime.scheduler.flush();
       await runtime.loop.whenIdle();
       expect(send).not.toHaveBeenCalled();
+      expect(place).not.toHaveBeenCalled();
       expect(complete).not.toHaveBeenCalled();
       expect(runtime.store.listEffects()).toHaveLength(0);
       expect(runtime.control.status().paused).toBe(true);
@@ -180,7 +184,10 @@ describe('A01-A05 autonomous modules', () => {
       expect(runtime.control.status().paused).toBe(false);
       await runtime.scheduler.flush();
       await runtime.loop.whenIdle();
-      expect(send).toHaveBeenCalledTimes(1);
+      expect(place).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+      expect(bridge.cell(1, 0)).toBe('blocked');
+      expect(runtime.store.listEffects().map(effect => effect.status)).toEqual(['confirmed']);
     } finally { release(); await runtime.close(); }
   });
 

@@ -11,14 +11,18 @@ const chatRequest = { requestId: 'chat-no-echo', command: 'chat', payload: { tex
 const messageRequest = { requestId: 'message-no-echo', command: 'message', payload: { text: 'Send one message' } };
 const dispatchReceipt = { accepted: true, commandId: 'accepted-only', seq: 7 };
 
-function open(db: string, writes: string[], route: 'async' | 'sync' = 'async', accepted = true) {
+function open(db: string, writes: string[], route: 'async' | 'sync' = 'async', accepted = true, toolReplies: unknown[] = []) {
   const bridge = new FakeClientBridge(12, { context: { accountId: 'accepted-only-fixture' } });
   const dispatch = (value: string) => { writes.push(value); return { ...dispatchReceipt, accepted, text: value }; };
   if (route === 'sync') bridge.dispatchChat = dispatch;
   const body = route === 'async' ? Object.assign(bridge, { dispatchChatAsync: async (value: string) => dispatch(value) }) : bridge;
   return createRuntime({ db, bridge: body, provider: {
     async complete(messages) {
-      if (messages.at(-1)?.role === 'tool') return { stopReason: 'end_turn' };
+      const last = messages.at(-1);
+      if (last?.role === 'tool') {
+        toolReplies.push(JSON.parse(String(last.content)));
+        return { stopReason: 'end_turn' };
+      }
       return { stopReason: 'tool_calls', toolCalls: [{ id: 'send-one', name: 'send_chat', arguments: JSON.stringify({ text }) }] };
     },
     cancel() {},
@@ -66,23 +70,30 @@ describe('chat delivery needs evidence beyond transport acceptance', () => {
     } finally { await reopened.close(); }
   });
 
-  it('keeps the chat effect ambiguous within a completed message turn, including after replay', async () => {
+  it('a completed model turn cannot dispatch chat or resolve an explicit unobserved chat, including after replay', async () => {
     const db = join(mkdtempSync(join(tmpdir(), 'fec-message-delivery-')), 'chat.sqlite');
     const writes: string[] = [];
-    const first = open(db, writes);
-    let receipt;
+    const toolReplies: unknown[] = [];
+    const first = open(db, writes, 'async', true, toolReplies);
+    let receipt, manual;
     try {
       await first.start();
+      manual = await first.control.command(chatRequest);
+      expect(manual).toMatchObject({ state: 'unknown', result: { ok: false, error: 'chat-delivery-unconfirmed' } });
+      expect(writes).toEqual([text]);
       receipt = await first.control.command(messageRequest);
       expect(receipt.state).toBe('terminal'); // Model turn completed; this is not a delivery receipt.
+      expect(toolReplies).toMatchObject([{ callId: 'send-one', name: 'send_chat', ok: false, error: 'model-tool-forbidden' }]);
       expect(writes).toEqual([text]);
       expect(first.control.effects()).toMatchObject([ambiguousEffect]);
       expect(first.control.executions()).toMatchObject([{ skillId: 'send_chat', outcome: 'ambiguous' }]);
     } finally { await first.close(); }
-    const reopened = open(db, writes);
+    const reopened = open(db, writes, 'async', true, toolReplies);
     try {
       await reopened.start();
       expect(await reopened.control.command(messageRequest)).toEqual(receipt);
+      expect(await reopened.control.command(chatRequest)).toEqual(manual);
+      expect(toolReplies).toHaveLength(1);
       expect(reopened.control.effects()).toMatchObject([recoveredEffect]);
       expect(writes).toEqual([text]);
     } finally { await reopened.close(); }

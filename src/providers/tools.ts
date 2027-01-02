@@ -16,7 +16,7 @@ import type { ToolCall } from './scripted/index.js';
 export type ToolClass = 'read' | 'write' | 'control-write';
 
 /** Tools that mutate control state and must never run concurrently with other mutations. */
-export const DEFAULT_CONTROL_WRITE_TOOLS: readonly string[] = ['revise_goal', 'cancel_execution'];
+export const DEFAULT_CONTROL_WRITE_TOOLS: readonly string[] = ['revise_goal', 'cancel_execution', 'set_subgoal'];
 /** Tools with external/non-control writes. `start_skill` is also listed for public compatibility. */
 export const DEFAULT_WRITE_TOOLS: readonly string[] = ['start_skill', 'send_chat', 'remember_place'];
 

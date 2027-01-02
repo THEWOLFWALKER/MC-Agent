@@ -7,6 +7,7 @@ import { getAttachedBodyAdapter } from '../motor/contracts.js';
 import { observationAgeIssue, observationBinding, observationSequence, observationTime } from '../motor/observation-authority.js';
 import { leaseContextEpoch } from '../execution/runtime.js';
 import { redact } from '../diagnostics/redaction.js';
+import { goalFieldAcceptable, goalIdLimit, goalTextLimit } from '../contracts/goal-intent.js';
 import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import { McChangeTracker, deriveMaterialHoldings, type McActionFeedback, type MaterialHoldings } from './mc-change-summary.js';
 import { minecraftInventory } from '../adapters/minecraft/candidate.js';
@@ -22,6 +23,13 @@ export type ModelContextProvider = {
 
 const textLimit = (value: unknown, limit: number) =>
   typeof value === 'string' ? String(redact(value)).slice(0, limit) : undefined;
+
+// A display label may be shortened; an instruction may end in a prohibition.
+// Check both the stored and the disclosed form, including older persisted rows.
+function intentField(value: unknown, limit: number): string {
+  if (!goalFieldAcceptable(value, limit)) throw new Error('goal-context-invalid');
+  return String(redact(value));
+}
 
 /** A small, local snapshot for each request. Tool reads remain the source of detailed evidence. */
 export function createModelContextProvider(
@@ -92,7 +100,7 @@ export function createModelContextProvider(
     }));
     const row = goalId ? store.getGoal(goalId) : undefined;
     const goal = row && matchesBridgeScope(row.context, bridge)
-      ? { id: textLimit(row.goal_id, 96), revision: row.revision, status: row.status, text: textLimit(row.spec?.text, 1024) }
+      ? { id: intentField(row.goal_id, goalIdLimit), revision: row.revision, status: row.status, text: intentField(row.spec?.text, goalTextLimit) }
       : undefined;
     const feedback = actionHistory(goalId);
     // Per-item holdings come from the authoritative candidate projection when present (real

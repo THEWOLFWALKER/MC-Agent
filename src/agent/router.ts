@@ -180,7 +180,7 @@ export class ToolRouter {
       if (id === 'return_to_place') return Boolean(this.memory || this.bridge.findPlace);
       // navigate_to requires x/y/z and is served only by the 3D adapter path.
       if (id === 'navigate_to' || id === 'explore_area') return false;
-      if (id === 'send_chat') return Boolean(this.bridge.dispatchChatAsync || this.bridge.dispatchChat);
+      if (id === 'send_chat') return false; // Only manual chat may use this capability.
       return true;
     });
   }
@@ -234,9 +234,12 @@ export class ToolRouter {
     } catch { /* Only a fixed code leaves the tool. */ }
     return { callId: call.id, name: WORKSPACE_NOTE_TOOL, ok: false, error: 'workspace-consult-unavailable' };
   }
-  async invoke(call: ToolCall, admissionContext: { goalId?: string; goalRevision?: number; owner?: string; signal?: AbortSignal; markMutation?: () => void } = {}): Promise<z.infer<typeof ToolCallResultSchema>> {
+  async invoke(call: ToolCall, admissionContext: { goalId?: string; goalRevision?: number; owner?: string; signal?: AbortSignal; markMutation?: () => void; model?: boolean } = {}): Promise<z.infer<typeof ToolCallResultSchema>> {
     let raw: unknown;
     try { raw = JSON.parse(call.arguments || '{}'); } catch { return { callId: call.id, name: call.name, ok: false, error: 'invalid-json-arguments' }; }
+    if (admissionContext.model && (manualOnly.has(call.name) || (call.name === 'start_skill' && (raw as { skill?: unknown } | null)?.skill === 'send_chat'))) {
+      return { callId: call.id, name: call.name, ok: false, error: 'model-tool-forbidden' };
+    }
     try {
       const schema = argsByTool[call.name]; if (!schema) return { callId: call.id, name: call.name, ok: false, error: 'unknown-tool' };
       const parsed = schema.safeParse(raw); if (!parsed.success) return { callId: call.id, name: call.name, ok: false, error: 'invalid-tool-arguments' };
@@ -799,9 +802,14 @@ import { classifyToolCall, defaultWriteTools as sharedDefaultWriteTools, type To
 export const defaultWriteTools: readonly string[] = sharedDefaultWriteTools;
 
 import { CheckpointHistory, continuationTools } from '../providers/checkpoint.js';
+import { AgentGoalPlan, planTool } from './agent-goal-plan.js';
 import type { TurnCheckpointKey, TurnCheckpointSource } from '../persistence/store.js';
 
+const manualOnly = new Set(['revise_goal', 'send_chat']);
+const modelTools = (tools: ToolDefinition[]) => tools.filter(tool => !manualOnly.has(tool.name));
+
 type AgentRunOptions = {
+  planCurrent?: () => boolean;
   goalId?: string; goalRevision?: number; owner?: string; store?: SQLiteStore;
   checkpointKey?: TurnCheckpointKey;
   checkpoint?: TurnCheckpointSource;
@@ -835,7 +843,7 @@ export class AgentLoop {
     oldTurns.abort();
     (this.session?.modelProvider ?? this.provider).cancel();
   }
-  private runContext: { goalId?: string; goalRevision?: number; owner?: string } = {};
+  private runContext: Pick<AgentRunOptions, 'goalId' | 'goalRevision' | 'owner'> & { plan?: AgentGoalPlan } = {};
   private readonly modelContext?: ModelContextProvider;
   constructor(
     private readonly provider: ModelProvider,
@@ -851,11 +859,16 @@ export class AgentLoop {
       this.session = new ProviderSession({
         providers: options.providers ?? { [options.providerName ?? 'provider']: provider },
         initialProvider: options.providerName ?? 'provider',
-        tools: defaultTools,
+        tools: [...modelTools(defaultTools), planTool],
         context: options.modelContext,
         reportsMutationBoundary: true,
-        execute: (call, signal, markMutation) => this.router.invoke(call, { ...this.runContext, signal, markMutation }),
-        // defaultWriteTools includes control-write tools (revise_goal/cancel_execution); the
+        execute: async (call, signal, markMutation) => {
+          const { plan, ...binding } = this.runContext;
+          if (call.name === planTool.name) return plan ? plan.update(call)
+            : { callId: call.id, name: call.name, ok: false, error: 'plan-unavailable' };
+          return this.router.invoke(call, { ...binding, signal, markMutation, model: true });
+        },
+        // defaultWriteTools includes control-write tools (set_subgoal/cancel_execution); the
         // session classifier additionally resolves start_skill through the skill registry.
         writeTools: options.writeTools ?? defaultWriteTools,
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
@@ -896,13 +909,16 @@ export class AgentLoop {
         const goal = options.store.getGoal(options.goalId);
         if (!goal || (options.goalRevision !== undefined && goal.revision !== options.goalRevision)) return { response: { stopReason: 'goal-revision-conflict', text: '' }, trace };
       }
-      const response = await raceAbort(this.provider.complete(history, tools, signal), signal); trace.push(response);
+      if (options.planCurrent?.() === false) return { response: { stopReason: 'goal-revision-conflict', text: '' }, trace };
+      const response = await raceAbort(this.provider.complete(history, modelTools(tools), signal), signal); trace.push(response);
+      if (options.planCurrent?.() === false) return { response: { stopReason: 'goal-revision-conflict', text: '' }, trace };
       if (!response.toolCalls?.length) return { response, trace };
       if (signal?.aborted) { this.provider.cancel(); throw new DOMException('The operation was aborted', 'AbortError'); }
       const byId = new Map<string, Awaited<ReturnType<ToolRouter['invoke']>>>();
       for (const call of response.toolCalls) {
         if (signal?.aborted) { this.provider.cancel(); throw new DOMException('The operation was aborted', 'AbortError'); }
-        byId.set(call.id, await this.router.invoke(call, { goalId: options.goalId, goalRevision: options.goalRevision, owner: options.owner, signal }));
+        if (options.planCurrent?.() === false) return { response: { stopReason: 'goal-revision-conflict', text: '' }, trace };
+        byId.set(call.id, await this.router.invoke(call, { goalId: options.goalId, goalRevision: options.goalRevision, owner: options.owner, signal, model: true }));
       }
       if (signal?.aborted) { this.provider.cancel(); throw new DOMException('The operation was aborted', 'AbortError'); }
       history.push({ role: 'assistant', content: response.text ?? '', toolCalls: response.toolCalls });
@@ -914,13 +930,13 @@ export class AgentLoop {
   private freshSession(source: { goalId?: string; goalRevision?: number; owner?: string }, readOnly: boolean) {
     return new ProviderSession({
       providers: { selected: this.session!.modelProvider },
-      tools: readOnly ? defaultTools.filter(tool => continuationTools.has(tool.name)) : defaultTools,
+      tools: readOnly ? defaultTools.filter(tool => continuationTools.has(tool.name)) : modelTools(defaultTools),
       context: this.modelContext,
       maxTurns: this.maxTurns,
       reportsMutationBoundary: true,
       execute: (call, signal, markMutation) => readOnly && !continuationTools.has(call.name)
         ? Promise.resolve({ callId: call.id, name: call.name, ok: false, error: 'model-continuation-read-only' })
-        : this.router.invoke(call, { goalId: source.goalId, goalRevision: source.goalRevision, owner: source.owner, signal, markMutation }),
+        : this.router.invoke(call, { goalId: source.goalId, goalRevision: source.goalRevision, owner: source.owner, signal, markMutation, model: true }),
     });
   }
 
@@ -933,6 +949,7 @@ export class AgentLoop {
     let providerFailed = false;
     try {
       await session.run(input ?? '', {
+        turnCurrent: options.planCurrent,
         signal, goalId: source.goalId, expectedRevision: source.goalRevision,
         getGoalRevision: () => current() && store.isOpenTurnCheckpoint(source) ? source.goalRevision : undefined,
         onPairedTools: (calls, results) => history.pair(calls, results),
@@ -961,6 +978,7 @@ export class AgentLoop {
     session.history.replace(history);
     try {
       await session.run(input ?? '', {
+        turnCurrent: options.planCurrent,
         signal, goalId: options.goalId, expectedRevision: options.goalRevision,
         getGoalRevision: () => continuation.current() ? options.goalRevision : undefined,
       });
@@ -988,11 +1006,19 @@ export class AgentLoop {
       if (options.continuation) return await this.runContinuation(messages.at(-1), signal, options);
       if (options.checkpointKey && options.store?.hasTurnCheckpoint(options.checkpointKey)) throw new Error('model-turn-checkpoint-held');
       if (options.checkpoint) return await this.runCheckpoint(messages.at(-1), signal, options);
-      this.runContext = { goalId: options.goalId, goalRevision: options.goalRevision, owner: options.owner };
+      const { goalId, goalRevision, owner, planCurrent, checkpointKey, store } = options;
       // Preserve any earlier messages of this call (usually just the user turn) in canonical
       // history, then run the final message so ProviderSession owns the tool loop.
       this.session!.prepareContext();
       const input = messages[messages.length - 1] ?? { role: 'user' as const, content: '' };
+      // Only the host binds a manual goal. A caller lacking that binding may
+      // still inspect context, but cannot plan against an unverified root.
+      const bound = goalId === undefined ? goalRevision === undefined
+        : checkpointKey?.goalId === goalId && checkpointKey.goalRevision === goalRevision
+          && store?.getGoalScoped(goalId, checkpointKey.scopeKey)?.status === 'active';
+      const plan = bound && input.role === 'user' && typeof input.content === 'string' && input.content.trim()
+        ? new AgentGoalPlan(goalId, goalRevision) : undefined;
+      this.runContext = { goalId, goalRevision, owner, plan };
       for (const message of messages.slice(0, -1)) this.session!.history.append(structuredClone(message));
       // Bound the canonical transcript without separating a tool call from its result.
       this.session!.history.trim(200);
@@ -1005,6 +1031,8 @@ export class AgentLoop {
         canonicalCompaction = history.compaction;
       }
       const result = await this.session!.run(structuredClone(input), {
+        turnCurrent: planCurrent,
+        planRevision: plan ? retained => plan.revisionIn(retained) : undefined,
         ...(signal ? { signal } : {}),
         ...(options.goalId ? { goalId: options.goalId } : {}),
         ...(options.goalRevision !== undefined ? { expectedRevision: options.goalRevision } : {}),
@@ -1014,12 +1042,14 @@ export class AgentLoop {
       // `turns` is the session-wide log; the trace is only this run's responses plus the final one.
       const count = this.session!.turnCursor - turnsBefore;
       const trace = [...(count ? result.turns.slice(-count).map(turn => turn.response) : []), result.response];
-      return { response: result.response, trace };
+      if (planCurrent?.() === false) throw new Error('goal-revision-conflict');
+      return { response: result.response, trace, ...(plan?.latest && { plan: plan.latest }) };
     } catch (error) {
       if (options.onPairedTools && signal.aborted && canonicalHistory && canonicalCompaction) this.session!.history.replace(canonicalHistory, canonicalCompaction);
       if (error instanceof Error && error.message.startsWith('goal-revision-conflict')) return { response: { stopReason: 'goal-revision-conflict', text: '' }, trace: [] as unknown[] };
       throw error;
     } finally {
+      this.runContext = {};
       release();
     }
   }

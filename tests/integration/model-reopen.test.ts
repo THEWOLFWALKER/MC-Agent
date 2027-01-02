@@ -11,13 +11,13 @@ import { SQLiteStore } from '../../src/persistence/store.js';
 
 const context = { accountId: 'recovery-fixture-account' };
 const original = { requestId: 'model-1', command: 'message', payload: { text: 'perform one action' } };
-const reply = { choices: [{ message: { content: null, tool_calls: [{ id: 'write', type: 'function', function: { name: 'send_chat', arguments: '{"text":"fixture external action"}' } }] }, finish_reason: 'tool_calls' }] };
+const reply = { choices: [{ message: { content: null, tool_calls: [{ id: 'write', type: 'function', function: { name: 'start_skill', arguments: '{"skill":"place_one","x":1,"y":0}' } }] }, finish_reason: 'tool_calls' }] };
 const output = (sink: string) => readFileSync(sink, 'utf8').trim().split('\n').filter(Boolean);
 class SinkBridge extends FakeClientBridge {
   constructor(private readonly sink: string, private readonly uncertain = false) { super(12, { context }); }
-  override dispatchChat(text: string) {
-    appendFileSync(this.sink, `${text}\n`, { flush: true });
-    const response = super.dispatchChat(text);
+  override place(x: number, y: number, commandId?: string) {
+    appendFileSync(this.sink, `place:${x},${y}\n`, { flush: true });
+    const response = super.place(x, y, commandId);
     return this.uncertain ? { ...response, accepted: false, ambiguous: true } : response;
   }
   // Explicitly exercise the factory's persisted interlock for a shutdown-capable body.
@@ -48,7 +48,8 @@ it('keeps a canceled model receipt and confirmed write across natural clean shut
     const pending = first.control.command(original);
     const gateDeadline = AbortSignal.timeout(2000);
     await Promise.race([followup, once(gateDeadline, 'abort').then(() => { throw new Error('follow-up gate timed out'); }), pending.then(() => { throw new Error('model turn finished before the follow-up gate'); })]);
-    expect(output(sink)).toEqual(['fixture external action']);
+    expect(output(sink)).toEqual(['place:1,0']);
+    expect(first.bridge.cell(1, 0)).toBe('blocked');
     expect(first.store.listEffects()).toMatchObject([{ status: 'confirmed' }]);
     expect(await first.close()).toEqual({ complete: true, uncertain: [] });
     const canceled = await pending;
@@ -68,14 +69,14 @@ it('keeps a canceled model receipt and confirmed write across natural clean shut
     expect(await reopened.control.command({ ...original, payload: { text: 'different' } })).toMatchObject({ state: 'conflict', code: 'command-payload-conflict' });
     expect(reopenedProviderCalls).toBe(0);
     expect(reopened.store.listEffects()).toMatchObject([{ status: 'confirmed' }]);
-    expect(output(sink)).toEqual(['fixture external action']);
+    expect(output(sink)).toEqual(['place:1,0']);
 
     expect(await reopened.control.command({ requestId: 'make-goal', command: 'goal.set', payload: { goalId: 'goal', text: 'first', status: 'paused' } })).toMatchObject({ state: 'terminal' });
     expect(await reopened.control.command({ requestId: 'revise-goal', command: 'goal.revise', payload: { goalId: 'goal', expectedRevision: 1, change: 'second' } })).toMatchObject({ state: 'terminal' });
     expect(await reopened.control.command({ requestId: 'stale-goal', command: 'message', payload: { goalId: 'goal', goalRevision: 1, text: 'late' } })).toMatchObject({ state: 'conflict', code: 'goal-revision-conflict' });
     expect(reopened.store.getGoal('goal')?.revision).toBe(2);
     expect(reopenedProviderCalls).toBe(0);
-    expect(output(sink)).toEqual(['fixture external action']);
+    expect(output(sink)).toEqual(['place:1,0']);
   } finally {
     await reopened?.close();
     await first?.close();
@@ -108,7 +109,8 @@ it.each(['first-provider', 'pre-dispatch-refusal', 'uncertain-after-dispatch'] a
     await Promise.race([gate, receipt.then(received => { throw new Error(`finished before gate: ${received.code}`); }), once(AbortSignal.timeout(2000), 'abort').then(() => { throw new Error('follow-up gate timed out'); })]);
     expect(calls).toBe(mode === 'first-provider' ? 1 : 2);
     if (mode === 'pre-dispatch-refusal') expect(JSON.stringify(followupRequest)).toContain('input-disabled');
-    expect(output(sink)).toEqual(mode === 'uncertain-after-dispatch' ? ['fixture external action'] : []);
+    expect(output(sink)).toEqual(mode === 'uncertain-after-dispatch' ? ['place:1,0'] : []);
+    expect(runtime.bridge.cell(1, 0)).toBe(mode === 'uncertain-after-dispatch' ? 'blocked' : 'free');
     expect(runtime.store.listEffects().map(effect => effect.status)).toEqual(mode === 'uncertain-after-dispatch' ? ['ambiguous'] : []);
     expect(await runtime.close()).toMatchObject({ complete: true });
     expect(await receipt).toMatchObject(mode === 'uncertain-after-dispatch'
@@ -124,7 +126,7 @@ import { FakeClientBridge } from ${JSON.stringify(new URL('../../dist/bridge/fak
 import { createRuntime } from ${JSON.stringify(new URL('../../dist/execution/factory.js', import.meta.url).href)};
 class SinkBridge extends FakeClientBridge {
   constructor() { super(12, { context: ${JSON.stringify(context)} }); }
-  dispatchChat(text) { appendFileSync(process.env.FEC_TEST_SINK, text + '\\n', { flush: true }); return super.dispatchChat(text); }
+  place(x, y, commandId) { appendFileSync(process.env.FEC_TEST_SINK, 'place:' + x + ',' + y + '\\n', { flush: true }); return super.place(x, y, commandId); }
   async shutdown() {}
 }
 const runtime = createRuntime({ db: process.env.FEC_TEST_DB, bridge: new SinkBridge(), modelProvider: 'openai', transport: {
@@ -155,7 +157,7 @@ it.skipIf(process.platform === 'win32')('does not take over an unclean controlle
       exited.then(([code, signal]) => { throw new Error(`model child exited before follow-up: ${code}/${signal}`); }),
     ]);
     expect(ready).toBe('followup-entered');
-    expect(output(sink)).toEqual(['fixture external action']);
+    expect(output(sink)).toEqual(['place:1,0']);
     child.kill('SIGKILL');
     expect(await exited).toEqual([null, 'SIGKILL']);
     expect(JSON.parse(readFileSync(`${db}.owner.lock`, 'utf8'))).toMatchObject({ pid: child.pid });
@@ -169,7 +171,7 @@ it.skipIf(process.platform === 'win32')('does not take over an unclean controlle
     try {
       expect(() => { unexpected = createRuntime({ db, bridge: new SinkBridge(sink) }); }).toThrow('runtime-control-interlock-unclean');
     } finally { await unexpected?.close(); }
-    expect(output(sink)).toEqual(['fixture external action']);
+    expect(output(sink)).toEqual(['place:1,0']);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exit = once(child, 'exit', { signal: AbortSignal.timeout(2000) });

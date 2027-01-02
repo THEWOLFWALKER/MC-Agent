@@ -71,20 +71,23 @@ describe('assembly review regressions', () => {
 
   it('executes one scheduled write without its own effect events causing another decision', async () => {
     const bridge = new FakeClientBridge(12, { context: { accountId: 'scheduled-fixture' } });
-    const dispatch = vi.spyOn(bridge, 'dispatchChat');
+    const dispatch = vi.spyOn(bridge, 'place');
+    const chat = vi.spyOn(bridge, 'dispatchChat');
     const provider = {
       async complete(messages: readonly { role: string }[]) {
         if (messages.at(-1)?.role === 'tool') return { stopReason: 'end_turn', text: 'done' };
-        return { stopReason: 'tool_calls', toolCalls: [{ id: 'chat', name: 'send_chat', arguments: '{"text":"send once"}' }] };
+        return { stopReason: 'tool_calls', toolCalls: [{ id: 'place', name: 'start_skill', arguments: '{"skill":"place_one","x":1,"y":0}' }] };
       }, cancel() {},
     };
     const runtime = createRuntime({ bridge, provider });
     try {
       await runtime.start();
-      await runtime.control.command({ requestId: 'goal', command: 'goal.set', payload: { goalId: 'review', text: 'send once' } });
+      await runtime.control.command({ requestId: 'goal', command: 'goal.set', payload: { goalId: 'review', text: 'place one stone' } });
       await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
       await delay(90);
       expect(dispatch).toHaveBeenCalledOnce();
+      expect(chat).not.toHaveBeenCalled();
+      expect(bridge.cell(1, 0)).toBe('blocked');
       expect(runtime.store.listEffects().map(effect => effect.status)).toEqual(['confirmed']);
     } finally { await runtime.close(); }
   });
@@ -107,22 +110,25 @@ describe('assembly review regressions', () => {
 
   it('keeps the write receipt and replays an incomplete model turn without dispatching again', async () => {
     const bridge = new FakeClientBridge();
-    const dispatch = vi.spyOn(bridge, 'dispatchChat');
+    const dispatch = vi.spyOn(bridge, 'place');
+    const chat = vi.spyOn(bridge, 'dispatchChat');
     let calls = 0;
     const runtime = createRuntime({ bridge, modelProvider: 'openai', transport: { async post() {
       if (++calls === 1) return { choices: [{ message: { content: null, tool_calls: [{
-        id: 'send', type: 'function', function: { name: 'send_chat', arguments: '{"text":"sent before provider failure"}' },
+        id: 'place', type: 'function', function: { name: 'start_skill', arguments: '{"skill":"place_one","x":1,"y":0}' },
       }] }, finish_reason: 'tool_calls' }] };
       throw new ProviderError('fixture-provider-unavailable', 401);
     } } });
     try {
       await runtime.start();
-      const request = { requestId: 'send', command: 'message', payload: { text: 'send once' } };
+      const request = { requestId: 'place', command: 'message', payload: { text: 'place one stone' } };
       const receipt = await runtime.control.command(request);
       expect(receipt).toMatchObject({ state: 'unknown', code: 'model-turn-incomplete', result: { toolTurnsCompleted: 1 } });
       expect(runtime.store.listEffects().map(effect => effect.status)).toEqual(['confirmed']);
       expect(await runtime.control.command(request)).toEqual(receipt);
       expect(dispatch).toHaveBeenCalledOnce();
+      expect(chat).not.toHaveBeenCalled();
+      expect(bridge.cell(1, 0)).toBe('blocked');
       expect(calls).toBe(2);
     } finally { await runtime.close(); }
   });
@@ -174,21 +180,30 @@ describe('assembly review regressions', () => {
   it('fences an in-flight model response at the revision selected by the control command', async () => {
     const bridge = new FakeClientBridge(12, { context: { accountId: 'goal-revision-fixture' } });
     const dispatch = vi.spyOn(bridge, 'dispatchChat');
+    const place = vi.spyOn(bridge, 'place');
     const store = new SQLiteStore(':memory:');
+    let calls = 0;
     const runtime = createRuntime({ bridge, store, modelProvider: 'openai', transport: { async post() {
+      calls++;
       store.reviseGoal('goal', 1, 'new direction');
       return { choices: [{ message: { content: null, tool_calls: [{
-        id: 'late', type: 'function', function: { name: 'send_chat', arguments: '{"text":"old direction"}' },
+        id: 'late', type: 'function', function: { name: 'start_skill', arguments: '{"skill":"place_one","x":1,"y":0}' },
       }] }, finish_reason: 'tool_calls' }] };
     } } });
     try {
       await runtime.start();
-      const goal = await runtime.control.command({ requestId: 'goal', command: 'goal.set', payload: { goalId: 'goal', text: 'old direction', status: 'paused' } });
+      // Only the explicit message drives the turn. A paused goal would now
+      // conflict before the provider, never exercising the late-reply fence.
+      runtime.scheduler.pause();
+      const goal = await runtime.control.command({ requestId: 'goal', command: 'goal.set', payload: { goalId: 'goal', text: 'old direction', status: 'active' } });
       expect(goal.state).toBe('terminal');
       const message = await runtime.control.command({ requestId: 'late-response', command: 'message', payload: { goalId: 'goal', text: 'act on the goal' } });
       expect(message).toMatchObject({ state: 'conflict', code: 'goal-revision-conflict' });
+      expect(calls).toBe(1);
       expect(store.getGoal('goal')?.revision).toBe(2);
       expect(dispatch).not.toHaveBeenCalled();
+      expect(place).not.toHaveBeenCalled();
+      expect(store.listEffects()).toHaveLength(0);
     } finally { await runtime.close(); store.close(); }
   });
 

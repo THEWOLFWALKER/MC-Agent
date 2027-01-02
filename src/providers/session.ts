@@ -35,6 +35,9 @@ export type ProviderSessionOptions = {
 
 export type ProviderSessionRunOptions = {
   signal?: AbortSignal;
+  /** Live authorization and user-intent fence, including turns without a durable goal. */
+  turnCurrent?: () => boolean;
+  planRevision?: (retained: readonly ModelMessage[]) => number | 'expired';
   /**
    * Application-level decision identity. Reusing it is an explicit "retry the same logic
    * action" request; omitting it starts a new decision, so identical text/arguments execute
@@ -149,7 +152,7 @@ export class ProviderSession {
     return key;
   }
 
-  private requestMessages(goalId: string | undefined) {
+  private requestMessages(goalId: string | undefined, planRevision?: ProviderSessionRunOptions['planRevision']) {
     const injected: ModelMessage[] = [];
     const context = this.context;
     const prepared: PreparedModelContext | undefined = context && ('prepare' in context
@@ -173,7 +176,14 @@ export class ProviderSession {
         content: `History was compacted: ${compact.omittedMessages} messages and ${compact.omittedToolResults} tool results omitted. Retrieve needed facts again.`,
       });
     }
-    const messages = [...injected, ...this.history.snapshot()];
+    const retained = this.history.snapshot();
+    if (planRevision) {
+      const revision = planRevision(retained);
+      injected.push({ role: 'system', content: revision === 'expired'
+        ? 'This turn’s plan expired. Do not continue it. Plans never authorize or prove execution.'
+        : `Current turn plan revision: ${revision}. Earlier turns’ plans are inactive. Plans never authorize or prove execution.` });
+    }
+    const messages = [...injected, ...retained];
     if (utf8Bytes(JSON.stringify({ messages, tools: this.tools })) > this.maxRequestBytes) {
       throw new ProviderError('provider-request-budget-exceeded');
     }
@@ -204,7 +214,8 @@ export class ProviderSession {
     const { signal } = options;
     const goalRevision = () => options.goalId && options.getGoalRevision
       ? options.getGoalRevision(options.goalId) : options.expectedRevision;
-    const goalCurrent = () => options.expectedRevision === undefined || goalRevision() === options.expectedRevision;
+    const goalCurrent = () => options.turnCurrent?.() !== false
+      && (options.expectedRevision === undefined || goalRevision() === options.expectedRevision);
     const current = () => !signal?.aborted && this.context?.identity() === identity && goalCurrent();
     const requireCurrent = () => {
       if (signal?.aborted) throw abortError();
@@ -218,7 +229,7 @@ export class ProviderSession {
     for (let turn = 0; turn < this.maxTurns; turn++) {
       requireCurrent();
       let response: ModelResponse;
-      const { messages, confirmDelivery } = this.requestMessages(options.goalId);
+      const { messages, confirmDelivery } = this.requestMessages(options.goalId, options.planRevision);
       requireCurrent();
       try {
         const request = this.modelProvider.complete(messages, this.tools, signal);

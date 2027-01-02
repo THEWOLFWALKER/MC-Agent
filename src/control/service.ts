@@ -5,6 +5,7 @@ import { matchesBridgeScope, type ClientBridgeCapabilities } from '../bridge/cap
 import type { BodyContext } from '../contracts/index.js';
 import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import { redact } from '../diagnostics/redaction.js';
+import { goalFieldAcceptable, goalIdLimit, goalTextLimit } from '../contracts/goal-intent.js';
 import { collectDoctorReport, type DoctorOptions, type DoctorReport } from '../diagnostics/doctor.js';
 import { bodyStateFromObservation, legacyBodyStateView, currentBodyObservation, observationInventory, planarInventory, type BodyStateView, type WorldObservation } from '../motor/contracts.js';
 import { ProviderTurnIncomplete } from '../providers/session.js';
@@ -52,6 +53,11 @@ const terminal = new Set(['succeeded', 'failed', 'canceled']);
 /** Operator lifecycle commands must take effect even while paused; a replay after stop must not unpause. */
 const lifecycleCommands = new Set<CommandRequest['command']>(['disarm', 'pause', 'resume', 'stop', 'quit']);
 
+function checkGoalSize(id: string, text: string) {
+  if (!goalFieldAcceptable(id, goalIdLimit)) throw new Error('goal-id-too-long');
+  if (!goalFieldAcceptable(text, goalTextLimit)) throw new Error('goal-text-too-long');
+}
+
 export class ControlService {
   private paused = false;
   private checkpointInvalidationFailed = false;
@@ -87,6 +93,7 @@ export class ControlService {
   private committedClaimKey?: string;
   /** Aborts every AgentLoop run admitted through this service; replaced after each pause/stop. */
   private abortController = new AbortController();
+  private messageGeneration = new AbortController();
   constructor(runtime?: RuntimeAssembly, private readonly providerMetadataSource: ProviderMetadata | (() => ProviderMetadata) = { provider: 'unknown', configured: true, transport: 'unknown' }) {
     if (runtime) this.attach(runtime);
   }
@@ -432,6 +439,32 @@ export class ControlService {
     return read && this.runtime.store.getGoalScoped(goalId, read.scopeKey) ? goal : undefined;
   }
 
+  // Only a committed change to the scheduler's active goal supersedes a turn.
+  // A failed CAS, editing a queued goal, or saving while paused must not resume
+  // the scheduler or interrupt an independent explicit chat command.
+  private editGoal<T>(scope: import('../persistence/store.js').StableScopeRead, edit: () => T): T {
+    const { store, scheduler } = this.runtime;
+    const active = () => {
+      const row = store.currentGoalForScope(scope);
+      return row?.status === 'active' ? row : undefined;
+    };
+    const before = active();
+    const result = edit();
+    let changed = true;
+    try {
+      const after = active();
+      changed = before?.goal_id !== after?.goal_id || before?.revision !== after?.revision;
+    } finally {
+      if (changed) {
+        const old = this.messageGeneration;
+        this.messageGeneration = new AbortController();
+        old.abort();
+        try { scheduler.humanControl('goal-changed'); } catch { /* interrupted before audit publication */ }
+      }
+    }
+    return result;
+  }
+
   /** Command receipts are scoped by the full stable body identity when it is available. */
   private commandScope(): string { return commandScopeFor(this.runtime.bridge.context); }
 
@@ -695,18 +728,27 @@ export class ControlService {
         const existing = this.runtime.store.getGoal(p.goalId);
         if (existing && !this.runtime.store.getGoalScoped(p.goalId, read.scopeKey)) throw new Error(`goal-scope-mismatch:${p.goalId}`);
         const revision = existing ? existing.revision + 1 : 1; if (request.expectedRevision !== undefined && (existing?.revision ?? 0) !== request.expectedRevision) throw new Error(`goal-revision-conflict:${existing?.revision ?? 0}`);
-        this.runtime.store.saveGoal({ goalId: p.goalId, revision, status: p.status ?? existing?.status ?? 'active', text: p.text, context: read.scope }, p.createOnly);
+        // A historical oversized row must still be stoppable, never reactivated
+        // or rewritten through this exception. The CAS above must be explicit.
+        const retire = existing && !p.createOnly && request.expectedRevision === existing.revision
+          && p.text === existing.spec?.text && ((existing.status === 'active' && p.status === 'paused') ||
+            ((existing.status === 'active' || existing.status === 'paused') && (p.status === 'completed' || p.status === 'canceled')));
+        if (!retire) checkGoalSize(p.goalId, p.text);
+        this.editGoal(read, () => this.runtime.store.saveGoal({ goalId: p.goalId, revision, status: p.status ?? existing?.status ?? 'active', text: p.text, context: read.scope }, p.createOnly));
         return { requestId: request.requestId, command: request.command, state: 'terminal', result: this.scopedGoal(p.goalId), payloadHash: '' };
       }
       case 'goal.revise': {
         const p = GoalRevisePayloadSchema.parse(payload);
+        checkGoalSize(p.goalId, p.change);
         // A foreign-scope goal id is not addressable through this body's control surface (G7).
-        const scoped = this.scopedGoal(p.goalId);
-        if (!scoped) return { requestId: request.requestId, command: request.command, state: 'rejected', code: `goal-scope-mismatch:${p.goalId}`, payloadHash: '' };
-        const result = this.runtime.store.reviseGoal(p.goalId, p.expectedRevision ?? request.expectedRevision ?? 0, p.change); return { requestId: request.requestId, command: request.command, state: 'terminal', result, payloadHash: '' };
+        const read = this.stableScopeRead();
+        if (!read || !this.runtime.store.getGoalScoped(p.goalId, read.scopeKey)) return { requestId: request.requestId, command: request.command, state: 'rejected', code: `goal-scope-mismatch:${p.goalId}`, payloadHash: '' };
+        const result = this.editGoal(read, () => this.runtime.store.reviseGoal(p.goalId, p.expectedRevision ?? request.expectedRevision ?? 0, p.change));
+        return { requestId: request.requestId, command: request.command, state: 'terminal', result, payloadHash: '' };
       }
       case 'message': {
         const p = MessagePayloadSchema.parse(payload);
+        if (/^[\s\p{Cf}\p{Cc}]*[\/／∕⁄]/u.test(p.text)) throw new Error('unknown-slash-command');
         if (this.paused) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'paused', result: { queued: false }, payloadHash: '' };
         const goal = p.goalId ? this.scopedGoal(p.goalId) : undefined;
         if (p.goalId && !goal) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'goal-scope-mismatch', payloadHash: '' };
@@ -717,15 +759,20 @@ export class ControlService {
           ? { scopeKey: scope.scopeKey, goalId: p.goalId, goalRevision } : undefined;
         const owner = this.runtime.ownerId;
         const fence = this.controlFence();
+        const signal = AbortSignal.any([this.abortSignal, this.messageGeneration.signal]);
+        const generation = this.runtime.scheduler.generation;
+        const live = () => !signal.aborted && !this.closed && !this.paused && !this.pausing && !this.stopping
+          && this.runtime.ownerId === owner && this.runtime.scheduler.generation === generation && this.controlFence() === fence;
         const current = () => {
-          const row = checkpointKey && store.getGoalScoped(checkpointKey.goalId, checkpointKey.scopeKey);
-          return Boolean(row?.status === 'active' && row.revision === goalRevision && !this.paused && !this.stopping
-            && !this.checkpointInvalidationFailed && this.controlFence() === fence && this.runtime.observationAvailable());
+          if (!live() || !scope || !checkpointKey || this.checkpointInvalidationFailed || !this.runtime.observationAvailable()) return false;
+          const row = store.currentGoalForScope(scope);
+          return row?.status === 'active' && row.goal_id === checkpointKey.goalId && row.revision === goalRevision;
         };
         if (p.checkpoint || p.resume) {
           if (!checkpointKey || !this.runtime.modelCheckpointDurable || !current()) throw new Error('model-continuation-unavailable');
           this.runtime.enableModelCheckpointInterlock();
         } else if (checkpointKey && store.hasTurnCheckpoint(checkpointKey)) throw new Error('model-turn-checkpoint-held');
+        else if (p.goalId !== undefined ? !current() : p.goalRevision !== undefined) throw new Error('goal-revision-conflict');
         const source = p.checkpoint && checkpointKey ? { ...checkpointKey, owner, requestId: request.requestId, payloadHash: receipt.payloadHash } : undefined;
         const resume = p.resume;
         const continuation = resume && checkpointKey ? { current, claim: () => {
@@ -734,7 +781,8 @@ export class ControlService {
             history => Boolean(messages = restoreCheckpoint(history)));
           return claimed ? messages : undefined;
         } } : undefined;
-        const run = await this.runtime.loop.run([{ role: 'user', content: p.text }], undefined, this.abortSignal, {
+        const run = await this.runtime.loop.run([{ role: 'user', content: p.text }], undefined, signal, {
+          planCurrent: p.goalId ? current : live,
           goalId: p.goalId, goalRevision, store, owner, checkpointKey, checkpoint: source, checkpointCurrent: source ? current : undefined, continuation,
         });
         if (this.stopping) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'stopping', result: { queued: false }, payloadHash: '' };
