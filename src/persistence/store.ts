@@ -760,14 +760,28 @@ export class SQLiteStore {
       .map(row => this.getExecution(row.execution_id)).filter((row): row is NonNullable<typeof row> => Boolean(row));
   }
 
-  cancelExecutionsForScope(read: StableScopeRead, executionIds: string[], reason = 'operator-stop') {
-    const canceled: string[] = [];
-    const update = this.db.prepare(`UPDATE executions SET status='canceled', reason=? WHERE execution_id=? AND scope_key=? AND ${this.actionableExecution} AND status NOT IN ('succeeded','failed','canceled')`);
-    for (const id of executionIds) {
-      const result = update.run(reason, id, read.scopeKey);
-      if (result.changes > 0) canceled.push(id);
-    }
-    return canceled;
+  cancelActiveForScope(read: StableScopeRead) {
+    // Updates can change another row's eligibility via effects. Recheck each
+    // write; advance by ID rather than offset as the active set shrinks.
+    const eligible = `scope_key=? AND status NOT IN ('succeeded','failed','canceled') AND ${this.actionableExecution}`;
+    return this.transaction(() => {
+      const first = this.db.prepare(`SELECT execution_id FROM executions WHERE ${eligible} ORDER BY execution_id LIMIT 500`);
+      const next = this.db.prepare(`SELECT execution_id FROM executions WHERE ${eligible} AND execution_id>? ORDER BY execution_id LIMIT 500`);
+      const update = this.db.prepare(`UPDATE executions SET status='canceled', reason='operator-stop' WHERE execution_id=? AND ${eligible}`);
+      const canceled: string[] = [];
+      let truncated = false;
+      let rows = first.all(read.scopeKey) as { execution_id: string }[];
+      for (;;) {
+        for (const { execution_id: id } of rows) {
+          if (update.run(id, read.scopeKey).changes === 0) continue;
+          if (canceled.length < 500) canceled.push(id);
+          else truncated = true;
+        }
+        if (rows.length < 500) break;
+        rows = next.all(read.scopeKey, rows[rows.length - 1]!.execution_id) as typeof rows;
+      }
+      return { canceled, ...(truncated ? { canceledTruncated: true } : {}) };
+    });
   }
 
   countExecutions(scopeKey?: string) {

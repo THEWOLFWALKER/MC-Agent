@@ -800,7 +800,7 @@ export class ControlService {
         }
       }
       case 'stop': {
-        if (this.stopping) { const canceled = await this.cancelActiveExecutions(); const body = await this.releaseBody(); return { requestId: request.requestId, command: request.command, state: 'accepted', result: { stopping: true, canceled, body }, payloadHash: '' }; }
+        if (this.stopping) { const report = await this.cancelActiveExecutions(); const body = await this.releaseBody(); return { requestId: request.requestId, command: request.command, state: 'accepted', result: { stopping: true, ...report, body }, payloadHash: '' }; }
         const fence = this.controlFence();
         this.abortActive(); this.stopping = true; this.paused = true; this.runtime.scheduler.close(); this.runtime.lifecycle.humanControl('stop');
         const retired = this.invalidateModelCheckpoints();
@@ -809,10 +809,10 @@ export class ControlService {
         // Capture what was in flight: the aborted message receipt settles before the stop event is published.
         await this.settled(this.activeExcept(claimKey));
         if (this.controlFence() !== fence) return { requestId: request.requestId, command: request.command, state: 'unknown', code: 'body-context-changed', result: { stopping: true, body }, payloadHash: '' };
-        const canceled = await this.cancelActiveExecutions();
-        this.runtime.session.events.publish('runtime.stopping', { reason: 'stop', canceled, body }, true);
+        const report = await this.cancelActiveExecutions();
+        this.runtime.session.events.publish('runtime.stopping', { reason: 'stop', ...report, body }, true);
         return { requestId: request.requestId, command: request.command, state: retired ? 'accepted' : 'unknown',
-          ...(!retired ? { code: 'model-checkpoint-invalidation-failed' } : {}), result: { stopping: true, canceled, body }, payloadHash: '' };
+          ...(!retired ? { code: 'model-checkpoint-invalidation-failed' } : {}), result: { stopping: true, ...report, body }, payloadHash: '' };
       }
       case 'cancel': {
         const p = CancelPayloadSchema.parse(payload);
@@ -835,14 +835,14 @@ export class ControlService {
         if (this.controlFence() !== fence) return { requestId: request.requestId, command: request.command, state: 'unknown', code: 'body-context-changed', result: { stopping: true, body }, payloadHash: '' };
         await this.settled(this.activeExcept(claimKey));
         if (this.controlFence() !== fence) return { requestId: request.requestId, command: request.command, state: 'unknown', code: 'body-context-changed', result: { stopping: true, body }, payloadHash: '' };
-        const canceled = await this.cancelActiveExecutions();
-        try { this.runtime.session.events.publish('runtime.shutdown-requested', { canceled, body }, true); } catch { /* cleanup must still run */ }
+        const cancellations = await this.cancelActiveExecutions();
+        try { this.runtime.session.events.publish('runtime.shutdown-requested', { ...cancellations, body }, true); } catch { /* cleanup must still run */ }
         this.committedClaimKey = claimKey;
         const payloadHash = canonicalPayloadHash({ command: request.command, payload: request.payload, expectedRevision: request.expectedRevision });
         const envelope = (report: { complete: boolean; uncertain: string[] }): CommandResult => ({
           requestId: request.requestId, command: request.command, state: report.complete ? 'accepted' : 'unknown',
           ...(report.complete ? {} : { code: 'shutdown-unverified' }),
-          result: { stopping: true, canceled, body, cleanup: report.complete ? 'complete' : 'uncertain', uncertain: report.uncertain, closed: report.complete }, payloadHash,
+          result: { stopping: true, ...cancellations, body, cleanup: report.complete ? 'complete' : 'uncertain', uncertain: report.uncertain, closed: report.complete }, payloadHash,
         });
         let receiptWritten = false;
         const report = await this.runtime.close(shutdown => {
@@ -877,14 +877,10 @@ export class ControlService {
    * durable `canceled` status is reported as canceled: an invoke that succeeded but left the
    * row running is unconfirmed, not a cancellation, and a foreign row stays untouched.
    */
-  private async cancelActiveExecutions(): Promise<string[]> {
+  private async cancelActiveExecutions() {
     try { this.runtime.cancelOwnedExecutions(); } catch { /* physical owner abort remains best effort */ }
     const read = this.stableScopeRead();
-    if (!read) return [];
-    const ids = this.runtime.store.listExecutionsPageForScope(read, { limit: 500 }).items
-      .filter(execution => !terminal.has(execution.status)).map(execution => execution.executionId);
-    // Durable cancellation is one synchronous, bounded key snapshot; no router aliases or awaits.
-    return this.runtime.store.cancelExecutionsForScope(read, ids, 'operator-stop');
+    return read ? this.runtime.store.cancelActiveForScope(read) : { canceled: [] };
   }
 }
 
