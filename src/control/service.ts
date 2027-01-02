@@ -667,6 +667,7 @@ export class ControlService {
       }
       case 'goal.set': {
         const p = GoalSetPayloadSchema.parse(payload);
+        if (p.createOnly && request.expectedRevision !== 0) throw new Error('goal-create-requires-zero');
         // A goal id is only writable inside the scope that already owns it. Reusing an id from
         // another world must not overwrite its body_context (or its CAS chain) from here (G7).
         const read = this.stableScopeRead();
@@ -674,7 +675,7 @@ export class ControlService {
         const existing = this.runtime.store.getGoal(p.goalId);
         if (existing && !this.runtime.store.getGoalScoped(p.goalId, read.scopeKey)) throw new Error(`goal-scope-mismatch:${p.goalId}`);
         const revision = existing ? existing.revision + 1 : 1; if (request.expectedRevision !== undefined && (existing?.revision ?? 0) !== request.expectedRevision) throw new Error(`goal-revision-conflict:${existing?.revision ?? 0}`);
-        this.runtime.store.saveGoal({ goalId: p.goalId, revision, status: p.status ?? 'active', text: p.text, context: read.scope });
+        this.runtime.store.saveGoal({ goalId: p.goalId, revision, status: p.status ?? 'active', text: p.text, context: read.scope }, p.createOnly);
         return { requestId: request.requestId, command: request.command, state: 'terminal', result: this.scopedGoal(p.goalId), payloadHash: '' };
       }
       case 'goal.revise': {

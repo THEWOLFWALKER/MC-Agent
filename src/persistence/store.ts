@@ -345,9 +345,10 @@ export class SQLiteStore {
     return this.db.transaction(fn)();
   }
 
-  saveGoal(goal: { goalId: string; revision: number; status: string; text: string; context?: unknown }) {
+  saveGoal(goal: { goalId: string; revision: number; status: string; text: string; context?: unknown }, createOnly = false) {
     const timestamp = now();
     const current = this.getGoal(goal.goalId);
+    if (createOnly && current) throw new Error('goal-revision-conflict');
     // A goal's first revision is 0 or 1; any other first write is a skip and is rejected.
     if (!current && goal.revision !== 0 && goal.revision !== 1) throw new Error('goal-revision-conflict:0');
     // Only the next revision may be written; a repeat of the current revision is a conflict.
@@ -358,14 +359,18 @@ export class SQLiteStore {
     // Goal prose is model-authored and may echo operator secrets; redact at the persistence
     // boundary so every read path (HTTP, CLI, trace) inherits the protection (FEC-57).
     const text = String(redact(goal.text));
-    this.db.prepare(`INSERT INTO goals(goal_id,revision,status,body_context,spec_json,created_at,updated_at,scope_key,context_status)
-      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(goal_id) DO UPDATE SET revision=excluded.revision,
+    // A revision-zero goal is a real row. Only the INSERT can prove absence;
+    // a readback at revision one could belong to a competing creator.
+    const onConflict = createOnly ? 'DO NOTHING' : `DO UPDATE SET revision=excluded.revision,
       status=excluded.status, body_context=excluded.body_context, spec_json=excluded.spec_json, updated_at=excluded.updated_at,
       scope_key=excluded.scope_key, context_status=excluded.context_status
-      WHERE goals.revision=excluded.revision-1`)
+      WHERE goals.revision=excluded.revision-1`;
+    const write = this.db.prepare(`INSERT INTO goals(goal_id,revision,status,body_context,spec_json,created_at,updated_at,scope_key,context_status)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(goal_id) ${onConflict}`)
       .run(goal.goalId, goal.revision, goal.status, json(goal.context ?? 'simulated'), json({ text }), timestamp, timestamp, scopeKey, contextStatus);
     // A write that loses the revision race (or rolls the revision back) must fail, not silently no-op.
     const stored = this.getGoal(goal.goalId);
+    if (createOnly && (write.changes !== 1 || stored?.revision !== goal.revision)) throw new Error('goal-revision-conflict');
     if (!stored || stored.revision !== goal.revision) throw new Error(`goal-revision-conflict:${stored?.revision ?? 0}`);
   }
 

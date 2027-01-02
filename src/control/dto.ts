@@ -19,7 +19,8 @@ export const OperatorObserve = operatorScope.extend({ view: z.enum(['inventory',
 export const OperatorGather = operatorScope.extend({ block: z.string().regex(/^[a-z0-9_]{1,64}$/), count: z.number().int().min(1).max(16),
   minimum: z.number().int().min(1).max(1024).optional() });
 
-export const GoalSetPayloadSchema = z.object({ goalId: z.string().min(1), text: z.string().min(1), status: z.enum(['active', 'paused', 'completed', 'canceled']).optional() }).strict();
+export const GoalSetPayloadSchema = z.object({ goalId: z.string().min(1), text: z.string().min(1),
+  status: z.enum(['active', 'paused', 'completed', 'canceled']).optional(), createOnly: z.literal(true).optional() }).strict();
 export const GoalRevisePayloadSchema = z.object({ goalId: z.string().min(1), change: z.string().min(1), expectedRevision: z.number().int().nonnegative().optional() }).strict();
 export const MessagePayloadSchema = z.object({
   text: z.string().min(1), goalId: z.string().optional(), goalRevision: z.number().int().nonnegative().optional(),

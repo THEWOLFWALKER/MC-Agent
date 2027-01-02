@@ -2,7 +2,7 @@ import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
 import { fixtureScope, miningCall, miningResult, miningRun, rememberCall } from './fixtureMining';
-import { goalSaveRevision } from './goal-save';
+import { afterCreate, bindDraft, goalSaveRevision, type GoalDraft } from './goal-save';
 import { InventoryView, useInventory } from './InventoryView';
 import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
 import { useLandmark } from './PlayerLandmark';
@@ -154,7 +154,8 @@ export default function App() {
   const [conversation, setConversation] = useState<Array<{ role: string; text: string; state?: string; mining?: string; scope?: string }>>([]);
   const miningIds = useRef(new Map<string, boolean>());
   const [lastUpdated, setLastUpdated] = useState<string>();
-  const [goalId, setGoalId] = useState('goal-main');
+  const [goalDraft, setGoalDraft] = useState<GoalDraft>({ id: 'goal-main' });
+  const goalId = goalDraft.id;
   const [goalText, setGoalText] = useState('');
   const [message, setMessage] = useState('');
   const [selectedExecution, selectExecution] = useState('');
@@ -350,6 +351,10 @@ export default function App() {
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision, fixedOnly.current);
+      if (command === 'goal.set' && payload.createOnly === true) {
+        // A late receipt must not unlock a different draft, even after A → B → A.
+        setGoalDraft(current => current === goalDraft ? afterCreate(current, result) : current);
+      }
       if (pauseId && pauseAttempt.current === pauseId && result.status === 200) {
         const receipt = result.body as { command?: string; state?: string; result?: { paused?: boolean; settled?: boolean; releaseUncertain?: boolean } };
         if (receipt.command === 'pause' && receipt.state === 'terminal' && receipt.result?.paused === true
@@ -372,7 +377,7 @@ export default function App() {
       if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission, localScope]);
+  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission, localScope, goalDraft]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -457,10 +462,15 @@ export default function App() {
   const writeBlock = questionMode ? tr('只读提问模式', 'Read-only question mode') : commissionBlock ?? (turnPending ? 'Waiting for the current turn' : blocked ?? candidateBlock);
   const gameInput = status?.gameInput;
   const currentGoal = activeGoal && (activeGoal.status === 'active' || activeGoal.status === 'paused') ? activeGoal : undefined;
-  const revisionTarget = currentGoal && goalId.trim() && currentGoal.goal_id === goalId ? currentGoal : undefined;
+  const listed = goals.some(goal => goal.goal_id === goalId);
+  const createOnly = goalDraft.createOnly ?? !listed;
+  const intentChanged = goalDraft.conflict || (createOnly ? listed : !listed);
+  const revisionTarget = !intentChanged && currentGoal && goalId.trim() && currentGoal.goal_id === goalId ? currentGoal : undefined;
   const revisionMismatch = tr('目标编号须与当前目标完全一致。', 'Goal id must match the current goal exactly.');
-  const saveRevision = goalSaveRevision(goals, currentGoal, goalId);
-  const saveConflict = saveRevision === undefined && !goals.some(goal => goal.goal_id === goalId)
+  const saveRevision = intentChanged ? undefined : goalSaveRevision(goals, currentGoal, goalId);
+  const saveConflict = intentChanged
+    ? tr('目标记录已变化，不能覆盖。请核对已保存目标，再重新输入编号。', 'The goal record changed. Check saved goals and re-enter the ID before editing.')
+    : saveRevision === undefined && !listed
     ? tr('目标列表已满，无法确认该编号是否可用，暂不能保存。', 'The goal list is full. Cannot verify that this ID is available, so saving is disabled.')
     : tr('该编号已被占用，不能覆盖。请使用新编号。', 'This goal ID is in use and cannot be overwritten. Choose a new ID.');
   const actionReasons = {
@@ -618,11 +628,16 @@ export default function App() {
               {tr('上次暂停请求：尚未确认在途操作已停止。请先检查任务记录。', 'Last pause request: work in flight was not confirmed stopped. Check Tasks first.')}
             </p>}
             <div className="form">
-              <label>{tr('目标编号', 'Goal id')}<input value={goalId} onChange={event => setGoalId(event.target.value)} /></label>
-              <label>{tr('目标内容', 'Goal text')}<textarea rows={2} value={goalText} onChange={event => setGoalText(event.target.value)} /></label>
+              <label>{tr('目标编号', 'Goal id')}<input value={goalId} onChange={event => setGoalDraft(bindDraft(goals, event.target.value))} /></label>
+              <label>{tr('目标内容', 'Goal text')}<textarea rows={2} value={goalText} onChange={event => {
+                if (goalDraft.createOnly === undefined) setGoalDraft(bindDraft(goals, goalId));
+                setGoalText(event.target.value);
+              }} /></label>
               <div className="actions">
                 <button className="primary" disabled={Boolean(actionReasons.goal)} title={actionReasons.goal ? translate(actionReasons.goal, zh) : (zh ? undefined : 'Set goal')} onClick={() => {
-                  if (!actionReasons.goal && saveRevision !== undefined) void run('goal.set', { goalId, text: goalText }, saveRevision);
+                  if (!actionReasons.goal && saveRevision !== undefined) void run('goal.set', {
+                    goalId, text: goalText, ...(createOnly ? { createOnly: true } : {}),
+                  }, saveRevision);
                 }}>{tr('保存目标', 'Set goal')}</button>
                 <button disabled={Boolean(actionReasons.revise)} title={actionReasons.revise ? translate(actionReasons.revise, zh) : (zh ? undefined : 'Revise active goal')} onClick={() => {
                   if (!actionReasons.revise && revisionTarget) void run('goal.revise', { goalId, expectedRevision: revisionTarget.revision, change: goalText });
