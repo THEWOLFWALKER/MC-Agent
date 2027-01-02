@@ -7,12 +7,24 @@ import { createControlServer } from '../../src/server/index.js';
 import App from '../../web/src/App.js';
 
 // The real App, fetch client, SSE parser and React markup run without a browser.
-// Only hook scheduling and the browser's EventSource delivery are emulated.
-const hooks = vi.hoisted(() => ({ slots: [] as unknown[], index: 0, effects: [] as (() => unknown)[] }));
+// Emulate hook scheduling and browser lifecycle/EventSource delivery in Node.
+type Button = React.ReactElement<{ children?: React.ReactNode; onClick: () => void; disabled: boolean }>;
+const hooks = vi.hoisted(() => ({ slots: [] as unknown[], index: 0, effects: [] as (() => unknown)[], buttons: [] as Button[] }));
+// Observe real JSX elements without calling App outside React's renderer.
+vi.mock('react/jsx-dev-runtime', async importActual => {
+  const jsx = await importActual<typeof import('react/jsx-dev-runtime')>();
+  return { ...jsx, jsxDEV(...args: Parameters<typeof jsx.jsxDEV>) {
+    const element = jsx.jsxDEV(...args);
+    if (element.type === 'button') hooks.buttons.push(element as Button);
+    return element;
+  } };
+});
 vi.mock('react', async importActual => {
-  const react = await importActual<typeof React>();
+  const react = await importActual<typeof import('react') & { default: typeof React }>();
+  const useLayoutEffect = (effect: () => unknown) => { hooks.effects.push(effect); };
   return {
     ...react,
+    default: { ...react.default, useLayoutEffect },
     useState(initial: unknown) {
       const i = hooks.index++;
       if (!(i in hooks.slots)) hooks.slots[i] = typeof initial === 'function' ? initial() : initial;
@@ -26,7 +38,7 @@ vi.mock('react', async importActual => {
       return hooks.slots[i];
     },
     useEffect(effect: () => unknown) { hooks.effects.push(effect); },
-    useLayoutEffect(effect: () => unknown) { hooks.effects.push(effect); },
+    useLayoutEffect,
     useMemo(compute: () => unknown) { return compute(); },
     useCallback(callback: unknown) { return callback; },
   };
@@ -102,22 +114,29 @@ it.each([200, 500, 401])('renders scoped SSE totals and ignores a delayed HTTP %
         if (defer) { received(res.clone()); await gate; }
         return res;
       });
-      if (relative) requests.push(response);
+      // A failed poll aborts its sibling reads. Observe that cancellation only
+      // on the test tracker; the application still receives the original promise.
+      if (relative) requests.push(response.catch(error => {
+        if (!options?.signal?.aborted || error?.name !== 'AbortError') throw error;
+      }));
       return response;
     });
     vi.stubGlobal('EventSource', Source);
+    vi.stubGlobal('document', Object.assign(new EventTarget(), {
+      hidden: false, documentElement: { dataset: {}, lang: 'en' }, getElementById: () => null,
+    }));
+    vi.stubGlobal('window', new EventTarget());
     // Keep the English selectors deterministic even on a non-English Node host.
-    vi.stubGlobal('navigator', undefined);
+    vi.stubGlobal('navigator', { language: 'en-US' });
     const callInterval = vi.spyOn(globalThis, 'setInterval');
-    const renderApp = () => { hooks.index = 0; hooks.effects = []; return App(); };
-    const html = () => renderToStaticMarkup(renderApp());
-    function findButton(label: string, node: React.ReactNode): React.ReactElement<{ onClick: () => void; disabled: boolean }> | undefined {
-      if (Array.isArray(node)) return node.map(child => findButton(label, child)).find(Boolean);
-      if (!React.isValidElement<{ children?: React.ReactNode; onClick: () => void; disabled: boolean }>(node)) return;
-      if (node.type === 'button' && React.Children.toArray(node.props.children).filter(child => typeof child === 'string').join('') === label) return node;
-      return findButton(label, node.props.children);
-    }
-    const button = (label: string) => findButton(label, renderApp());
+    const html = () => {
+      hooks.index = 0; hooks.effects = []; hooks.buttons = [];
+      return renderToStaticMarkup(<App />);
+    };
+    const button = (label: string) => {
+      html();
+      return hooks.buttons.find(node => React.Children.toArray(node.props.children).filter(child => typeof child === 'string').join('') === label);
+    };
     const metric = () => /<span class="metric-value">([^<]+)<\/span><span class="metric-label">Executions<\/span>/.exec(html())?.[1];
     const settled = async () => {
       await Promise.all(requests.splice(0));
@@ -243,7 +262,11 @@ it.each([200, 500, 401])('renders scoped SSE totals and ignores a delayed HTTP %
   } finally {
     for (const stop of cleanup.reverse()) stop();
     hooks.slots = [];
+    hooks.effects = []; hooks.buttons = [];
     vi.unstubAllGlobals(); vi.restoreAllMocks();
+    // An aborted batch may leave a speculative, idle HTTP socket in Node's pool.
+    // Release only these test servers' sockets after the UI has unmounted.
+    oldServer.server.closeAllConnections(); newServer.server.closeAllConnections();
     try { await Promise.all([oldServer.close(), newServer.close()]); }
     finally { await Promise.all([oldRuntime.close(), newRuntime.close()]); }
   }

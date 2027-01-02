@@ -9,8 +9,8 @@ it.each(['missing-startup', 'late-startup', 'quit-hangs', 'log-fails'] as const)
   const root = await mkdtemp(join(tmpdir(), 'fec-owned-child-'));
   await mkdir(join(root, 'dist/cli'), { recursive: true });
   const childScript = `
-    const fs = require('node:fs');
-    const http = require('node:http');
+    import fs from 'node:fs';
+    import http from 'node:http';
     const kind = ${JSON.stringify(kind)};
     fs.writeFileSync('owned.pid', String(process.pid));
     // Emergency limit for the RED run; normal success must reap before this fires.
