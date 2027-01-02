@@ -35,7 +35,8 @@ it('rejects slash-prefixed messages before calling the model, including replay',
   const runtime = createRuntime({ provider: { complete, cancel() {} } });
   try {
     await runtime.start();
-    for (const [i, text] of ['/unrecognized', ' \n /say hello', '\u200b/command', '／chat', '∕say', '⁄chat'].entries()) {
+    for (const [i, text] of ['/unrecognized', ' \n /say hello', '\u200b/command', '／chat', '∕say', '⁄chat',
+      '\u034f/ghost', ' \u3164\u200b\u0001／ghost', '\u{E0100}⁄ghost', '\uFE0F∕ghost'].entries()) {
       const request = { requestId: `slash-${i}`, command: 'message', payload: { text } };
       const denied = await runtime.control.command(request);
       expect(denied).toMatchObject({ state: 'rejected', code: 'unknown-slash-command' });
@@ -43,6 +44,9 @@ it('rejects slash-prefixed messages before calling the model, including replay',
     }
     expect(complete).not.toHaveBeenCalled();
     expect(runtime.store.listEffects()).toHaveLength(0);
+    expect(await runtime.control.command({ requestId: 'ordinary', command: 'message', payload: { text: '\u034f解释 /ghost 的含义' } }))
+      .toMatchObject({ state: 'terminal' });
+    expect(complete).toHaveBeenCalledOnce();
   } finally { await runtime.close(); }
 });
 

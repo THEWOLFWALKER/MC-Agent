@@ -748,7 +748,7 @@ export class ControlService {
       }
       case 'message': {
         const p = MessagePayloadSchema.parse(payload);
-        if (/^[\s\p{Cf}\p{Cc}]*[\/／∕⁄]/u.test(p.text)) throw new Error('unknown-slash-command');
+        if (/^[\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}]*[\/／∕⁄]/u.test(p.text)) throw new Error('unknown-slash-command');
         if (this.paused) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'paused', result: { queued: false }, payloadHash: '' };
         const goal = p.goalId ? this.scopedGoal(p.goalId) : undefined;
         if (p.goalId && !goal) return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'goal-scope-mismatch', payloadHash: '' };
