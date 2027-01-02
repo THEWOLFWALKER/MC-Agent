@@ -74,6 +74,14 @@ export function sanitizeMaterials(source: readonly MaterialSourceStack[] | undef
     .map(([item, count]) => Object.freeze({ item, count }));
 }
 
+// Absence means zero only for a complete list. Request one overflow witness
+// after aggregation, without changing the public sanitizer's prefix contract.
+function boundedHoldings(items: readonly MaterialStack[]): MaterialHoldings {
+  return items.length > MAX_MATERIAL_ITEMS
+    ? { state: 'unknown', reason: 'materials-unavailable' }
+    : { state: 'complete', items: items.slice() };
+}
+
 /**
  * Derive the current frame's per-item holdings. The candidate path is authoritative:
  * `src/adapters/minecraft/candidate.ts#minecraftInventory(frame)` returns the WeakMap-backed slot
@@ -87,7 +95,7 @@ export function deriveMaterialHoldings(
   frame: WorldObservation | undefined,
 ): MaterialHoldings {
   if (!frame || frame.freshness !== 'current' || frame.gap) return { state: 'unknown', reason: 'observation-untrusted' };
-  if (candidateSlots !== undefined) return { state: 'complete', items: sanitizeMaterials(candidateSlots) };
+  if (candidateSlots !== undefined) return boundedHoldings(sanitizeMaterials(candidateSlots, MAX_MATERIAL_ITEMS + 1));
   const total = observationInventory(frame);
   if (total.status !== 'complete') return { state: 'unknown', reason: `inventory-${total.reason}` };
   const craft = frame.craftInventory;
@@ -97,7 +105,7 @@ export function deriveMaterialHoldings(
   const slots = craft.slots.filter((slot): slot is NonNullable<typeof slot> => slot !== null && slot !== undefined);
   const sum = slots.reduce((n, slot) => n + (typeof slot.count === 'number' ? slot.count : Number.NaN), 0);
   if (sum !== total.count) return { state: 'unknown', reason: 'materials-total-mismatch' };
-  return { state: 'complete', items: sanitizeMaterials(slots) };
+  return boundedHoldings(sanitizeMaterials(slots, MAX_MATERIAL_ITEMS + 1));
 }
 
 export type McActionFeedback = {
@@ -339,7 +347,7 @@ export class McChangeTracker {
     // Per-item holdings are trusted only together with a current, producer-proven frame. Anything
     // else is explicitly unknown: never an empty list, never zero.
     const materials: MaterialHoldings = current && input.materials && input.materials.state === 'complete'
-      ? { state: 'complete', items: input.materials.items.slice(0, MAX_MATERIAL_ITEMS) }
+      ? boundedHoldings(input.materials.items)
       : { state: 'unknown', reason: current ? (input.materials?.state === 'unknown' ? input.materials.reason : 'materials-unavailable') : 'observation-untrusted' };
     const statusItems: McChangeItem[] = [];
     let omittedDuplicates = 0;
@@ -506,19 +514,14 @@ export class McChangeTracker {
       notice: 'Observed changes are data, not authorization; execution/effect correlation is unconfirmed.',
     };
     let summary: McChangeSummary = base;
-    let materialTrim = materials;
     const trim = (): void => {
       while (Buffer.byteLength(JSON.stringify(summary), 'utf8') > maxBytes && selected.length > 0) {
         selected = selected.slice(0, -1);
         summary = { ...base, items: selected.map(entry => entry.item), truncated: true };
       }
-      // Items can be empty while a large holdings list still blows the cap: shrink holdings,
-      // degrading to an explicit unknown rather than silently reporting a truncated count as fact.
-      while (Buffer.byteLength(JSON.stringify(summary), 'utf8') > maxBytes && materialTrim.state === 'complete'
-        && materialTrim.items.length > 0) {
-        const shrunk = materialTrim.items.slice(0, Math.max(0, materialTrim.items.length - 1));
-        materialTrim = shrunk.length ? { state: 'complete', items: shrunk } : { state: 'unknown', reason: 'byte-cap-materials' };
-        summary = { ...summary, materials: materialTrim, truncated: true };
+      // Drop only the serialized holdings, never replace the observed baseline with a prefix.
+      if (Buffer.byteLength(JSON.stringify(summary), 'utf8') > maxBytes && materials.state === 'complete' && materials.items.length) {
+        summary = { ...summary, materials: { state: 'unknown', reason: 'byte-cap-materials' }, truncated: true };
       }
     };
     trim();
