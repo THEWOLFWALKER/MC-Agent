@@ -107,6 +107,8 @@ function ObservationPanel({ status, inventoryTotal }: { status?: Status; invento
   );
 }
 
+const deniedRead = (cause: unknown) => isAuthError(cause) || (cause instanceof ApiError && cause.status === 403);
+
 export default function App() {
   const [zh, setZh] = useState(initialChinese);
   const tr = (cn: string, en: string) => zh ? cn : en;
@@ -205,6 +207,21 @@ export default function App() {
   const [chatEpoch, setChatEpoch] = useState(0);
   const [deliveryUnknown, setDeliveryUnknown] = useState(false);
   const retireChat = useCallback(() => { setChatEpoch(++chatGeneration.current); }, []);
+  // A temporary stream outage is not an identity change. Retire local text only
+  // on an explicit denial, runtime restart, or a different account/server/world.
+  const privateEpoch = useRef(0);
+  const principal = useRef<string>();
+  const retirePrivate = useCallback(() => {
+    privateEpoch.current++; turnGeneration.current++;
+    setDraft(''); setMessage(''); setGoalDraft({ id:'goal-main' }); setGoalText('');
+    setHistory([]); setReply(undefined); setConversation([]); miningIds.current.clear();
+    chooseModel(''); chooseBody(''); retireChat();
+  }, [retireChat]);
+  const checkPrincipal = useCallback((context: Status['context'], restarted = false) => {
+    const next = JSON.stringify([context?.serverProfileId, context?.accountId, context?.worldGenerationId]);
+    if (restarted || (principal.current !== undefined && principal.current !== next)) retirePrivate();
+    principal.current = next;
+  }, [retirePrivate]);
   useEffect(() => {
     const hide = () => { if (document.hidden) retireChat(); };
     document.addEventListener('visibilitychange', hide);
@@ -231,6 +248,7 @@ export default function App() {
   const refresh = useCallback(async () => {
     if (refreshingRef.current) return;
     const generation = refreshGeneration.current;
+    const epoch = privateEpoch.current;
     const resync = inventoryResync.current;
     // Cancel only this batch of background reads, including stalled response bodies.
     // A failed sibling must not leave requests accumulating at each polling interval.
@@ -247,11 +265,12 @@ export default function App() {
         api.capabilities(signal), api.provider(signal), api.config(signal),
       ]);
       signal.throwIfAborted();
-      if (generation !== refreshGeneration.current) return 'superseded' as const;
+      if (epoch !== privateEpoch.current || generation !== refreshGeneration.current) return 'superseded' as const;
       if (nextConfig?.playerInventory !== undefined) inventoryOnly.current = true;
       if (nextConfig && Object.hasOwn(nextConfig,'firstBag')) { firstBagOnly.current = true; inventoryOnly.current = true; }
       if (nextConfig?.setupManaged === true) managed.current = true;
       if (nextConfig?.playerCommission && Object.hasOwn(nextConfig.playerCommission, 'fixed')) fixedOnly.current = true;
+      checkPrincipal(nextStatus.context);
       checkInventory(nextStatus, nextCapabilities.profile);
       checkLandmark(nextStatus);
       checkQuestion(nextStatus, nextCapabilities, nextProvider, nextConfig);
@@ -269,16 +288,18 @@ export default function App() {
       setCapabilities(nextCapabilities); setProvider(nextProvider); setConfig(nextConfig);
       setReadError(undefined); setPairingRequired(false); setHttpReadReady(true); setLastUpdated(new Date().toLocaleTimeString());
     } catch (cause) {
+      if (epoch !== privateEpoch.current) return;
+      const denied = deniedRead(cause);
+      if (!denied && generation !== refreshGeneration.current) return;
       interrupt();
-      if (generation !== refreshGeneration.current) return;
       setHttpReadReady(false);
-      if (isAuthError(cause)) { setPairingRequired(true); setReadError('This browser could not read the current status.'); }
+      if (denied) { retirePrivate(); setPairingRequired(true); setReadError('This browser could not read the current status.'); }
       else setReadError('The latest data could not be read. Previously loaded values may be out of date.');
     } finally {
       clearTimeout(deadline); batch.abort();
       refreshingRef.current = false; setRefreshing(false);
     }
-  }, [checkInventory, checkQuestion, checkCommission, checkLandmark, interrupt]);
+  }, [checkInventory, checkQuestion, checkCommission, checkLandmark, interrupt, checkPrincipal, retirePrivate]);
 
   useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2500); return () => clearInterval(timer); }, [refresh]);
 
@@ -307,7 +328,8 @@ export default function App() {
         }
         // An accepted snapshot supersedes reads already in flight, including from a retired boot.
         refreshGeneration.current++;
-        if (restarted) { setEvents([]); setHttpReadReady(false); chooseModel(''); chooseBody(''); setHistory([]); setReply(undefined); setConversation([]); }
+        checkPrincipal(snapshot.context, restarted);
+        if (restarted) { setEvents([]); setHttpReadReady(false); }
         applySnapshot(snapshot); setStream('open');
         // Snapshot read evidence does not grant HTTP write readiness or clear a pairing requirement.
         if (snapshot.state !== 'closed' && !snapshot.closed) setReadError(undefined);
@@ -321,7 +343,7 @@ export default function App() {
       },
     }, cursor.current);
     return stop;
-  }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion, checkCommission, checkLandmark]);
+  }, [applySnapshot, refresh, streamEpoch, interrupt, checkInventory, checkQuestion, checkCommission, checkLandmark, checkPrincipal]);
 
   const submitPair = async () => {
     if (pairLocked.current || !pairCode.trim()) return;
@@ -330,6 +352,7 @@ export default function App() {
     setPairState('pending'); setPairCode('');
     try {
       await pair(pairCode.trim());
+      retirePrivate();
       if (hasFixedGrant()) fixedOnly.current = true;
       question.pairedAgain();
       commission.pairedAgain();
@@ -368,10 +391,14 @@ export default function App() {
     }
     if (command === 'chat' && (chatGeneration.current !== chatEpoch || document.hidden || currentChatScope.current !== chatScope)) return;
     const pauseId = command === 'pause' ? ++pauseAttempt.current : undefined;
+    const epoch = privateEpoch.current;
     if (pauseId) setPauseUnconfirmed(true);
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
     try {
       const result = await api.command(command, payload, expectedRevision, fixedOnly.current);
+      if (epoch !== privateEpoch.current) return;
+      const denied = result.status === 401 || result.status === 403;
+      if (denied) retirePrivate();
       if (command === 'goal.set' || command === 'goal.revise') {
         // A late receipt must not unlock a different draft, even after A → B → A.
         setGoalDraft(current => current === goalDraft ? afterGoalWrite(current, command, result) : current);
@@ -393,7 +420,7 @@ export default function App() {
         return;
       }
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
-      if (command === 'message') {
+      if (command === 'message' && !denied) {
         const mining = localScope && command === 'message' && payload.text === 'gather stone' ? miningCall(result) : undefined;
         const unique = mining && rememberCall(miningIds.current, mining);
         setConversation(previous => [...previous.slice(-40).map(row => mining && !unique && row.mining === mining
@@ -404,6 +431,8 @@ export default function App() {
       else setFeedback(`${command}: ${state}`);
       if (result.status !== 401) await refresh();
     } catch (cause) {
+      if (epoch !== privateEpoch.current) return;
+      if (isAuthError(cause)) retirePrivate();
       clearInventory();
       if (command === 'chat') {
         setDeliveryUnknown(true);
@@ -411,7 +440,7 @@ export default function App() {
       } else if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission, localScope, goalDraft, chatEpoch, chatScope, retireChat]);
+  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission, localScope, goalDraft, chatEpoch, chatScope, retireChat, retirePrivate]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -439,6 +468,7 @@ export default function App() {
     const text = input.trim();
     if (dedicated || !text || !ready || busy || turnPending) return;
     const generation = ++turnGeneration.current;
+    const epoch = privateEpoch.current;
     const current = () => generation === turnGeneration.current;
     const report = (message: string) => { if (current()) setReply({ goal: text, message }); };
     if (reply) setHistory(previous => [...previous.slice(-19), reply]);
@@ -446,6 +476,8 @@ export default function App() {
     report('Checking the selected connection…');
     try {
       const next = await Promise.all([api.status(), api.capabilities(), api.provider()]);
+      if (epoch !== privateEpoch.current) return;
+      checkPrincipal(next[0].context);
       checkInventory(next[0], next[1].profile);
       if (!current()) return;
       if (connection(...next).key !== target.key) {
@@ -457,15 +489,17 @@ export default function App() {
       report('Waiting for the agent…');
       if (activeTab === 'overview') setDraft(previous => previous === input ? '' : previous);
       const result = await api.command('message', { text });
-      if (result.status === 401 || result.status === 403) clearInventory('denied');
-      if (!current()) return;
+      if (epoch !== privateEpoch.current) return;
+      if (result.status === 401 || result.status === 403) { retirePrivate(); clearInventory('denied'); }
       if (result.status === 401) { setPairingRequired(true); setHttpReadReady(false); return; }
+      if (!current()) return;
       const message = turnResponse(result);
       report(message);
       setConversation(previous => [...previous.slice(-38), { role: 'you', text }, { role: 'agent · game outcome not verified', text: message }]);
     } catch (error) {
+      if (epoch !== privateEpoch.current) return;
       clearInventory();
-      if (isAuthError(error)) { setPairingRequired(true); setHttpReadReady(false); }
+      if (deniedRead(error)) { retirePrivate(); setPairingRequired(true); setHttpReadReady(false); }
       else setCommandError('Connection unavailable. Check Tasks before retrying.');
       report('Outcome unknown.');
     } finally { setTurnPending(false); void refresh(); }
