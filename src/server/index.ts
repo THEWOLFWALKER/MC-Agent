@@ -476,6 +476,7 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
   const slowConsumerMs = Math.max(1, Math.trunc(options.sseSlowConsumerMs ?? 5_000));
   async function streamHandler(request: FastifyRequest, reply: FastifyReply) {
     if (!authorizeRequest(request, reply)) return reply;
+    const requiresSession = Boolean(pairing) && !hasBearer(request);
     const header = request.headers['last-event-id'];
     const query = request.query as { cursor?: string };
     const requestedFrame = Array.isArray(header) ? header[0] : header ?? query.cursor ?? '0';
@@ -542,6 +543,9 @@ export function createControlServer(runtimeOrControl: RuntimeAssembly | ControlS
      */
     const verifyStreamScope = (): boolean => {
       if (closed) return false;
+      // Pairing may expire during replay or between polls, independent of the
+      // runtime epoch. Close silently before writing even a terminal gap.
+      if (requiresSession && !sessionOf(request)) { finish(); return false; }
       if (control.eventsStreamEpoch() === bootEpoch) return true;
       // Bytes already submitted to TCP cannot be revoked. Do not attach any cursor
       // or scoped payload to this terminal signal.
