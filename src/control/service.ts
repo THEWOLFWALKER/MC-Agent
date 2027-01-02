@@ -568,6 +568,12 @@ export class ControlService {
       if (old.fullResult && typeof old.fullResult === 'object') return old.fullResult as CommandResult;
       return { requestId: request.requestId, command: request.command, state: replayState, ...(old.code ? { code: old.code } : {}), ...(old.result !== undefined ? { result: old.result } : {}), payloadHash };
     }
+    // A completed receipt above is a replay, not a new write. Once shutdown
+    // starts, admit neither a new goal mutation nor a pending receipt for it.
+    if (this.stopping && (request.command === 'goal.set' || request.command === 'goal.revise')) {
+      this.releaseClaim(claimKey, payloadHash);
+      return { requestId: request.requestId, command: request.command, state: 'rejected', code: 'stopping', payloadHash };
+    }
     try { this.runtime.store.addActionReceipt({ receiptId: randomUUID(), scope, commandId: request.requestId, status: 'pending', payloadHash, context, requestJsonHash }); }
     catch {
       // The command has not started. Reporting "accepted/in-flight" here would claim
