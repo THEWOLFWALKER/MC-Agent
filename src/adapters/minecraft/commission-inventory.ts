@@ -70,6 +70,9 @@ export class CommissionInventory {
     const held=this.slots[this.hand];
     if (held && held.item!=='dirt' && (life.get(held.item)??0)<=held.damage+1) return false;
     if (!this.slots.slice(9,45).some(s=>!s || s.item==='dirt' && s.count<64)) return false;
+    // The executor also caps occupied stacks across the whole window. Apply
+    // that veto before offering a one-shot preview, never instead of 9–44.
+    if (this.slots.filter(Boolean).length >= 36 && !this.slots.some(s=>s?.item==='dirt' && s.count<64)) return false;
     this.baseline={slots:this.slots.slice(),hand:this.hand,revision:this.revision};return true;
   }
   finish(){check(this.valid && this.baseline && this.revision===this.baseline.revision,'commission-tool-drift');this.finishing=true}
