@@ -2,6 +2,7 @@ import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
 import { fixtureScope, miningCall, miningResult, miningRun, rememberCall } from './fixtureMining';
+import { goalSaveRevision } from './goal-save';
 import { InventoryView, useInventory } from './InventoryView';
 import { PlayerInventory, inventoryOnlyConfig, SetupStopNotice } from './PlayerInventory';
 import { useLandmark } from './PlayerLandmark';
@@ -458,8 +459,13 @@ export default function App() {
   const currentGoal = activeGoal && (activeGoal.status === 'active' || activeGoal.status === 'paused') ? activeGoal : undefined;
   const revisionTarget = currentGoal && goalId.trim() && currentGoal.goal_id === goalId ? currentGoal : undefined;
   const revisionMismatch = tr('目标编号须与当前目标完全一致。', 'Goal id must match the current goal exactly.');
+  const saveRevision = goalSaveRevision(goals, currentGoal, goalId);
+  const saveConflict = saveRevision === undefined && !goals.some(goal => goal.goal_id === goalId)
+    ? tr('目标列表已满，无法确认该编号是否可用，暂不能保存。', 'The goal list is full. Cannot verify that this ID is available, so saving is disabled.')
+    : tr('该编号已被占用，不能覆盖。请使用新编号。', 'This goal ID is in use and cannot be overwritten. Choose a new ID.');
   const actionReasons = {
-    goal: busy ? 'A command is in flight' : writeBlock ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required' : undefined),
+    goal: busy ? 'A command is in flight' : writeBlock ?? (!goalId.trim() || !goalText.trim() ? 'Goal id and text are required'
+      : saveRevision === undefined ? saveConflict : undefined),
     revise: busy ? 'A command is in flight' : writeBlock ?? (!currentGoal ? 'No active goal to revise'
       : !revisionTarget ? revisionMismatch : !goalText.trim() ? 'Goal id and text are required' : undefined),
     pause: busy ? 'A command is in flight' : historyBlock ?? blocked ?? (status?.paused ? 'Runtime is already paused' : undefined),
@@ -615,12 +621,15 @@ export default function App() {
               <label>{tr('目标编号', 'Goal id')}<input value={goalId} onChange={event => setGoalId(event.target.value)} /></label>
               <label>{tr('目标内容', 'Goal text')}<textarea rows={2} value={goalText} onChange={event => setGoalText(event.target.value)} /></label>
               <div className="actions">
-                <button className="primary" disabled={Boolean(actionReasons.goal)} title={actionReasons.goal ? translate(actionReasons.goal, zh) : (zh ? undefined : 'Set goal')} onClick={() => void run('goal.set', { goalId, text: goalText }, activeGoal && activeGoal.goal_id === goalId ? activeGoal.revision : undefined)}>{tr('保存目标', 'Set goal')}</button>
+                <button className="primary" disabled={Boolean(actionReasons.goal)} title={actionReasons.goal ? translate(actionReasons.goal, zh) : (zh ? undefined : 'Set goal')} onClick={() => {
+                  if (!actionReasons.goal && saveRevision !== undefined) void run('goal.set', { goalId, text: goalText }, saveRevision);
+                }}>{tr('保存目标', 'Set goal')}</button>
                 <button disabled={Boolean(actionReasons.revise)} title={actionReasons.revise ? translate(actionReasons.revise, zh) : (zh ? undefined : 'Revise active goal')} onClick={() => {
                   if (!actionReasons.revise && revisionTarget) void run('goal.revise', { goalId, expectedRevision: revisionTarget.revision, change: goalText });
                 }}>{tr('修改目标', 'Revise goal')}</button>
               </div>
-              {actionReasons.revise === revisionMismatch && <p className="muted">{revisionMismatch}</p>}
+              {actionReasons.goal === saveConflict ? <p className="muted">{saveConflict}</p>
+                : actionReasons.revise === revisionMismatch && <p className="muted">{revisionMismatch}</p>}
               <label>{tr('发送给智能体的消息', 'Message to agent')}<textarea rows={2} value={message} onChange={event => setMessage(event.target.value)} /></label>
               <div className="actions">
                 <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ? translate(actionReasons.message, zh) : (zh ? undefined : 'Send message')} onClick={() => target.live ? void submitTurn(message) : void run('message', { text: message })}>{tr('发送消息', 'Send message')}</button>
