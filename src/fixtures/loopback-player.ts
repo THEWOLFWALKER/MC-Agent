@@ -97,12 +97,12 @@ async function compareTransfer(from: Socket, to: Socket, wire: Buffer, signal?: 
   }
 }
 
-// Clientbound single-block updates: (0,64,2) and (0,65,2), full cubes, not ore.
-function closePassage() {
+// Clientbound updates at (0,64,2) and (0,65,2): 1 is solid; 3 deliberately has no geometry.
+function passageUpdates(state: 1 | 3) {
   return join([64n, 65n].map(y => {
     const packed = Buffer.alloc(8);
     packed.writeBigUInt64BE((2n << 12n) | y);
-    return compressed(join([bytes(8), packed, bytes(1)]));
+    return compressed(join([bytes(8), packed, bytes(state)]));
   }));
 }
 
@@ -117,11 +117,13 @@ function gapUpdates() {
 }
 
 /** Local regression device. Neither peer runs Minecraft; all input goes to FakeHelperTransport. */
-export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: number; autoReconnect?: boolean; pairedReturn?: boolean; detour?: boolean; gap?: boolean } = {}) {
+export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: number; autoReconnect?: boolean; pairedReturn?: boolean; detour?: boolean; gap?: boolean; unknown?: boolean } = {}) {
   const detour = options.detour === true;
   const gap = options.gap === true;
-  if ((detour || gap) && ((detour && gap) || db !== ':memory:' || options.pairedReturn !== true || options.autoReconnect || options.disconnectOnWalk !== undefined)) {
-    throw new Error(gap ? 'invalid-fixture-gap' : 'invalid-fixture-detour');
+  const unknown = options.unknown === true;
+  const modes = [detour, gap, unknown].filter(Boolean).length;
+  if (modes && (modes > 1 || db !== ':memory:' || options.pairedReturn !== true || options.autoReconnect || options.disconnectOnWalk !== undefined)) {
+    throw new Error(unknown ? 'invalid-fixture-unknown' : gap ? 'invalid-fixture-gap' : 'invalid-fixture-detour');
   }
   let passageClosed = false;
   const bridge = new FakeClientBridge(12, { context: { serverProfileId: 'loopback-player', accountId: 'fixture' } });
@@ -340,7 +342,7 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
             const x = pose.x + unitX * distance;
             const z = pose.z + unitZ * distance;
             // Reject the entire swept footprint, including the corners of the 0.6-wide body.
-            if ((gap || passageClosed) && Math.min(pose.x, x) < 1.3 && Math.max(pose.x, x) > -0.3
+            if ((unknown || gap || passageClosed) && Math.min(pose.x, x) < 1.3 && Math.max(pose.x, x) > -0.3
               && Math.min(pose.z, z) < (gap ? 4.3 : 3.3) && Math.max(pose.z, z) > 1.7) return;
             const block = detour && !passageClosed && steps === 1 && pose.z < 1 && z >= 1 && x >= 0 && x < 1;
             pose.x = x;
@@ -348,7 +350,7 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
             await transfer(tx, rx, position(pose, 'motion'));
             if (block && active && tx === client && rx === upstream) {
               passageClosed = true;
-              await transfer(rx, tx, closePassage());
+              await transfer(rx, tx, passageUpdates(1));
             }
             await delay(12, undefined, { signal: motion.signal });
           }
@@ -425,7 +427,7 @@ export function createLoopbackPlayer(db: string, options: { disconnectOnWalk?: n
     await transfer(client, upstream, compressed(bytes(3)));
     await transfer(upstream, client, compressed(bytes(3)));
     await transfer(client, upstream, compressed(bytes(3)));
-    const terrain = gap ? [gapUpdates()] : passageClosed ? [closePassage()] : [];
+    const terrain = gap ? [gapUpdates()] : unknown ? [passageUpdates(3)] : passageClosed ? [passageUpdates(1)] : [];
     await transfer(upstream, client, join([position(pose, 'correction'), corridor(), ...terrain, oreUpdate(orePresent), inventoryUpdate(serverCount)]));
     await transfer(client, upstream, position(pose, 'confirm'));
     await waitFor(() => { try { return peek().cells.has(oreKey) && body.inventory !== undefined; } catch { return false; } }, signal);
