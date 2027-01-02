@@ -20,6 +20,31 @@ import type { Pose3D } from '../motor/types.js';
 import { createWindowsMotionSink } from '../bridge/windows/motion-sink.js';
 import type { ModelProvider } from '../providers/scripted/index.js';
 import { AuthCoordinator } from '../autonomous/session.js';
+import { SimulatedBodyAdapter } from './body-adapter.js';
+
+// Separate voxel simulator, not the horizontal-only protocol player. Only the
+// terrain and goal are scripted; the body must produce the jump and landing.
+export function createStepFixture() {
+  const bridge = new FakeClientBridge(12, { context: { serverProfileId: 'voxel-step', accountId: 'fixture' } });
+  let spent = false;
+  const provider: ModelProvider = {
+    cancel() {}, // Synchronous script: no outstanding transport to cancel.
+    async complete(messages) {
+      const last = messages.at(-1);
+      if (spent || last?.role !== 'user' || last.content !== 'step up') return { stopReason: 'end_turn' };
+      spent = true;
+      return { stopReason: 'tool_calls', toolCalls: [{ id: randomUUID(), name: 'start_skill',
+        arguments: JSON.stringify({ skill: 'navigate_to', x: 1, y: 1, z: 0 }) }] };
+    },
+  };
+  const runtime = createRuntime({ db: ':memory:', profile: 'simulated-3d', bridge, provider });
+  const adapter = runtime.bodyAdapter;
+  if (!(adapter instanceof SimulatedBodyAdapter)) throw Error('fixture-step-body-unavailable');
+  for (let x = 1; x <= 4; x++) for (let z = -1; z <= 1; z++) {
+    adapter.world.setBlock({ x, y: 0, z }, 'full_cube', 'stone');
+  }
+  return { runtime, adapter };
+}
 
 const loopback = '127.0.0.1';
 const bytes = (...values: number[]) => Buffer.from(values);

@@ -31,7 +31,7 @@ import { ProcessSupervisor, type ChildProcessLike } from '../bridge/supervisor.j
 import { spawnBridgeServiceProcess } from '../bridge/service/spawn.js';
 import type { BridgeServiceEntryConfig } from '../bridge/service/entry.js';
 import { runPlayReplay } from './play-replay.js';
-import { createLoopbackPlayer } from '../fixtures/loopback-player.js';
+import { createLoopbackPlayer, createStepFixture } from '../fixtures/loopback-player.js';
 import { createClientOfflineBridge } from '../bridge/client-offline.js';
 import { canonicalScopeKey, resolveStableScope } from '../contracts/context.js';
 import { readWorkspaceNote } from './workspace-note-input.js';
@@ -568,7 +568,7 @@ export type ServeStartupFields = {
   profile: string;
   db: string;
   pairing: boolean;
-  fixture?: 'loopback-player';
+  fixture?: 'loopback-player' | 'scripted-voxel-step';
   cliBearer?: string;
   webRoot?: string;
   config?: { path: string; profile: string | null; allowModelNetwork: boolean };
@@ -1174,8 +1174,47 @@ async function playerCheck(args: string[]) {
   } catch { return report('unknown'); }
 }
 
+// Fixed, local teaching exercise. No serve option merging, file credentials,
+// profile config, native helper, model credentials or persistent storage.
+async function serveStepFixture(args: string[]) {
+  const exact = ['serve', '--fixture-step', '--profile', 'simulated-3d', '--db', ':memory:', '--port', '0'];
+  if (args.length !== exact.length || args.some((value, i) => value !== exact[i]) || process.stdout.isTTY !== true
+    || Object.keys(process.env).some(key => /^(MINECRAFT_AGENT_|OPENAI_|ANTHROPIC_)/i.test(key))) {
+    throw Error('invalid-fixture-step');
+  }
+  const host = '127.0.0.1';
+  const webRoot = fileURLToPath(new URL('../web/', import.meta.url));
+  const pairingCode = generatePairingCode();
+  const { runtime } = createStepFixture();
+  let server: ReturnType<typeof createControlServer> | undefined;
+  try {
+    server = createControlServer(runtime, { host, webRoot, pairing: true, pairingCode });
+    await runtime.start();
+    const url = await listenServer(server, host, 0);
+    const doc = buildServeStartupDocument({ url, profile: 'simulated-3d', db: ':memory:',
+      pairing: true, fixture: 'scripted-voxel-step', webRoot }, { isTty: true, generatedPairingCode: pairingCode });
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearInterval(timer);
+        process.off('SIGINT', finish);
+        process.off('SIGTERM', finish);
+        resolve();
+      };
+      const timer = setInterval(() => { if (runtime.control.status().stopping) finish(); }, 25);
+      process.once('SIGINT', finish);
+      process.once('SIGTERM', finish);
+      try { console.log(doc); } catch { finish(); throw Error('fixture-step-start-failed'); }
+    });
+  } finally {
+    try { await server?.close(); } finally {
+      if (!(await runtime.close()).complete) throw Error('fixture-step-shutdown-uncertain');
+    }
+  }
+}
+
 export function main(argv = process.argv) {
   const args = argv.slice(2);
+  if (args.some(arg => /^--fixture-step(?:=|$)/.test(arg))) return serveStepFixture(args);
   // Never route malformed check arguments through Commander's value-echoing diagnostics.
   if (args[0] === 'player-check') return playerCheck(args.slice(1));
   // A bare global flag can swallow the command and otherwise start the default demo.
