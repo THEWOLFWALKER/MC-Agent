@@ -221,8 +221,8 @@ export class ControlService {
     // After a quit the store is closed; the control surface must still report the stopped state
     // instead of throwing on every status read until the caller shuts the server down.
     if (this.closed) return { ...optional, state: 'closed', paused: this.paused, stopping: true, closed: true, goal: null, executions: 0, context: { ...this.runtime.bridge.context }, body: this.bodyState(), observation: { source: 'unknown', freshness: 'unknown', gap: true, reason: 'runtime-closed' }, session: { state: 'closed', recoveryAttempts: 0, recoveryBudget: 0 }, position: undefined, inventory: undefined, ui: undefined };
-    const goal = this.goals().find(item => item.status === 'active' || item.status === 'paused');
     const read = this.stableScopeRead();
+    const goal = read ? this.runtime.store.currentGoalForScope(read) : undefined;
     const bridge = this.runtime.bridgeService?.status();
     const base = {
       ...optional,
@@ -689,7 +689,7 @@ export class ControlService {
         const existing = this.runtime.store.getGoal(p.goalId);
         if (existing && !this.runtime.store.getGoalScoped(p.goalId, read.scopeKey)) throw new Error(`goal-scope-mismatch:${p.goalId}`);
         const revision = existing ? existing.revision + 1 : 1; if (request.expectedRevision !== undefined && (existing?.revision ?? 0) !== request.expectedRevision) throw new Error(`goal-revision-conflict:${existing?.revision ?? 0}`);
-        this.runtime.store.saveGoal({ goalId: p.goalId, revision, status: p.status ?? 'active', text: p.text, context: read.scope }, p.createOnly);
+        this.runtime.store.saveGoal({ goalId: p.goalId, revision, status: p.status ?? existing?.status ?? 'active', text: p.text, context: read.scope }, p.createOnly);
         return { requestId: request.requestId, command: request.command, state: 'terminal', result: this.scopedGoal(p.goalId), payloadHash: '' };
       }
       case 'goal.revise': {

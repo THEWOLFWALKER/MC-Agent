@@ -823,6 +823,13 @@ export class SQLiteStore {
     return { items: rows.slice(0, limit), truncated: rows.length > limit, ...(rows.length > limit ? { nextCursor: String(start + limit) } : {}) };
   }
 
+  /** Follow the scheduler's first active ID across pages. Paused is a display fallback only. */
+  currentGoalForScope(read: StableScopeRead) {
+    const row = this.db.prepare(`SELECT goal_id FROM goals WHERE scope_key=? AND context_status='resolved'
+      AND status IN ('active','paused') ORDER BY status, goal_id LIMIT 1`).get(read.scopeKey) as {goal_id:string} | undefined;
+    return row ? this.getGoalScoped(row.goal_id, read.scopeKey) : undefined;
+  }
+
   listGoalsPageForScope(read: StableScopeRead, options: { limit?: number; cursor?: string } = {}) {
     const limit = boundedLimit(options.limit);
     const start = boundedCursor(options.cursor);

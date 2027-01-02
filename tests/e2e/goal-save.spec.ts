@@ -58,7 +58,7 @@ test('Save only updates the current goal, never a history fallback or another vi
     await refused('b-active');
     await refused('history');
     await submit('a-paused', 'explicit save', 1);
-    await submit('a-paused', 'active save', 2);
+    await submit('a-paused', 'still paused', 2);
     await text.fill('explicit revision');
     const revision = page.waitForRequest(r => r.url().endsWith('/api/v1/commands'));
     await button('修改目标').click();
@@ -69,10 +69,12 @@ test('Save only updates the current goal, never a history fallback or another vi
     const goals = await page.request.get(`${ready.listening}/api/v1/goals`);
     const rows = await goals.json();
     expect(rows).toMatchObject([
-      { goal_id: 'a-paused', status: 'active', revision: 4 },
+      { goal_id: 'a-paused', status: 'paused', revision: 4 },
       { goal_id: 'b-active', status: 'active', revision: 1 },
       { goal_id: 'history', status: 'completed', revision: 1 },
     ]);
+    const status = await page.request.get(`${ready.listening}/api/v1/status`);
+    expect((await status.json()).goal).toMatchObject({ goal_id: 'b-active', status: 'active', revision: 1 });
     // Keep the real service and commands, simulating only a saturated goals page.
     const extra = Array.from({ length: 97 }, (_, i) => ({ goal_id: `old-${i}`, status: 'completed', revision: 1 }));
     await page.route('**/api/v1/goals', route => route.fulfill({ json: [...rows, ...extra] }));
