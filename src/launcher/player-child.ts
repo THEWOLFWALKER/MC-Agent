@@ -65,10 +65,10 @@ export function openSetupHost(options: Options, inventoryOnly?: true): SetupHost
     try {
       const run = files.begin(profile);
       code = run.code;
-      check(profile.mode === 'fixed' || inventoryOnly ? run.binding && run.binding.code === code : !run.binding);
+      check(run.binding && run.binding.code === code);
       launch = { db: run.db, config: run.config, pair: run.pair, init: run.init, mode: profile.mode, webRoot,
         ...(inventoryOnly && { inventoryOnly }),
-        ...(run.binding && { binding: run.binding }),
+        binding: run.binding,
         ...(enabled && { landmark: true }), ...((profile.mode === 'questions' || profile.mode === 'commission') && { apiKeyFile }) };
       // Keep terminal SIGINT in the launcher. Retain the referenced IPC lifeline:
       // only its explicit stop may authorize a clean receipt; disconnect revokes.

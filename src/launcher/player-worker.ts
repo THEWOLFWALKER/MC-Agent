@@ -6,7 +6,7 @@ import type { Selection } from './player-contract.js';
 export type Launch = {
   mode: Selection['mode']; db: string; config: string; webRoot: string;
   pair: string; init: boolean; apiKeyFile?: string; landmark?: true; inventoryOnly?: true;
-  binding?: { profile: string; run: string; code: string };
+  binding: { profile: string; run: string; code: string };
 };
 
 // Only a fork with an IPC parent can enter. Losing the parent never authorizes a
@@ -61,23 +61,22 @@ async function serve(input: Launch) {
   if ((!inventory && !questions && !commission) || typeof init !== 'boolean' || (init && !commission)) lost();
   // The parent must omit unused fields, not supply them as false or empty.
   const model = questions || mode === 'commission';
-  const keys = ['config', 'db', 'init', 'mode', 'pair', 'webRoot'];
+  const keys = ['binding', 'config', 'db', 'init', 'mode', 'pair', 'webRoot'];
   if (inventoryOnly) keys.push('inventoryOnly');
-  if (fixed || inventoryOnly) keys.push('binding');
   if (model) keys.push('apiKeyFile');
   if (landmark) keys.push('landmark');
   if (!isDeepStrictEqual(Object.keys(input).sort(), keys.sort()) ||
     (model ? typeof apiKeyFile !== 'string' || !apiKeyFile : 'apiKeyFile' in input)) lost();
-  const binding = fixed || inventoryOnly ? verifyBinding(input) : undefined;
+  const binding = verifyBinding(input);
   const { buildServeStartupDocument, runServe } = await import('../cli/main.js');
-  const code = binding ? binding.code : readFileSync(pair, 'utf8');
+  const code = binding.code;
   if (!/^[a-f0-9]{40}$/.test(code) || !process.connected) lost();
   const profile = 'minecraft-26.1-candidate';
   await runServe({ db, config, webRoot, port: '0', host: '127.0.0.1', profile, pairing: true,
     ...(commission ? { playerCommission: true, initPlayerCommission: init, pairCodeFile: pair, ...(!fixed && { apiKeyFile }) }
       : { pairingCode: code, ...(questions && { playerReadonly: true, apiKeyFile }) }),
   }, {
-    inventory, ...(binding && { binding }), ...(fixed && { fixed: true as const }),
+    inventory, binding, ...(fixed && { fixed: true as const }),
     ...(inventoryOnly && { inventoryOnly: true as const }), ...(landmark && { landmark: true as const }),
     ready(doc: string) {
       const actual = JSON.parse(doc);
@@ -89,7 +88,7 @@ async function serve(input: Launch) {
       }, { isTty: false });
       if (!isDeepStrictEqual(actual, JSON.parse(expected)) || (inventory && actual.playerInventory !== true)) lost();
       // Startup can yield between IPC admission and pairing. Do not publish an obsolete session.
-      if (inventoryOnly) verifyBinding(input);
+      verifyBinding(input);
       phase = 'running';
       process.send!({ url, code }, (error: Error | null) => { if (error) lost(); });
     },

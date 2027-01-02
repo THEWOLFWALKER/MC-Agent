@@ -631,7 +631,16 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
   const fixed = setup?.fixed === true;
   const bag = setup?.inventoryOnly === true;
   if ('fixed' in options || 'binding' in options || 'inventoryOnly' in options
-    || (setup && (('fixed' in setup && !fixed) || ('inventoryOnly' in setup && !bag) || ('binding' in setup && !fixed && !bag)))) throw invalid();
+    || (setup && (('fixed' in setup && !fixed) || ('inventoryOnly' in setup && !bag)))) throw invalid();
+  if (setup && !fixed && !bag) {
+    const binding = setup.binding;
+    if (!process.connected || !process.send || process.execArgv.length || process.argv.length !== 2
+      || process.argv[1] !== fileURLToPath(new URL('../launcher/player-worker.js', import.meta.url)) || process.cwd() !== '/'
+      || typeof setup.ready !== 'function' || !binding || !/^[a-f0-9]{32}$/.test(binding.run) || !/^[a-f0-9]{40}$/.test(binding.code)
+      || !options.db || !options.config || (!options.playerCommission && options.pairingCode !== binding.code)
+      || !readFileSync(options.config).equals(Buffer.from(binding.profile))
+      || readFileSync(resolve(dirname(options.db), 'active'), 'utf8') !== binding.run) throw invalid();
+  }
   if (bag) {
     if (fixed || !process.connected || !process.send || process.execArgv.length || process.argv.length !== 2
       || process.argv[1] !== fileURLToPath(new URL('../launcher/player-worker.js', import.meta.url)) || process.cwd() !== '/'
@@ -662,7 +671,7 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
     || (!fixed && !options.apiKeyFile) || !options.config || !options.db || options.db === ':memory:' || options.pairing === false)) throw invalid();
   const configPath = options.config ? resolve(options.config) : undefined;
   // Parse the approved bytes, not a second independent read that could change the target.
-  const profileConfig = fixed || bag ? parseProfileConfig(JSON.parse(setup.binding!.profile), 'serve')
+  const profileConfig = setup ? parseProfileConfig(JSON.parse(setup.binding!.profile), 'serve')
     : configPath ? loadProfileConfig(configPath, 'serve') : undefined;
   const db = options.db ?? (options.loopbackPlayer ? ':memory:' : process.env.MINECRAFT_AGENT_DB ?? '/tmp/minecraft-agent.sqlite');
   const host = options.host ?? '127.0.0.1';
@@ -695,8 +704,9 @@ export async function runServe(options: { playerCommission?: boolean; initPlayer
       validatePlayerReadonly(commissionConfig);
     }
     pair = readModelKeyFile(options.pairCodeFile!);
-    if (pair.trim() !== pair || /[\r\n]/.test(pair) || (fixed ? pair !== setup.binding!.code : pair === readModelKeyFile(options.apiKeyFile!).trim())) throw invalid();
-    if (fixed && (!readFileSync(options.config!).equals(Buffer.from(setup.binding!.profile))
+    if (pair.trim() !== pair || /[\r\n]/.test(pair) || (setup && pair !== setup.binding!.code)
+      || (!fixed && pair === readModelKeyFile(options.apiKeyFile!).trim())) throw invalid();
+    if (setup && (!readFileSync(options.config!).equals(Buffer.from(setup.binding!.profile))
       || readFileSync(resolve(dirname(db), 'active'), 'utf8') !== setup.binding!.run)) throw invalid();
   }
   const codes = resolveServePairingCode({ pairing, isTty, explicit: pair ?? process.env.MINECRAFT_AGENT_PAIRING_CODE });

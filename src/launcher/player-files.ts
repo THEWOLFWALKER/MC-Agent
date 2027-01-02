@@ -306,8 +306,7 @@ export function openPlayerFiles(options: Options, inventoryOnly?: true) {
       const inode = init ? undefined : lstatSync(db).ino;
       create(pair, code);
       active = { selection: s, run, code, inode }; closed = false;
-      return { db, config, pair, code, init,
-        ...((s.mode === 'fixed' || inventoryOnly) && { binding: { profile: expectedProfile, run, code } }) };
+      return { db, config, pair, code, init, binding: { profile: expectedProfile, run, code } };
     },
     end,
     close() { if (active) end(false); closed = true; preview = undefined; },

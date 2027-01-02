@@ -26,8 +26,10 @@ beforeEach(() => {
     import { writeFileSync } from 'node:fs';
     export function openPlayerFiles({state}) {
       return {verify:()=> 'source', begin(s) {
-        const pair=state+'/pair', code='a'.repeat(40);writeFileSync(pair,code,{mode:0o600});
-        return {pair,code,db:state+'/db',config:state+'/cfg',init:s.mode==='commission'};
+        const pair=state+'/pair.code', code='a'.repeat(40), config=state+'/profile.json';
+        const binding={profile:JSON.stringify(s),run:'b'.repeat(32),code};
+        for(const [path,bytes] of [[pair,code],[config,binding.profile],[state+'/active',binding.run]])writeFileSync(path,bytes,{mode:0o600});
+        return {pair,code,db:state+'/player.sqlite',config,init:s.mode==='commission',binding};
       },end(clean){writeFileSync(state+'/end',String(clean),{flag:'wx'});},close(){}};
     }`);
   writeFileSync(join(dir,'cli/main.js'), `
@@ -35,7 +37,9 @@ beforeEach(() => {
     export const buildServeStartupDocument = f => JSON.stringify({...f,listening:f.url,url:undefined});
     export async function runServe(o,hooks) {
       const root=o.webRoot+'/../', scenario=readFileSync(root+'scenario','utf8');
-      writeFileSync(root+'ran',JSON.stringify({o,pid:process.pid,leak:process.env.SETUP_TEST_DUMMY,argv:process.argv.slice(2)}));
+      const approved=hooks.binding?.profile===readFileSync(o.config,'utf8') && Object.isFrozen(hooks.binding);
+      writeFileSync(root+'ran',JSON.stringify({o,approved,pid:process.pid,leak:process.env.SETUP_TEST_DUMMY,argv:process.argv.slice(2)}));
+      if(scenario==='changed')writeFileSync(o.config,'{}');
       if(scenario==='pending')return new Promise(()=>{});
       if(scenario==='early')process.exit(0);
       const doc=buildServeStartupDocument({url:'http://127.0.0.1:41111',profile:'minecraft-26.1-candidate',db:o.db,pairing:true,webRoot:o.webRoot,
@@ -69,6 +73,7 @@ it.each(['inventory','questions','commission'] as const)('forks a confined %s se
     expect(child.url).toBe('http://127.0.0.1:41111'); expect(child.code).toBe('a'.repeat(40));
     const report=JSON.parse(readFileSync(join(dir,'ran'),'utf8'));
     expect(report.leak).toBeUndefined();expect(report.argv).toEqual([]);
+    expect(report.approved).toBe(true);
     expect(report.o.port).toBe('0');expect(report.o.host).toBe('127.0.0.1');
     expect(Boolean(report.o.playerReadonly)).toBe(mode==='questions');
     expect(Boolean(report.o.playerCommission)).toBe(mode==='commission');
@@ -77,7 +82,7 @@ it.each(['inventory','questions','commission'] as const)('forks a confined %s se
     await Promise.all([child.stop(),child.stop()]);await child.exited;expect(ended()).toBe('true');
   } finally {host.close();}
 });
-it.each(['early','bad'])('does not trust %s startup',async scenario=>{
+it.each(['early','bad','changed'])('does not trust %s startup',async scenario=>{
   const {host,work}=await setup(scenario);
   try {await expect(work).rejects.toThrow();expect(ended()).toBe('false');} finally {host.close();}
 });
@@ -90,14 +95,33 @@ it.each(['die','no-ack'])('will not mark a zero exit clean on %s',async scenario
   try {const child=await work;if(scenario==='no-ack')await expect(child.stop()).rejects.toThrow();await child.exited;expect(ended()).toBe('false');} finally {host.close();}
 });
 
+function launch() {
+  const pair=join(dir,'state/pair.code'),config=join(dir,'state/profile.json'),db=join(dir,'state/player.sqlite');
+  const binding={profile:'{}',run:'b'.repeat(32),code:'a'.repeat(40)};
+  writeFileSync(pair,binding.code,{mode:0o600});writeFileSync(config,binding.profile,{mode:0o600});
+  writeFileSync(join(dir,'state/active'),binding.run,{mode:0o600});
+  return {mode:'inventory',webRoot:join(dir,'web'),pair,config,db,init:false,binding};
+}
+it.each(['inventory','questions','commission'])('refuses mismatched %s bindings before calling the CLI',async mode=>{
+  writeFileSync(join(dir,'scenario'),'normal');
+  const input=launch();
+  for(const binding of [undefined,{...input.binding,profile:'{} '},{...input.binding,run:'c'.repeat(32)},{...input.binding,code:'c'.repeat(40)}]) {
+    const worker=fork(join(dir,'launcher/player-worker.js'),[],{env:{},execArgv:[],stdio:['ignore','ignore','ignore','ipc']});
+    try {
+      const exit=once(worker,'exit');worker.once('message',()=>worker.disconnect());
+      worker.send({...input,mode,binding,...(mode!=='inventory' && {apiKeyFile:'placeholder'})});
+      expect(await exit).toEqual([2,null]);expect(existsSync(join(dir,'ran'))).toBe(false);
+    } finally {if(worker.exitCode===null)worker.kill('SIGKILL');}
+  }
+});
 it.each(['pending','running'])('revokes detached worker on parent IPC loss while %s', async scenario => {
   writeFileSync(join(dir,'scenario'),scenario);
-  const pair=join(dir,'state/pair'); writeFileSync(pair,'a'.repeat(40));
+  const input=launch();
   const worker=fork(join(dir,'launcher/player-worker.js'),[],{detached:true,env:{},execArgv:[],stdio:['ignore','ignore','ignore','ipc']});
   try {
     const exit=once(worker,'exit');
     const ready=scenario==='running' ? once(worker,'message') : undefined;
-    worker.send({mode:'inventory',webRoot:join(dir,'web'),pair,config:'dummy',db:'dummy',init:false});
+    worker.send(input);
     if(ready)await ready;else await vi.waitFor(()=>expect(existsSync(join(dir,'ran'))).toBe(true));
     worker.disconnect();
     await vi.waitFor(()=>expect(worker.exitCode).toBe(2));
