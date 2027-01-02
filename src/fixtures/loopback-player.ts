@@ -1,3 +1,4 @@
+import { transfer, waitFor } from './loopback-transfer.js';
 import net, { type AddressInfo, type Socket } from 'node:net';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -86,40 +87,6 @@ function systemChat(text: string) {
   const length = Buffer.alloc(2);
   length.writeUInt16BE(value.length);
   return compressed(join([bytes(0x7c, 8), length, value, bytes(0)]));
-}
-
-async function waitFor(check: () => boolean, signal?: AbortSignal): Promise<void> {
-  const deadline = performance.now() + 2_000;
-  while (!check()) {
-    if (performance.now() >= deadline) throw new Error('fixture-observation-timeout');
-    await delay(5, undefined, { signal });
-  }
-}
-
-const transfers = new WeakMap<Socket, Promise<void>>();
-function transfer(from: Socket, to: Socket, wire: Buffer, signal?: AbortSignal): Promise<void> {
-  const previous = transfers.get(to) ?? Promise.resolve();
-  const job = previous.catch(() => undefined).then(() => compareTransfer(from, to, wire, signal));
-  transfers.set(to, job);
-  return job.finally(() => { if (transfers.get(to) === job) transfers.delete(to); });
-}
-
-async function compareTransfer(from: Socket, to: Socket, wire: Buffer, signal?: AbortSignal): Promise<void> {
-  const chunks: Buffer[] = [];
-  let length = 0;
-  const collect = (chunk: Buffer) => { chunks.push(chunk); length += chunk.length; };
-  to.on('data', collect);
-  try {
-    signal?.throwIfAborted();
-    if (from.destroyed || to.destroyed) throw new Error('fixture-link-closed');
-    from.write(wire);
-    // Once written, drain this transfer before the next writer observes the socket.
-    await waitFor(() => length >= wire.length || from.destroyed || to.destroyed);
-    if (!join(chunks).equals(wire)) throw new Error('fixture-relay-byte-mismatch');
-    signal?.throwIfAborted();
-  } finally {
-    to.off('data', collect);
-  }
 }
 
 // Clientbound updates at (0,64,2) and (0,65,2): 1 is solid; 3 deliberately has no geometry.
