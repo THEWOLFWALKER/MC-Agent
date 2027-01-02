@@ -57,26 +57,44 @@ export type MaterialSourceStack = Readonly<{ item?: unknown; count?: unknown }>;
 
 /**
  * Reduce arbitrarily-shaped, possibly untrusted slot data to a bounded, sorted per-item list.
- * Only well-formed MC item ids and non-negative safe integer counts survive; anything else is
+ * Only well-formed MC item ids and positive safe integer counts survive; anything else is
  * dropped rather than reported as zero. Duplicate ids are summed. Deterministic (sorted by id).
  */
 export function sanitizeMaterials(source: readonly MaterialSourceStack[] | undefined, limit = MAX_MATERIAL_ITEMS): MaterialStack[] {
   if (!source || !Array.isArray(source)) return [];
+  return aggregateMaterials(source, limit).items;
+}
+
+// A display prefix may skip a malformed slot. A snapshot used to infer absence may not.
+function aggregateMaterials(source: readonly (MaterialSourceStack | null)[], limit: number, playerWindow = false) {
   const totals = new Map<string, number>();
-  for (const stack of source) {
-    if (!stack || typeof stack.item !== 'string' || !ITEM_ID.test(stack.item)) continue;
-    const count = stack.count;
-    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count <= 0) continue;
-    totals.set(stack.item, (totals.get(stack.item) ?? 0) + count);
+  let complete = true;
+  let sum = 0;
+  for (const [index, stack] of source.entries()) {
+    if (playerWindow && stack === null) continue;
+    const item = stack?.item, count = stack?.count;
+    if (typeof item !== 'string' || !ITEM_ID.test(item) || typeof count !== 'number' || !Number.isSafeInteger(count) || count <= 0) {
+      complete = false;
+      continue;
+    }
+    // Holdings cover player slots 5–45, not just the craft skill's 9–45.
+    // An equipment-excluding total must fail reconciliation below. A populated
+    // recipe result/grid (0–4) is not a settled window, even if totals match.
+    if (playerWindow && (index < 5 || count > 64)) {
+      complete = false;
+      continue;
+    }
+    sum += count;
+    totals.set(item, (totals.get(item) ?? 0) + count);
   }
-  return [...totals.entries()]
+  const items = [...totals.entries()]
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .slice(0, Math.max(1, limit))
     .map(([item, count]) => Object.freeze({ item, count }));
+  return { items, sum, complete: complete && Number.isSafeInteger(sum) && items.length === totals.size };
 }
 
-// Absence means zero only for a complete list. Request one overflow witness
-// after aggregation, without changing the public sanitizer's prefix contract.
+// Also bound snapshots supplied directly to the tracker.
 function boundedHoldings(items: readonly MaterialStack[]): MaterialHoldings {
   return items.length > MAX_MATERIAL_ITEMS
     ? { state: 'unknown', reason: 'materials-unavailable' }
@@ -96,17 +114,23 @@ export function deriveMaterialHoldings(
   frame: WorldObservation | undefined,
 ): MaterialHoldings {
   if (!frame || frame.freshness !== 'current' || frame.gap) return { state: 'unknown', reason: 'observation-untrusted' };
-  if (candidateSlots !== undefined) return boundedHoldings(sanitizeMaterials(candidateSlots, MAX_MATERIAL_ITEMS + 1));
   const total = observationInventory(frame);
   if (total.status !== 'complete') return { state: 'unknown', reason: `inventory-${total.reason}` };
-  const craft = frame.craftInventory;
-  if (!craft || craft.origin !== 'observed' || craft.windowId !== 0 || !Array.isArray(craft.slots)) {
-    return { state: 'unknown', reason: 'materials-unavailable' };
+  let slots: readonly (MaterialSourceStack | null)[] | undefined = candidateSlots;
+  if (slots === undefined) {
+    const craft = frame.craftInventory;
+    if (frame.source !== 'simulated' || frame.window?.open || craft?.origin !== 'observed'
+      || craft.windowId !== 0 || craft.workspace !== 'inventory-2x2' || craft.cursor !== null || craft.slots?.length !== 46
+      || observationSequence(craft.windowGeneration) === undefined || observationSequence(craft.revision) === undefined) {
+      return { state: 'unknown', reason: 'materials-unavailable' };
+    }
+    slots = craft.slots;
   }
-  const slots = craft.slots.filter((slot): slot is NonNullable<typeof slot> => slot !== null && slot !== undefined);
-  const sum = slots.reduce((n, slot) => n + (typeof slot.count === 'number' ? slot.count : Number.NaN), 0);
-  if (sum !== total.count) return { state: 'unknown', reason: 'materials-total-mismatch' };
-  return boundedHoldings(sanitizeMaterials(slots, MAX_MATERIAL_ITEMS + 1));
+  if (!Array.isArray(slots)) return { state: 'unknown', reason: 'materials-unavailable' };
+  const holdings = aggregateMaterials(slots, MAX_MATERIAL_ITEMS, candidateSlots === undefined);
+  if (!holdings.complete) return { state: 'unknown', reason: 'materials-unavailable' };
+  if (holdings.sum !== total.count) return { state: 'unknown', reason: 'materials-total-mismatch' };
+  return { state: 'complete', items: holdings.items };
 }
 
 export type McActionFeedback = {
