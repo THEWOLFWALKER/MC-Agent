@@ -11,6 +11,13 @@ const rules = new Map<string, Rule>(woods.map(wood => [`${wood}_planks`, {
 rules.set('stick', { inputs: boards, output: 4, width: 1, height: 2 });
 rules.set('crafting_table', { inputs: boards, output: 1, ...tableGrid });
 
+/** Only homogeneous inputs supported by both the local rule and this display. */
+export function matchingCraftInputs(offer: { target: string; width: number; height: number; count: number; inputs: readonly string[] }) {
+  const rule = rules.get(offer.target);
+  if (!rule || rule.width !== offer.width || rule.height !== offer.height || rule.output !== offer.count) return [];
+  return rule.inputs.filter(item => offer.inputs.includes(item));
+}
+
 export const itemId = z.string().max(128).regex(/^[a-z][a-z0-9_]*$/);
 export const craftGoal = z.object({ target: itemId.refine(id => rules.has(id)), ingredient: itemId.optional(), minimum: z.number().int().min(1).max(2304).optional() });
 export const craftParameters = { type: 'object', required: ['target'], properties: {

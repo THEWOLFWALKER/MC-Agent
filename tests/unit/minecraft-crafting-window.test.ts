@@ -5,7 +5,7 @@ import * as windowModule from '../../src/adapters/minecraft/crafting-window.js';
 // claim that an archive, an unlocked client, or the server supplied this book.
 const ids = new Map([[36,'oak_planks'], [134,'oak_log'], [333,'crafting_table'], [947,'stick'],
   [752,'oak_button'], [768,'oak_pressure_plate'], [10100,'birch_planks'], [10101,'birch_log'],
-  [914,'wooden_pickaxe'],[924,'stone_pickaxe'],[981,'diamond_pickaxe']]);
+  [914,'wooden_pickaxe'],[924,'stone_pickaxe'],[981,'diamond_pickaxe'],[10102,'spruce_planks']]);
 const empty = () => ({ itemCount: 0 });
 const stack = (itemId: number, itemCount = 1) => ({ itemCount, itemId, addedComponentCount: 0,
   removedComponentCount: 0, components: [], removeComponents: [] });
@@ -42,6 +42,57 @@ function observed(w: ReturnType<typeof create>) {
 const update = (stateId: number, slot = 0, value: ReturnType<typeof empty> = empty()) => ({ windowId: 0, stateId, slot, item: value });
 
 describe('passive player window', () => {
+  it('marks bounded examples as truncated, never a complete list or a minimum', () => {
+    const w = create(), packet = full(1,1);
+    packet.items[10] = stack(10100); packet.items[11] = stack(10102);
+    w.accept('window_items', packet);
+    w.accept('recipe_book_add',book(...[36,10100,10102].flatMap((id,i) => [
+      entry(i,947,4,1,2,id), entry(i+3,333,1,2,2,id),
+    ])));
+    const summary = w.summary();
+    expect(summary).toMatchObject({ sameMaterialGaps:{ truncated:true, minimumKnown:false, executionVerified:false } });
+    expect(summary).toHaveProperty('sameMaterialGaps.alternatives.length',4);
+    expect(JSON.stringify(summary).length).toBeLessThan(900);
+  });
+  it('keeps alternative plank deficits separate even if combined stock would cover the grid', () => {
+    const w = create(), packet = full(1, 1);
+    packet.items[9] = stack(36); packet.items[44] = stack(10100,2);
+    packet.items[45] = stack(36,3); packet.items[5] = stack(10100,2);
+    w.accept('window_items',packet);
+    w.accept('recipe_book_add',book(entry(),entry(14,947,4,1,2,10100),
+      entry(11,333,1,2,2),entry(12,333,1,2,2,10100),entry(13,333,1,2,2)));
+    const summary = w.summary();
+    expect(summary).toMatchObject({ status:'observed', recipes:['stick'], sameMaterialGaps:{ alternatives:[
+      { target:'crafting_table',output:1,ingredient:'oak_planks',have:2,required:4,missing:2 },
+      { target:'crafting_table',output:1,ingredient:'birch_planks',have:2,required:4,missing:2 },
+    ] } });
+    w.accept('set_slot',update(2,44,stack(10100,4)));
+    expect(w.summary()).not.toHaveProperty('sameMaterialGaps');
+  });
+  it('requires an exact rule, matching requirements, partial stock, empty grid and continuous full baseline', () => {
+    const w = create(), wrong = entry();
+    wrong.recipe.craftingRequirements[0]!.ids = [10100];
+    w.accept('window_items',full(1,1));
+    for (const r of [entry(1,947,1),entry(2,947,4,2,1),entry(3,947,4,1,2,10100),wrong]) {
+      w.accept('recipe_book_add',book(r));
+      expect(w.summary()).not.toHaveProperty('sameMaterialGaps');
+    }
+    w.accept('recipe_book_add',book(entry()));
+    expect(w.summary()).toHaveProperty('sameMaterialGaps');
+    for (let i = 0; i <= 4; i++) {
+      w.accept('set_slot',update(2+i*2,i,stack(36)));
+      expect(w.summary()).not.toHaveProperty('sameMaterialGaps');
+      w.accept('set_slot',update(3+i*2,i));
+      expect(w.summary()).toHaveProperty('sameMaterialGaps');
+    }
+    w.accept('set_slot',update(13));
+    expect(w.summary()).not.toHaveProperty('sameMaterialGaps');
+    w.accept('window_items',{...full(14,1),carriedItem:stack(36)});
+    expect(w.summary()).not.toHaveProperty('sameMaterialGaps');
+    w.accept('window_items',full(15,1));
+    w.accept('declare_recipes',{});
+    expect(w.summary()).not.toHaveProperty('sameMaterialGaps');
+  });
   it('does not infer availability from stock, local predictions, settings or a partial recipe book', () => {
     const w = create();
     w.accept('window_items', full());

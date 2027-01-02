@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMinecraftRuntime } from '../../src/execution/factory.js';
+import { AgentLoop } from '../../src/agent/router.js';
+import { OpenAIProvider } from '../../src/providers/openai/index.js';
 import * as candidate from '../../src/adapters/minecraft/candidate.js';
 
 // Replace the external package boundary only. No network, bot plugins, credentials,
@@ -78,9 +80,39 @@ async function open(configTags = true, preLogin = false) {
   const { connectionEpoch, bodyEpoch } = instance.bridge.context;
   const observe = () => instance.control.command({ requestId:`inv-${++id}`, command:'operator.observe',
     payload:{ view:'inventory', connectionEpoch, bodyEpoch } }, () => true);
-  return { packet, write, observe, bot, session };
+  return { packet, write, observe, bot, session, router: instance.router };
 }
 const inventory = (crafting:unknown) => ({ state:'terminal', result:{ ok:true, result:{ count:4, slots:[{ slot:9, item:'oak_planks', count:4 }], crafting } } });
+it('reports one-batch gaps only from the same witnessed book and player window, without writes', async () => {
+  const { packet, write, observe, router } = await open();
+  packet('recipe_book_add',book);
+  packet('set_slot',{ windowId:0,stateId:2,slot:9,item:{ ...stack(), itemCount:1 } });
+  const receipt = await observe();
+  expect(receipt).toMatchObject({ state:'terminal',result:{ ok:true,result:{ count:1,
+    slots:[{slot:9,item:'oak_planks',count:1}],crafting:{stateId:2,status:'unknown',sameMaterialGaps:{
+      scope:'one-batch-per-alternative',minimumKnown:false,executionVerified:false,
+      alternatives:[{ target:'stick',output:4,ingredient:'oak_planks',have:1,required:2,missing:1 }],
+    }} } } });
+  const requests: { messages: { role: string; content: string }[] }[] = [];
+  const provider = new OpenAIProvider({ async post(_url, body) {
+    requests.push(body as typeof requests[number]);
+    return { choices: [requests.length === 1 ? { message: { tool_calls: [
+      { id:'read',type:'function',function:{ name:'get_inventory',arguments:'{}' } },
+    ] }, finish_reason:'tool_calls' } : { message:{ content:'ok' }, finish_reason:'stop' }] };
+  } },'https://offline.invalid','offline');
+  const loop = new AgentLoop(provider,router,2,{ canonical:true });
+  try { await loop.run([{ role:'user', content:'How many more oak planks for sticks?' }]); }
+  finally { loop.stop(); }
+  const reply = requests[1]!.messages.find(m => m.role === 'tool')!;
+  expect(JSON.parse(reply.content)).toMatchObject({ ok:true,result:{ crafting:{ sameMaterialGaps:{
+    alternatives:[{ ingredient:'oak_planks',target:'stick',missing:1 }], executionVerified:false, minimumKnown:false,
+  } } } });
+  packet('recipe_book_remove',{ recipeIds:[7] });
+  const removed = await observe();
+  expect(removed).toMatchObject({ result:{ ok:true, result:{ crafting:{ recipes:[] } } } });
+  expect(removed).not.toHaveProperty('result.result.crafting.sameMaterialGaps');
+  expect(write).not.toHaveBeenCalled();
+});
 it('keeps ordinary inventory complete when no book arrives, ignores guessed recipes and partial additions', async () => {
   const { packet, write, observe } = await open();
   const unknown = inventory({ status:'unknown', reason:'recipe-book-unknown', cursor:null, result:null, grid:[null,null,null,null] });

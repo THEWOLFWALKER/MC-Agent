@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import type { CraftInventory, CraftStack } from '../../motor/contracts.js';
-import { craftGoal, itemId, resolveCraft } from '../../skills/inventory-recipes.js';
+import { craftGoal, itemId, matchingCraftInputs, resolveCraft } from '../../skills/inventory-recipes.js';
 
 type Slots = CraftInventory['slots'];
 type Offer = Readonly<{ target: string; count: number; width: number; height: number; inputs: readonly string[] }>;
+type MaterialGap = Readonly<{ target: string; output: number; ingredient: string; have: number; required: number; missing: number }>;
+const gapLimit = 4;
 export type CraftingWindowView = Readonly<
   | { status: 'observed'; stateId: number; inventory: Readonly<CraftInventory> }
   | { status: 'unknown'; reason: string; slots?: Slots; cursor?: CraftStack | null; stateId?: number }
@@ -115,7 +117,8 @@ export class CraftingWindow {
     const required = sets.map(set => 'ids' in set ? set.ids : this.#tags.get(set.name) ?? []);
     const inputs = options[0]!.filter(n => options.every(group => group.includes(n)) && required.every(group => group.includes(n)));
     if (!inputs.length) throw Error('unresolved-ingredients');
-    return { target, count: output.itemCount, width, height, inputs: inputs.map(n => this.#item(n)) };
+    const offer = { target, count: output.itemCount, width, height, inputs: inputs.map(n => this.#item(n)) };
+    return { ...offer, inputs: matchingCraftInputs(offer) };
   }
   #updateBook(name: string, packet: unknown) {
     const prior = this.#offers;
@@ -206,11 +209,15 @@ export class CraftingWindow {
     }
   }
 
-  /** Compact operator diagnostics only. An absent field is not an empty slot. */
+  /** Compact inventory diagnostics only. An absent field is not an empty slot. */
   summary() {
-    const view = this.read();
+    const alternatives: MaterialGap[] = [];
+    const view = this.#project(alternatives);
     const { slots, cursor } = view.status === 'observed' ? view.inventory : view;
-    const fields = { bookStatus: this.#bookStatus, stateId: view.stateId, cursor, ...(slots ? {
+    const fields = { bookStatus: this.#bookStatus, stateId: view.stateId, cursor,
+      ...(alternatives.length > 0 && { sameMaterialGaps: Object.freeze({ scope: 'one-batch-per-alternative',
+        minimumKnown: false, executionVerified: false, truncated: alternatives.length > gapLimit,
+        alternatives: Object.freeze(alternatives.slice(0, gapLimit)) }) }), ...(slots ? {
       workspace: 'inventory-2x2', result: slots[0], grid: Object.freeze(slots.slice(1, 5)),
     } : {}) };
     return view.status === 'observed'
@@ -219,29 +226,44 @@ export class CraftingWindow {
         ...(view.reason === 'invalid-packet' ? { rejection: this.#rejection } : {}) });
   }
 
-  read(): CraftingWindowView {
+  read(): CraftingWindowView { return this.#project(); }
+
+  #project(gaps?: MaterialGap[]): CraftingWindowView {
     const slots = this.#slots, cursor = this.#cursor;
     const unknown = (reason: string) => Object.freeze({ status: 'unknown' as const, reason, cursor, slots,
       stateId: this.#state >= 0 ? this.#state : undefined });
     if (!slots || cursor !== null) return unknown(this.#reason);
     if (!this.#offers) return unknown(this.#bookReason);
-    const offers = [...this.#offers.values()].filter((o): o is Offer => !!o);
+    // Index each display once. Keep even mismatched targets so they retain
+    // the original unknown disposition, never an observed empty book.
+    const offers = new Map<string, Map<string, number>>();
+    for (const offer of this.#offers.values()) {
+      if (!offer) continue;
+      let witnessed = offers.get(offer.target);
+      if (!witnessed) offers.set(offer.target, witnessed = new Map());
+      for (const input of offer.inputs) witnessed.set(input, offer.count);
+    }
     const recipes: string[] = [];
-    const targets = [...new Set(offers.map(o => o.target))];
+    const targets = [...offers.keys()];
     // Passive tool facts remain in the observed slots but cannot contribute
     // to the material intersection, even if a display names a tool as input.
     const stock = { slots: slots.map(s => s && toolLife.has(s.item) ? null : s), recipes: targets };
-    for (const target of targets) {
+    const idle = slots.slice(0, 5).every(slot => slot === null);
+    for (const [target, witnessed] of offers) {
       const result = resolveCraft({ target }, stock);
+      // At most four examples; a mixed grid might need fewer or no new items.
+      if (gaps && idle && !result.ok && result.error === 'craft-materials-missing') {
+        for (const { ingredient, have, required } of result.result.candidates) {
+          if (gaps.length > gapLimit) break;
+          const output = witnessed.get(ingredient);
+          if (output && have > 0 && have < required) gaps.push(Object.freeze({ target, output, ingredient, have, required, missing: required - have }));
+        }
+      }
       // CraftInventory carries output names, not input restrictions. Expose an
       // output only when every material the skill could select is witnessed.
       const choices = result.ok ? [result.recipe.ingredient] : result.result.candidates
         .filter(c => c.have >= c.required).map(c => c.ingredient);
-      if (choices.length && choices.every(input => {
-        const check = resolveCraft({ target, ingredient: input }, stock);
-        return check.ok && offers.some(o => o.target === target && o.inputs.includes(input)
-          && o.width === check.rule.width && o.height === check.rule.height && o.count === check.rule.output);
-      })) recipes.push(target);
+      if (choices.length && choices.every(input => witnessed.has(input))) recipes.push(target);
     }
     if (targets.length && !recipes.length) return unknown('materials-or-display-unverified');
     const inventory = Object.freeze({ origin: 'observed' as const, workspace: 'inventory-2x2', windowId: 0,
