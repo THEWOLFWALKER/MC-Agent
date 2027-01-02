@@ -69,6 +69,11 @@ function installed(root: string) {
   }
   return sha(JSON.stringify(parts));
 }
+// Admission to create an empty directory only. Never reuse a pre-creation
+// fingerprint in the launcher: preview and begin must each verify independently.
+export function checkNewBagInstall(root: string): void {
+  installed(root);
+}
 function syncDir(path: string) {
   const fd = openSync(path, 'r');
   try { fsyncSync(fd); } finally { closeSync(fd); }

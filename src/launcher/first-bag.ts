@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, realpathSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
+import { checkNewBagInstall } from './player-files.js';
 import { playerReadiness } from './player-readiness.js';
 import { runPlayerSetup } from './player-setup.js';
 import { playerWebRoot } from '../server/player-readonly.js';
@@ -20,8 +21,7 @@ export function parseBag(args: string[]) {
   return { root, state, port: Number(port), init: create !== undefined };
 }
 
-/** Single exclusive leaf, in a trusted existing parent. No permission fixes or cleanup. */
-export function createPrivateBag(root: string, state: string) {
+function checkNewBagPath(root: string, state: string) {
   const uid = process.getuid?.();
   requireCondition(uid !== undefined && uid === process.geteuid?.() && absolute(root) && absolute(state)
     && !state.endsWith('/.git') && !root.startsWith(state + '/') && !state.startsWith(root + '/') && root !== state
@@ -33,6 +33,13 @@ export function createPrivateBag(root: string, state: string) {
       && !lstatSync(join(p,'.git'),{throwIfNoEntry:false}));
     if (p === '/') break;
   }
+  requireCondition(!lstatSync(state, { throwIfNoEntry: false }));
+  return uid;
+}
+
+/** Single exclusive leaf, in a trusted existing parent. No permission fixes or cleanup. */
+export function createPrivateBag(root: string, state: string) {
+  const uid = checkNewBagPath(root, state);
   mkdirSync(state,{mode:0o700});
   const s = lstatSync(state);
   requireCondition(s.isDirectory() && s.uid === uid && (s.mode & 0o7777) === 0o700);
@@ -66,6 +73,10 @@ export async function firstBag(args: string[]) {
   try { built(); } catch { return 'build'; }
   const {root,state,port,init} = opt;
   if (init) {
+    // Reject unsafe or occupied paths before inspecting installation files.
+    // Recheck the parent chain after inspection, immediately before exclusive mkdir.
+    try { checkNewBagPath(root,state); } catch { return 'directory'; }
+    try { checkNewBagInstall(root); } catch { return 'install-unverified'; }
     try { createPrivateBag(root,state); } catch { return 'directory'; }
     process.stdout.write('已创建私有目录，之后请去掉 --init-state。 / Directory created; omit --init-state next time.\n');
   }
