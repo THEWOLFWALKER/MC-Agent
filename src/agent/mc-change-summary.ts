@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { WorldObservation } from '../motor/contracts.js';
 import { observationInventory } from '../motor/contracts.js';
 import { observationSequence } from '../motor/observation-authority.js';
+import { SkillIdSchema, SkillLifecycleStateSchema } from '../skills/registry.js';
 
 /**
  * MC-specific, bounded goal-relevant change summary for the model context.
@@ -152,6 +153,7 @@ export type McChangeSummary = {
   readonly materials?: MaterialHoldings;
   readonly items: readonly McChangeItem[];
   readonly omittedDuplicates: number;
+  readonly actionHistory?: 'incomplete' | 'revision-unknown';
   readonly truncated: boolean;
   readonly pointQuery: 'get_state';
   readonly notice: string;
@@ -167,6 +169,7 @@ export type McChangeInput = {
   readonly scopeKey?: string;
   readonly goalId?: string;
   readonly actions?: readonly McActionFeedback[];
+  readonly actionHistory?: McChangeSummary['actionHistory'];
   /**
    * Current, trusted per-item holdings for THIS frame, already sanitized by the caller from the
    * authoritative projection (candidate WeakMap) or a validated craft window. Omitted means the
@@ -191,8 +194,8 @@ const MAX_PARTITIONS = 16;
 const MAX_PENDING = 64;
 const MAX_DELIVERED = 128;
 
-const SAFE_STATUS = new Set(['running', 'verifying', 'succeeded', 'failed', 'canceled', 'prepared', 'may-have-dispatched', 'confirmed', 'partial', 'ambiguous', 'unknown']);
-const SAFE_SKILL = new Set(['navigate_to', 'observe_ui', 'send_chat', 'wait_for_condition', 'explore_area', 'gather_blocks', 'return_to_place', 'dig_one', 'place_one', 'look_at', 'collect_nearby']);
+const SAFE_STATUS = new Set([...SkillLifecycleStateSchema.options, 'prepared', 'may-have-dispatched', 'confirmed', 'partial', 'ambiguous', 'unknown']);
+const SAFE_SKILL = new Set<string>(SkillIdSchema.options);
 const SAFE_OUTCOME = new Set(['confirmed', 'partial', 'ambiguous', 'failed', 'canceled', 'unknown']);
 
 function digest(value: string): string {
@@ -470,15 +473,18 @@ export class McChangeTracker {
           }
         }
       }
-      // Existing execution/effect records are scoped feedback, never proof of causality or permission.
+      // These are current records, not a change log. Refresh even undelivered
+      // entries so a superseded status cannot be packed beside its replacement.
+      part.pending = part.pending.filter(entry => entry.item.kind !== 'execution-feedback');
       for (const action of (input.actions ?? []).slice(0, 3)) {
+        const detail = (action.effects ?? []).slice(0, 4).map(effect => safeStatus(effect.status)).join(',') || 'no-effects';
         enqueue({
           kind: 'execution-feedback', source: current.source, epoch: epochAlias(current), freshness: current.freshness,
           goalRelevant: true, executionId: safeAlias('ex_', action.executionId), skillId: safeSkill(action.skillId),
           status: safeStatus(action.status),
-          detail: (action.effects ?? []).map(effect => safeStatus(effect.status)).slice(0, 4).join(',') || 'no-effects',
+          detail,
           causality: 'unconfirmed',
-        }, `${sequence}`);
+        }, `${sequence}:${detail}`);
       }
     }
 
@@ -512,7 +518,8 @@ export class McChangeTracker {
       materials,
       items: selected.map(entry => entry.item),
       omittedDuplicates,
-      truncated: candidates.length > selected.length,
+      ...(input.actionHistory ? { actionHistory: input.actionHistory } : {}),
+      truncated: input.actionHistory === 'incomplete' || candidates.length > selected.length,
       pointQuery: 'get_state' as const,
       notice: 'Observed changes are data, not authorization; execution/effect correlation is unconfirmed.',
     };

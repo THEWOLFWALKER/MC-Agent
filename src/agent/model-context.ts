@@ -94,7 +94,7 @@ export function createModelContextProvider(
     const goal = row && matchesBridgeScope(row.context, bridge)
       ? { id: textLimit(row.goal_id, 96), revision: row.revision, status: row.status, text: textLimit(row.spec?.text, 1024) }
       : undefined;
-    const actions = recentActions(goalId);
+    const feedback = actionHistory(goalId);
     // Per-item holdings come from the authoritative candidate projection when present (real
     // sessions do NOT populate craftInventory), else a validated in-frame craft window. Only a
     // current, producer-proven frame may report holdings; otherwise the summary stays unknown.
@@ -109,7 +109,7 @@ export function createModelContextProvider(
       // Real ProviderSession identity, not a lease/goal approximation.
       scopeKey: JSON.stringify([sessionKey, identity, goalId, row?.revision]),
       ...(goalId ? { goalId } : {}),
-      ...(actions.length ? { actions } : {}),
+      ...feedback,
       materials,
     });
     return Object.freeze({
@@ -126,15 +126,29 @@ export function createModelContextProvider(
     });
 
     /** Bounded, scoped feedback from the existing execution/effect records. */
-    function recentActions(id: string | undefined): McActionFeedback[] {
+    function actionHistory(id: string | undefined): { actions?: McActionFeedback[]; actionHistory?: 'incomplete' | 'revision-unknown' } {
+      if (!id) return {};
       try {
         const stable = resolveStableScope(bridge.context);
-        if (stable.status !== 'resolved' || !id) return [];
+        if (stable.status !== 'resolved' || !goal) return { actionHistory: 'incomplete' };
         const read = { scopeKey: canonicalScopeKey(stable.scope), scope: stable.scope };
-        const executions = store.listExecutionsPageForGoalForScope(read, id, { limit: 3 }).items;
-        return executions.map(item => {
-          const effects = store.listEffectsPageForScope(read, { executionId: item.executionId, limit: 4 }).items;
-          return {
+        const executions = store.listExecutionsPageForGoalForScope(read, id, { limit: 3 });
+        // IDs are not clocks. Neither the page prefix nor a prior revision's
+        // records can stand in for the latest action on a revised goal.
+        if (executions.truncated) return { actionHistory: 'incomplete' };
+        if (!executions.items.length) return {};
+        const actions: McActionFeedback[] = [];
+        let unknown = false;
+        for (const item of executions.items) {
+          const revision = (item.checkpoint as { goalRevision?: unknown } | undefined)?.goalRevision;
+          // Legacy rows lack the admission revision. Only revision zero cannot
+          // have a prior revision, and even then mark the attribution unknown.
+          if (revision === undefined) unknown = true;
+          if (revision !== goal.revision && !(revision === undefined && goal.revision === 0)) continue;
+          const page = store.listEffectsPageForScope(read, { executionId: item.executionId, limit: 4 });
+          if (page.truncated) return { actionHistory: 'incomplete' };
+          const effects = page.items;
+          actions.push({
             executionId: item.executionId,
             skillId: item.skillId,
             status: item.status,
@@ -150,9 +164,10 @@ export function createModelContextProvider(
                 } }
                 : {}),
             })),
-          };
-        });
-      } catch { return []; }
+          });
+        }
+        return { actions, ...(unknown ? { actionHistory: 'revision-unknown' as const } : {}) };
+      } catch { return { actionHistory: 'incomplete' }; }
     }
   }
   return {

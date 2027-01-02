@@ -105,13 +105,14 @@ export class Executor {
       return existing as Execution;
     }
     const execution: Execution & { context: BodyContext } = { context: { ...this.bridge.context }, executionId: nextId('execution'), proposalId, proposalHash, goalId, skillId, skillVersion: findSkill(skillId)?.version ?? '1.0.0', status: 'queued' };
+    const initial = goalRevision === undefined ? execution : { ...execution, checkpoint: { goalRevision } };
     // Input-disabled profiles must fail before any lease, effect or sink side effect exists.
     if (skillRequiresInput(skillId) && !this.inputsEnabled()) {
       execution.status = 'failed'; execution.reason = 'input-disabled';
-      this.store.saveExecution(execution);
+      this.store.saveExecution({ ...initial, status: execution.status, reason: execution.reason });
       return execution;
     }
-    this.store.saveExecution(execution);
+    this.store.saveExecution(initial);
     let lease: Lease;
     try { lease = this.arbiter.acquire(execution.executionId, this.resourcesFor(skillId), this.leaseTtl); }
     catch (error) { execution.status = 'failed'; execution.reason = error instanceof Error ? error.message : String(error); this.store.saveExecution(execution); return execution; }
@@ -144,7 +145,7 @@ export class Executor {
           if (!this.active.has(id)) this.progressByExecution.delete(id);
         }
       }
-      this.store.saveExecution({ ...execution, checkpoint: progress });
+      this.store.saveExecution({ ...execution, checkpoint: { ...progress, goalRevision } });
       // Progress renews the lease and resets the no-progress watchdog; long-running work is not failed for being slow.
       this.arbiter.renew(lease.leaseId, execution.executionId, this.leaseTtl);
       armWatchdog();
