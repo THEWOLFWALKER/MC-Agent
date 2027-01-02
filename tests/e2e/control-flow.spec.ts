@@ -104,7 +104,11 @@ test('browser pairing, goal, agent execution, effects, cancel, pause/resume and 
 
     // A direct game-chat write produces a second, confirmed execution/effect for comparison.
     await page.getByRole('button', { name: 'Conversation' }).click();
-    await page.getByLabel('Message to agent').fill('hello from the browser');
+    await page.getByRole('button', { name: 'Game chat', exact: true }).click();
+    await expect(page.getByLabel('Game chat text')).toHaveValue('');
+    await page.getByLabel('Game chat text').fill('hello from the browser');
+    await page.getByRole('button', { name: 'Preview game chat' }).click();
+    await page.getByRole('checkbox', { name: 'I confirm sending this to game chat' }).check();
     await page.getByRole('button', { name: 'Send game chat' }).click();
     await expect(page.locator('.notice', { hasText: /chat: terminal/ })).toBeVisible();
     await page.getByRole('button', { name: 'Tasks' }).click();
@@ -186,7 +190,10 @@ test('attach CLI and browser control the same Runtime with one owner', async ({ 
 
     // Browser-created execution is visible to the CLI, including its confirmed effect.
     await page.getByRole('button', { name: 'Conversation' }).click();
-    await page.getByLabel('Message to agent').fill('chat from the browser');
+    await page.getByRole('button', { name: 'Game chat', exact: true }).click();
+    await page.getByLabel('Game chat text').fill('chat from the browser');
+    await page.getByRole('button', { name: 'Preview game chat' }).click();
+    await page.getByRole('checkbox', { name: 'I confirm sending this to game chat' }).check();
     await page.getByRole('button', { name: 'Send game chat' }).click();
     await expect(page.locator('.notice', { hasText: /chat: terminal/ })).toBeVisible();
     await page.getByRole('button', { name: 'Tasks' }).click();

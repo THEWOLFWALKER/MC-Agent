@@ -1,6 +1,7 @@
 import { displayCount, executionsMetricCount, sessionPresentation, toneForStatus } from './presentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoalPanel } from './onboarding/GoalPanel';
+import { GameChat } from './GameChat';
 import { fixtureScope, miningCall, miningResult, miningRun, rememberCall } from './fixtureMining';
 import { afterCreate, bindDraft, goalSaveRevision, type GoalDraft } from './goal-save';
 import { InventoryView, useInventory } from './InventoryView';
@@ -198,7 +199,17 @@ export default function App() {
   const question = useQuestion(activeTab === 'overview' && questionMode, inventoryConnected && !busy,
     status, capabilities, provider, config, inventory.view?.state === 'denied');
   const { check: checkQuestion, revoke: revokeQuestion, reject: rejectQuestion } = question;
-  const interrupt = useCallback(() => { revokeCommission(); revokeQuestion(); clearInventory(); clearLandmark(); }, [clearInventory, revokeQuestion, revokeCommission, clearLandmark]);
+  const chatGeneration = useRef(0);
+  const [chatEpoch, setChatEpoch] = useState(0);
+  const [deliveryUnknown, setDeliveryUnknown] = useState(false);
+  const retireChat = useCallback(() => { setChatEpoch(++chatGeneration.current); }, []);
+  useEffect(() => {
+    const hide = () => { if (document.hidden) retireChat(); };
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', retireChat);
+    return () => { document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', retireChat); };
+  }, [retireChat]);
+  const interrupt = useCallback(() => { retireChat(); revokeCommission(); revokeQuestion(); clearInventory(); clearLandmark(); }, [clearInventory, revokeQuestion, revokeCommission, clearLandmark, retireChat]);
   useEffect(() => { if (question.denied || commission.rejected) clearInventory('denied'); }, [question.denied, commission.rejected, clearInventory]);
   const worldCells = (status?.context as { cells?: Record<string, string> } | undefined)?.cells ?? {};
 
@@ -335,6 +346,13 @@ export default function App() {
   };
 
   const localScope = fixtureScope(status);
+  const chatUnknown = tr('游戏聊天发送结果未确认，请勿重发。请先核对任务和效果。', 'Game chat delivery is unconfirmed. Do not resend. Check Tasks and Effects first.');
+  const chatScope = JSON.stringify([status?.context, status?.paused, status?.gameInput?.allowed, status?.session?.clientState, pairingRequired, status?.closed, status?.stopping]);
+  const currentChatScope = useRef(chatScope);
+  React.useLayoutEffect(() => {
+    if (currentChatScope.current !== chatScope) retireChat();
+    currentChatScope.current = chatScope;
+  }, [chatScope, retireChat]);
   const run = useCallback(async (command: string, payload: Record<string, unknown>, expectedRevision?: number) => {
     if (inventoryOnly.current || (managed.current && (command === 'stop' || command === 'quit'))) return;
     if (fixedOnly.current && (!commissionMode || !hasFixedGrant() || !['pause','resume'].includes(command))) return;
@@ -346,6 +364,7 @@ export default function App() {
       turnGeneration.current++;
       setReply(previous => previous && { ...previous, message: 'Interruption requested. Check runtime status and Tasks before continuing.' });
     }
+    if (command === 'chat' && (chatGeneration.current !== chatEpoch || document.hidden || currentChatScope.current !== chatScope)) return;
     const pauseId = command === 'pause' ? ++pauseAttempt.current : undefined;
     if (pauseId) setPauseUnconfirmed(true);
     setBusy(true); setFeedback(undefined); setCommandError(undefined);
@@ -361,8 +380,18 @@ export default function App() {
           && receipt.result.settled === true && receipt.result.releaseUncertain === false) setPauseUnconfirmed(false);
       }
       if (result.status === 401 || result.status === 403) { denyCommission(); rejectQuestion(); clearInventory('denied'); }
+      if (command === 'chat') {
+        // Never copy public text into the private transcript, even on late replies.
+        if (chatGeneration.current !== chatEpoch || currentChatScope.current !== chatScope || document.hidden
+          || result.status !== 200 || result.body?.command !== 'chat' || result.body.requestId !== result.requestId
+          || result.body.state !== 'terminal') setDeliveryUnknown(true);
+        else setFeedback('chat: terminal');
+        if (result.status === 401 || result.status === 403) { retireChat(); setPairingRequired(true); setHttpReadReady(false); }
+        else await refresh();
+        return;
+      }
       const state = String((result.body as { state?: string }).state ?? (result.status >= 400 ? 'rejected' : 'unknown'));
-      if (command === 'message' || command === 'chat') {
+      if (command === 'message') {
         const mining = localScope && command === 'message' && payload.text === 'gather stone' ? miningCall(result) : undefined;
         const unique = mining && rememberCall(miningIds.current, mining);
         setConversation(previous => [...previous.slice(-40).map(row => mining && !unique && row.mining === mining
@@ -374,10 +403,13 @@ export default function App() {
       if (result.status !== 401) await refresh();
     } catch (cause) {
       clearInventory();
-      if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
+      if (command === 'chat') {
+        setDeliveryUnknown(true);
+        if (isAuthError(cause)) { retireChat(); setPairingRequired(true); setHttpReadReady(false); }
+      } else if (isAuthError(cause)) { setPairingRequired(true); setHttpReadReady(false); setCommandError('Pairing session required or expired.'); }
       else setCommandError('The action could not be completed. Check your connection and try again.');
     } finally { setBusy(false); }
-  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission, localScope, goalDraft]);
+  }, [refresh, clearInventory, revokeQuestion, rejectQuestion, commissionMode, historyOnly, revokeCommission, denyCommission, localScope, goalDraft, chatEpoch, chatScope, retireChat]);
 
   const activeGoal = useMemo(() => goals.find(goal => goal.status === 'active' || goal.status === 'paused') ?? goals[0], [goals]);
   const sessionState = status?.session?.state;
@@ -563,6 +595,7 @@ export default function App() {
       {feedback && (activeTab !== 'overview' || !feedback.endsWith(': terminal')) && <div className="panel notice" role="status">{tr('服务已返回回执，结果未确认。', `${feedback}. Check the current state below.`)}</div>}
 
       {pairingPanel}
+      {deliveryUnknown && <div className="panel error" role="alert">{chatUnknown}</div>}
 
       {activeTab === 'overview' && !pairingRequired && (
         <>
@@ -648,8 +681,9 @@ export default function App() {
               <label>{tr('发送给智能体的消息', 'Message to agent')}<textarea rows={2} value={message} onChange={event => setMessage(event.target.value)} /></label>
               <div className="actions">
                 <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ? translate(actionReasons.message, zh) : (zh ? undefined : 'Send message')} onClick={() => target.live ? void submitTurn(message) : void run('message', { text: message })}>{tr('发送消息', 'Send message')}</button>
-                <button disabled={Boolean(actionReasons.message)} title={actionReasons.message ? translate(actionReasons.message, zh) : (zh ? undefined : 'Send game chat')} onClick={() => void run('chat', { text: message })}>{tr('发送到游戏聊天', 'Send game chat')}</button>
               </div>
+              {!busy && !deliveryUnknown && stream === 'open' && !gap && !writeBlock && !status?.paused && !sessionRecoverable && !confirmStop && !pauseUnconfirmed && status?.context &&
+                <GameChat key={`${chatEpoch}:${chatScope}`} zh={zh} send={text => run('chat', { text })} />}
               <div className="actions">
                 <button disabled={Boolean(actionReasons.pause)} title={actionReasons.pause ? translate(actionReasons.pause, zh) : (zh ? undefined : 'Pause')} onClick={() => void run('pause', {})}>{tr('暂停', 'Pause')}</button>
                 <button disabled={Boolean(actionReasons.resume)} title={actionReasons.resume ? translate(actionReasons.resume, zh) : (zh ? undefined : 'Resume')} onClick={() => void run('resume', {})}>{tr('继续', 'Resume')}</button>

@@ -505,6 +505,8 @@ export const api = {
     const requestId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const response = await fetch('/api/v1/commands', {
       method: 'POST',
+      // A timeout only retires the local wait. The server may already have sent it.
+      ...(command === 'chat' ? { signal: AbortSignal.timeout(10_000) } : {}),
       credentials: 'same-origin',
       redirect: 'error',
       headers: { 'content-type': 'application/json', ...(csrfToken ? { 'x-csrf-token': csrfToken } : {}), ...(fixed ? fixedHeaders() : {}) },
