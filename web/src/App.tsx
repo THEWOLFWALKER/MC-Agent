@@ -12,6 +12,7 @@ import { PlayerReadonly, useQuestion } from './PlayerReadonly';
 import { fixedConflict, FixedRecoveryNotice, PlayerCommission, updateStatusLabel, useCommission } from './PlayerCommission';
 import { connection, turnResponse } from './onboarding/connection';
 import { Icon, initialChinese, translate, dimensionLabel, skillLabel } from './onboarding/ui';
+import { SectionRail } from './components/SectionRail';
 import {
   api, ApiError, hasFixedGrant, hasPairToken, inventoryProfile, inventoryResynced, inventoryScope, isAuthError, pair, playerModel, subscribeEvents,
   type Capabilities, type Config, type Effect, type EventRecord, type Execution, type Goal, type Place,
@@ -568,11 +569,7 @@ export default function App() {
         <div className="brand">
           <span className="brand-mark"><Icon name="cube" /></span><span className="brand-name">MC-Agent</span>
         </div>
-        <nav className="app-tabs" aria-label={tr('工作区', 'Sections')}>
-          {(['overview','conversation','tasks','world','settings'] as const).map(tab => (
-            <button key={tab} onClick={() => setActiveTab(tab)} aria-pressed={tab === activeTab}><Icon name={tab} />{sections[tab]}</button>
-          ))}
-        </nav>
+        <SectionRail label={tr('工作区', 'Sections')} names={sections} current={activeTab} select={setActiveTab} />
         <button className="language" onClick={() => setZh(!zh)}><Icon name="world" />{tr('English', '简体中文')}</button>
       </aside>
       <div className="workspace">

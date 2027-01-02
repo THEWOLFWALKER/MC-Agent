@@ -54,14 +54,16 @@ a { color: var(--primary); text-decoration: none; }
 label { font-size: .875rem; color: var(--text-secondary); display: flex; flex-direction: column; gap: 5px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 button.primary:enabled { background: var(--primary); border-color: var(--primary); color: #fff; }
-button.primary:hover:not(:disabled) { background: #1460d2; }
 
 .empty, .error { color: var(--muted); font-size: .875rem; padding: 10px 0; }
 .notice { font-size: .875rem; color: var(--warning); }
 .muted { color: var(--muted); font-size: .875rem; }
 
 .row.selectable { cursor: pointer; border-radius: 10px; padding-left: 8px; padding-right: 8px; }
-.row.selectable:hover { background: var(--surface-soft); }
+@media (hover:hover) and (pointer:fine) {
+  .row.selectable:hover { background: var(--surface-soft); }
+  button.primary:hover:not(:disabled) { background: #1460d2; }
+}
 .row.selectable.selected { background: var(--primary-soft); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 canvas { display: block; max-width: 100%; height: auto; border: 1px solid var(--border-soft); border-radius: 12px; background: var(--surface-soft); }
@@ -149,8 +151,19 @@ textarea::placeholder { color: var(--muted); opacity: 1; }
 .overview-grid .hero-panel h2, .hero-panel p { margin: 0; font-size: .875rem; line-height: 1.5; font-weight: 500; }
 .stream-error { color: var(--warning); }
 .evidence-details h2 { font-size: 1rem; }
-summary { cursor: pointer; color: var(--text-secondary); padding: .7rem 0; min-height: 44px; font-size: .875rem; }
-summary::marker { color: var(--muted); }
+summary { display: flex; align-items: center; gap: .65rem; cursor: pointer; color: var(--text-secondary); padding: .7rem 0; min-height: 44px; font-size: .875rem; list-style: none; }
+/* A native tap flash covers the full disclosure even during a scroll gesture. */
+summary, .row.selectable, button[aria-expanded] { -webkit-tap-highlight-color: transparent; }
+summary:active::before, .inventory button[aria-expanded]:active::after { color: var(--primary); }
+.row.selectable:active .row-id { color: var(--primary-ink); }
+summary::-webkit-details-marker { display: none; }
+summary::before, .inventory button[aria-expanded]::after {
+  content: ''; display: inline-block; flex: none; width: .52rem; height: .52rem;
+  border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg);
+}
+.inventory button[aria-expanded]::after { margin-inline-start: .55rem; vertical-align: .08em; }
+details[open] > summary::before, .inventory button[aria-expanded=true]::after { transform: rotate(135deg); }
+.table-wrap { overflow-x: auto; }
 .panel { background: var(--surface); }
 .panel h2 { margin: 0 0 1rem; font-size: 1.125rem; color: var(--ink); font-weight: 600; }
 .grid.two { gap: 2rem 3rem; }
@@ -182,7 +195,7 @@ button {
 }
 button:disabled, .app-bar button:disabled { cursor: not-allowed; color: var(--muted); background: #edf1f6; border-color: var(--border-soft); }
 :where(button, a, input, textarea, select, summary, [role="button"]):focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   button:enabled:hover { border-color: var(--primary); }
   .app-tabs button[aria-pressed=false]:hover, button.language:hover, button.text-action:hover, .refresh-button:enabled:hover { background: #e5edf7; }
   .danger-quiet:enabled:hover { background: #ffe4e6; }
