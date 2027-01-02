@@ -14,6 +14,7 @@ import type { Binding } from '../../motor/observation-authority.js';
 import { CraftingWindow } from './crafting-window.js';
 import { PlayerInventory, quantity, requireFact as check, type StackList } from './inventory.js';
 import { PlayerVitals } from './player-vitals.js';
+import { mirrorEffectCount } from './player-effects.js';
 import { BagContinuity, type BagRead } from './bag-continuity.js';
 import { DropEvidence, expectedDrop, samePoint, selectTarget, adjacentExposure, aimDirection } from './harvest.js';
 import { approach, approachTarget, clearPath, terrain, walkCell, footing } from './step.js';
@@ -77,7 +78,7 @@ export function isCommissionPort(port:unknown,body:object,adapter:object):boolea
   return !!s && s.body===body && s.adapter===adapter && sessions.get(body)===s && sessions.get(adapter)===s;
 }
 const samples = new WeakMap<WorldObservation, { session: Session; slots: StackList; crafting: ReturnType<CraftingWindow['summary']>;
-  vitals?: () => ReturnType<PlayerVitals['read']> }>();
+  vitals?: () => ReturnType<PlayerVitals['read']>; effectCount?: () => number | undefined }>();
 export function approvedMinecraft(body?: object, adapter?: object) {
   const s = body && sessions.get(body);
   return !!s && (!adapter || s.body === body && s.adapter === adapter);
@@ -93,6 +94,11 @@ export function minecraftBinding(frame: WorldObservation, body?: BodyPort, conte
 }
 export function minecraftInventory(frame: WorldObservation) {
   return minecraftBinding(frame) && samples.get(frame)?.slots;
+}
+export function minecraftEffectCount(frame: WorldObservation): number | undefined {
+  const sample = samples.get(frame);
+  if (!sample?.effectCount || sample.session.currentRevision() !== frame.revision || !minecraftBinding(frame)) return;
+  return sample.effectCount();
 }
 export function minecraftVitals(frame: WorldObservation): Readonly<{ health: 20; food: number }> | undefined {
   const sample = samples.get(frame);
@@ -218,6 +224,7 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
     bot.quit('runtime-close'); await end;
   }
   let current: WorldObservation | undefined;
+  let player: object | undefined;
   const offsets: number[][] = [];
   for (let x=-3;x<=3;x++) for (let y=-2;y<=3;y++) for (let z=-3;z<=3;z++) {
     if (x*x+z*z <= 10 && (x || z || y >= -1)) offsets.push([x,y,z]);
@@ -266,7 +273,13 @@ export async function connectMinecraft(settings: ReturnType<typeof requireCandid
       threeDimensional: true, coordinateMapping: 'world-xyz', cells: frozenCells(cells), bindingGeneration: binding.id,
       inventoryEvidence: Object.freeze({ evidence: 'complete', count: quantity(slots) }), lastCommandId });
     const value = vitals?.read(frame.observedAt);
+    player ??= bot.entity;
     samples.set(frame, { session, slots, crafting: crafting.summary(),
+      ...(!mode && !settings.maxDigs && { effectCount: () => {
+        const age = clock.now() - frame.observedAt;
+        if (current !== frame || player !== bot.entity || !player || !(age >= 0 && age < 400)) return;
+        return mirrorEffectCount(player);
+      } }),
       ...(value && { vitals: () => vitals?.read(clock.now()) === value ? value : undefined }) });
     return current = frame;
   }

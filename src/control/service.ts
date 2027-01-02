@@ -11,7 +11,7 @@ import { bodyStateFromObservation, legacyBodyStateView, currentBodyObservation, 
 import { ProviderTurnIncomplete } from '../providers/session.js';
 import { CheckpointTurnIncomplete } from '../agent/router.js';
 import { OperatorObserve, OperatorGather } from './dto.js';
-import { approvedMinecraft, firstBagReader, isCommissionBody, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory, minecraftVitals } from '../adapters/minecraft/candidate.js';
+import { approvedMinecraft, firstBagReader, isCommissionBody, minecraftProfile, minecraftReady, minecraftBudget, minecraftBinding, minecraftInventory, minecraftVitals, minecraftEffectCount } from '../adapters/minecraft/candidate.js';
 import { projectInventoryView, type InventoryView } from './inventory-view.js';
 import { restoreCheckpoint } from '../providers/checkpoint.js';
 import {
@@ -177,6 +177,8 @@ export class ControlService {
       if (equipmentOwner && projected.state === 'complete' && projected.equipment) {
         const vitals = minecraftVitals(frame);
         if (vitals) projected.vitals = { health: vitals.health, food: vitals.food };
+        const count = minecraftEffectCount(frame);
+        if (count !== undefined) projected.effectCount = count;
       }
       return projected;
     } catch { return { state: 'unknown' }; }

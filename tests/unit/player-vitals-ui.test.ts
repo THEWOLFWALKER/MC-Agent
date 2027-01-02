@@ -24,6 +24,20 @@ test('only a managed dedicated complete inventory with equipment accepts recent 
   expect(read({equipment,vitals,revision:'other'})).toBeUndefined();
   expect(read({equipment,vitals,state:'unknown'})).toBeUndefined();
 });
+test('label only nonempty effect mirror counts from the same managed equipment snapshot',()=>{
+  for (const effectCount of [1,2,64]) {
+    const snapshot = read({equipment,effectCount});
+    expect(snapshot).toMatchObject({effectCount});
+    expect(render(snapshot,true)).toContain(`本地记录了 ${effectCount} 条状态效果，可能不完整。`);
+    expect(render(read({equipment,effectCount,vitals}))).toContain(`Locally recorded effects: ${effectCount} (may be incomplete).`);
+    for(const state of ['expired','loading','lost','denied','unknown']) expect(render(snapshot,false,state)).not.toContain('Locally recorded effects');
+  }
+  expect(render(read({equipment,vitals}))).not.toContain('Locally recorded effects');
+  for (const effectCount of [0,-1,65,1.2,'2',null,undefined,false,{}]) expect(read({equipment,effectCount})).toBeUndefined();
+  expect(read({effectCount:1})).toBeUndefined();
+  expect(read({equipment,effectCount:1},true,false)).toBeUndefined();
+  expect(read({equipment,effectCount:1,revision:'old'})).toBeUndefined();
+});
 test('discard malformed, partial, extra and out-of-gate samples',()=>{
   for(const bad of [null,undefined,[],{food:12},{health:20},{...vitals,age:0},
     ...[19,21,19.9,'20',false,null,NaN].map(health=>({...vitals,health})),

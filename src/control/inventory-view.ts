@@ -8,7 +8,9 @@ const positions = new Map<number, keyof Equipment>([[5, 'head'], [6, 'chest'], [
 export type InventoryView =
   | { state: 'unknown' }
   | { state: 'complete'; revision: string; scope: 'player-5-45'; items: Item[]; equipment?: Equipment;
-      vitals?: { health: 20; food: number } };
+      vitals?: { health: 20; food: number };
+      /** Positive local mirror entries, not an exhaustive server effect list. */
+      effectCount?: number };
 
 /** A partial or corrupt list cannot substantiate either complete holdings or an empty inventory. */
 export function projectInventoryView(revision: string, total: number | undefined, slots: StackList | undefined, includeEquipment = false): InventoryView {

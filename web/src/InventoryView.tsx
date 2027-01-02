@@ -280,6 +280,8 @@ export function InventoryView({ inventory, zh }: { inventory: ReturnType<typeof 
         <strong>{vitalsTitle}</strong>
         <div className="kv-row"><span className="kv-key">{tr('生命值','Health')}</span><span className="kv-value">{view.vitals?.health ?? tr('未知','Unknown')}</span></div>
         <div className="kv-row"><span className="kv-key">{tr('饥饿值','Hunger')}</span><span className="kv-value">{view.vitals?.food ?? tr('未知','Unknown')}</span></div>
+        {view.effectCount !== undefined && <p>{tr(`本地记录了 ${view.effectCount} 条状态效果，可能不完整。`,
+          `Locally recorded effects: ${view.effectCount} (may be incomplete).`)}</p>}
       </section>}
       {equipment && <section className="equipment" aria-label={equipmentTitle}>
         <strong>{equipmentTitle}</strong>
